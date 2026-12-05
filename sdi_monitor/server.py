@@ -1,0 +1,290 @@
+"""FastAPI 서버 — PC 화면, 사내망 웹(휴대폰·태블릿), 상태 WebSocket, 영상 WebSocket.
+
+영상은 8채널 JPEG를 하나의 WebSocket(/ws/video)으로 다중화해 보낸다. 브라우저가 같은
+호스트에 여는 HTTP 연결 수 제한(6개)에 걸리지 않고, 휴대폰에서도 설치 없이 열린다.
+개별 채널은 /stream/{ch}.mjpg(MJPEG)로도 볼 수 있어 VLC 등에서 확인할 수 있다.
+"""
+from __future__ import annotations
+
+import asyncio
+import struct
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import (APP_TITLE, CHANNELS, RUNTIME_DIR, SAMPLES_DIR, STATIC_DIR, VERSION,
+                     Config)
+from .engine import MonitorEngine
+from .netutil import lan_ip, qr_png
+
+
+def _is_local(request: Request | WebSocket) -> bool:
+    host = (request.client.host if request.client else "") or ""
+    return host in ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def create_app(config: Optional[Config] = None) -> FastAPI:
+    config = config or Config()
+    engine = MonitorEngine(config)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        engine.start()
+        try:
+            yield
+        finally:
+            engine.stop()
+
+    app = FastAPI(title=APP_TITLE, version=VERSION, lifespan=lifespan,
+                  docs_url="/api/docs", redoc_url=None)
+    app.state.engine = engine
+    app.state.config = config
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.mount("/media", StaticFiles(directory=str(RUNTIME_DIR)), name="media")
+
+    def require_control(request: Request) -> None:
+        if _is_local(request):
+            return
+        if config.settings["web"].get("allow_remote_control"):
+            return
+        raise HTTPException(status_code=403,
+                            detail="원격 화면은 읽기 전용입니다. 조정실 PC에서 조작하세요.")
+
+    # ---------- 화면 ----------
+    @app.get("/", response_class=HTMLResponse)
+    def index() -> HTMLResponse:
+        p = STATIC_DIR / "index.html"
+        if not p.exists():
+            return HTMLResponse("<h1>static/index.html 없음</h1>", status_code=500)
+        return HTMLResponse(p.read_text(encoding="utf-8"))
+
+    # ---------- 상태 ----------
+    @app.get("/api/health")
+    def health() -> dict:
+        return {"ok": True, "version": VERSION, "uptime": int(time.time() - engine.started_at)}
+
+    @app.get("/api/state")
+    def state() -> dict:
+        return engine.snapshot()
+
+    @app.get("/api/channels")
+    def channels() -> dict:
+        snap = engine.snapshot()
+        return {"channels": snap["channels"], "summary": snap["summary"]}
+
+    @app.get("/api/incidents")
+    def incidents(limit: int = 100) -> dict:
+        return {"incidents": engine.incidents_public(limit)}
+
+    @app.get("/api/report", response_class=HTMLResponse)
+    def report(date: str | None = None) -> HTMLResponse:
+        md = engine.report_markdown(date)
+        return HTMLResponse(f"<html><head><meta charset='utf-8'><title>일일 리포트</title>"
+                            f"<style>body{{background:#0b0e11;color:#dfe7ef;font-family:system-ui;"
+                            f"padding:24px;line-height:1.6}}pre{{white-space:pre-wrap;font-size:14px}}"
+                            f"</style></head><body><pre>{md}</pre></body></html>")
+
+    @app.get("/api/settings")
+    def settings(request: Request) -> dict:
+        s = dict(config.settings)
+        tg = dict(s["telegram"])
+        if not _is_local(request):
+            tg["bot_token"] = "***" if tg.get("bot_token") else ""
+        s["telegram"] = tg
+        return {"settings": s, "samples": sorted(p.name for p in SAMPLES_DIR.glob("*.mp4")),
+                "local": _is_local(request), "version": VERSION, "web_url": engine.web_url()}
+
+    @app.post("/api/settings")
+    def save_settings(request: Request, body: dict) -> dict:
+        require_control(request)
+        tg_patch = body.get("telegram") or {}
+        if tg_patch.get("bot_token") == "***":
+            tg_patch.pop("bot_token", None)
+        if tg_patch:
+            config.set_telegram(tg_patch)
+            body = {k: v for k, v in body.items() if k != "telegram"}
+        if body:
+            config.update_settings(body)
+        return {"ok": True, "settings": config.settings}
+
+    # ---------- 채널 소스·이름 ----------
+    @app.post("/api/channels/{ch}/meta")
+    def set_meta(ch: int, request: Request, body: dict) -> dict:
+        require_control(request)
+        if ch not in range(1, 9):
+            raise HTTPException(404, "없는 채널")
+        return {"ok": True, "channel": config.set_meta(ch, body)}
+
+    @app.post("/api/channels/{ch}/reset")
+    def reset_meta(ch: int, request: Request) -> dict:
+        require_control(request)
+        if ch not in range(1, 9):
+            raise HTTPException(404, "없는 채널")
+        return {"ok": True, "channel": config.reset_meta(ch)}
+
+    @app.post("/api/channels/{ch}/source")
+    def set_source(ch: int, request: Request, body: dict) -> dict:
+        require_control(request)
+        if ch not in range(1, 9):
+            raise HTTPException(404, "없는 채널")
+        path = (body or {}).get("path", "").strip()
+        if not path:
+            raise HTTPException(400, "path가 필요합니다")
+        if not path.startswith("decklink") and not Path(path).exists():
+            raise HTTPException(400, f"파일이 없습니다: {path}")
+        engine.set_source(ch, path)
+        return {"ok": True, "ch": ch, "path": path}
+
+    @app.post("/api/channels/map")
+    def map_folder(request: Request, body: dict) -> dict:
+        require_control(request)
+        folder = (body or {}).get("folder", "").strip()
+        try:
+            mapped = config.map_folder(folder)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        for ch, path in mapped.items():
+            engine.workers[ch].reload(path)
+            engine.workers[ch].cfg["source"] = path
+        return {"ok": True, "mapped": {str(k): Path(v).name for k, v in mapped.items()}}
+
+    @app.post("/api/channels/{ch}/fault")
+    def set_fault(ch: int, request: Request, body: dict) -> dict:
+        require_control(request)
+        if ch not in range(1, 9):
+            raise HTTPException(404, "없는 채널")
+        kind = (body or {}).get("kind", "")
+        on = bool((body or {}).get("on", True))
+        try:
+            return {"ok": True, **engine.set_fault(ch, kind, on)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/api/faults/clear")
+    def clear_faults(request: Request) -> dict:
+        require_control(request)
+        engine.clear_faults()
+        return {"ok": True}
+
+    # ---------- 입력 (파일 / DeckLink) ----------
+    @app.get("/api/decklink/devices")
+    def decklink_devices(request: Request) -> dict:
+        require_control(request)
+        from .decklink import list_devices
+        return list_devices(configured_path=config.settings.get("decklink", {}).get("ffmpeg_path", ""))
+
+    @app.get("/api/decklink/formats")
+    def decklink_formats(request: Request, device: str = "") -> dict:
+        require_control(request)
+        from .decklink import FORMAT_CHOICES, list_formats
+        if not device:
+            return {"ok": True, "formats": FORMAT_CHOICES}
+        return list_formats(device, config.settings.get("decklink", {}).get("ffmpeg_path", ""))
+
+    @app.post("/api/channels/{ch}/input")
+    def set_input(ch: int, request: Request, body: dict) -> dict:
+        require_control(request)
+        if ch not in range(1, 9):
+            raise HTTPException(404, "없는 채널")
+        mode = (body or {}).get("mode", "file")
+        try:
+            c = engine.set_input(ch, mode, (body or {}).get("device", ""),
+                                 (body or {}).get("format_code", ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, "channel": c}
+
+    @app.post("/api/input/mode")
+    def set_input_mode(request: Request, body: dict) -> dict:
+        require_control(request)
+        mode = (body or {}).get("mode", "file")
+        try:
+            chans = engine.set_all_inputs(mode)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, "mode": mode, "channels": len(chans)}
+
+    # ---------- 텔레그램 ----------
+    @app.get("/api/telegram/updates")
+    def telegram_updates(request: Request, token: str = "") -> dict:
+        require_control(request)
+        return engine.notifier.get_updates(token or None)
+
+    @app.post("/api/telegram/test")
+    def telegram_test(request: Request, body: dict | None = None) -> dict:
+        require_control(request)
+        kind = (body or {}).get("kind", "text")
+        return {"ok": True, "result": engine.notifier.test(kind, engine.web_url()),
+                "mode": engine.notifier.mode()}
+
+    # ---------- QR ----------
+    @app.get("/qr.png")
+    def qr() -> FileResponse:
+        url = engine.web_url()
+        p = qr_png(url)
+        if not p or not p.exists():
+            raise HTTPException(503, "qrcode 미설치")
+        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/qr")
+    def qr_info() -> dict:
+        return {"url": engine.web_url(), "ip": lan_ip(), "png": "/qr.png",
+                "port": int(config.settings["web"].get("port", 8080))}
+
+    # ---------- 영상 ----------
+    @app.get("/stream/{ch}.mjpg")
+    def mjpeg(ch: int) -> StreamingResponse:
+        if ch not in range(1, 9):
+            raise HTTPException(404, "없는 채널")
+        w = engine.workers[ch]
+
+        async def gen():
+            while True:
+                jpg = w.jpeg
+                if jpg:
+                    yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                           + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                await asyncio.sleep(0.12)
+
+        return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
+                                 headers={"Cache-Control": "no-store"})
+
+    @app.websocket("/ws/video")
+    async def ws_video(ws: WebSocket) -> None:
+        await ws.accept()
+        engine.clients += 1
+        last = {ch: 0.0 for ch in range(1, 9)}
+        try:
+            while True:
+                for ch, w in engine.workers.items():
+                    ts, jpg = w.jpeg_snapshot()
+                    if jpg and ts > last[ch]:
+                        last[ch] = ts
+                        await ws.send_bytes(bytes([ch]) + struct.pack(">f", ts) + jpg)
+                await asyncio.sleep(0.09)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            engine.clients = max(0, engine.clients - 1)
+
+    @app.websocket("/ws/state")
+    async def ws_state(ws: WebSocket) -> None:
+        await ws.accept()
+        try:
+            while True:
+                await ws.send_json(engine.snapshot())
+                await asyncio.sleep(1.0)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+
+    return app
+
+
+app = create_app()

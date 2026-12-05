@@ -1,0 +1,216 @@
+# SDI 주조정실 출력 감시 (SDI Monitor)
+
+방송 주조정실의 SDI 출력 8채널을 한 화면에서 감시하는 프로그램입니다.
+캡처 카드 없이 **테스트 영상 8개**로 전체 기능을 검증·시연할 수 있고, Blackmagic
+DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환됩니다.
+
+- **PC 화면**: 2×4 멀티뷰어(채널별 영상·타임코드·상태 배지·L/R 오디오 미터) + 하단 장애 판정 배너
+- **계통도 화면**: SBS NET main → Master SW/EMER OUT → VANC MAIN/SUB → 라우드니스 main/SUB → MUX OUT 흐름에 상태·원인을 표시
+- **모바일/사내망 웹**: 설치 없이 브라우저로 같은 화면(읽기 전용, 2열/1열 반응형)
+- **자동 판정**: 블랙·프리즈·무신호(1등급), 무음·자막 정지(2등급), 클리핑·라우드니스(경고)
+- **증거 자동 저장**: 장애 전 10초 ~ 후 10초 MP4 클립, 스냅샷, 라우드니스 그래프, 일일 리포트
+- **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
+- **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
+
+![멀티뷰어](docs/pc_multiview.png)
+
+![계통도](docs/pc_diagram.png)
+
+채널명·배지는 설정에서 직접 수정하고, 타일을 클릭하면 확대됩니다.
+
+> 기본 채널명(CH1~CH8)은 예시입니다. 설정 → 채널에서 실제 감시 지점 이름으로 바꾸세요.
+
+## 빠른 시작
+
+### Windows
+
+```bat
+install_win.bat        :: 최초 1회 (Python 3.10+ 필요, .venv 생성 + 패키지 설치)
+start_win.bat          :: 실행 — 브라우저가 자동으로 열립니다
+```
+
+### macOS (Apple Silicon)
+
+```bash
+./install_mac.command   # 최초 1회
+./start_mac.command     # 실행
+```
+
+터미널에서 직접 실행해도 됩니다.
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 -m sdi_monitor                 # 0.0.0.0:8080, 브라우저 자동 열기
+python3 -m sdi_monitor --port 8090 --no-browser
+```
+
+> 처음 실행하면 `runtime/` 폴더가 만들어지고 `samples/ch1.mp4`~`ch8.mp4`가 자동으로
+> CH1~CH8에 매핑됩니다. 설정 → 입력에서 다른 폴더의 영상으로 바꿀 수 있습니다.
+
+## 화면
+
+| 보기 | 설명 |
+|---|---|
+| 멀티뷰어 | 위 CH1~CH4, 아래 CH5~CH8. 정상=초록, 주의=황색, 장애=적색 + 1Hz 점멸 |
+| 계통도 | MAIN 경로(위)와 SUB·예비 경로(아래), MUX OUT이 양쪽을 합쳐 최종 출력 |
+| 640×480 | 27인치 모니터 한쪽에 작은 창으로 띄워도 스크롤 없이 8채널 + 배너 확인 |
+| 모바일 | `http://<PC IP>:8080` — 세로 화면 2열, 360px 이하 1열, 원격은 읽기 전용 |
+
+채널 타일을 클릭하면 확대(MJPEG)로 보고, 배너의 **20초 클립 재생**을 누르면 장애 구간을
+바로 재생합니다. 이력 탭에서 스냅샷·라우드니스 그래프를 열 수 있습니다.
+
+## 채널 이름·소스 바꾸기
+
+설정 → **채널** 탭에서 8개 채널의 제목·부제를 고치면 멀티뷰어·계통도·알림·일일
+리포트에 즉시 반영됩니다. 소스는 파일 경로를 직접 넣거나, 폴더를 지정해 파일 이름
+순서대로 CH1~CH8에 한 번에 매핑할 수 있습니다(MP4/MOV/MKV/TS).
+
+## 입력 모드 — 테스트 영상 ↔ DeckLink SDI
+
+설정 → **입력** 탭에서 채널별로 전환합니다.
+
+1. **FFmpeg 경로**를 지정하거나 비워 두면 자동 탐색합니다.
+   (macOS: `brew install ffmpeg` / Windows: ffmpeg.org 빌드, `bin/ffmpeg.exe`에 두면 자동 인식)
+2. **장치 검색** → `ffmpeg -f decklink -list_devices true -i dummy` 결과에서 장치 목록을 읽어 옵니다.
+3. 채널별 **모드=DeckLink SDI**, **장치**(예: `DeckLink Quad (1)`), **포맷**(`1080i59.94` 등) 선택.
+4. **전체 DeckLink**를 누르면 8채널을 장치 순서대로 한 번에 전환합니다.
+
+실제 연결 시 준비물:
+
+- Blackmagic DeckLink Quad 2 + SDI 케이블 8가닥(75Ω BNC)
+- macOS: **Blackmagic Desktop Video** 드라이버 설치(재부팅)
+- `-f decklink`가 포함된 FFmpeg (일반 배포판에는 빠져 있는 경우가 있습니다.
+  소스 빌드 시 `--enable-decklink`, DeckLink SDK 필요)
+- 확인: `python3 -m sdi_monitor.decklink` → 장치·지원 포맷 목록 출력
+
+전환하면 채널마다 ffmpeg 1개가 SDI를 NUT 파이프(rawvideo + PCM 48kHz)로 내보내고,
+PyAV가 이를 읽어 영상·오디오를 동시에 분석합니다. 파일 모드와 분석·판정·클립·알림
+코드는 완전히 동일합니다.
+
+## 텔레그램 알림
+
+1. 텔레그램에서 **@BotFather** → `/newbot` → Bot Token 발급
+2. 봇에게 아무 메시지나 한 번 보낸 뒤, 설정 → 텔레그램의 **최근 메시지에서 조회**를 눌러 Chat ID 선택
+3. 알림 등급(1등급만 / 1·2등급 / 경고까지)과 스냅샷·클립 첨부 여부 선택 → **저장**
+4. **테스트 문자/사진/클립**으로 확인
+
+장애가 확정되면 계획서 X장 양식으로 발송합니다.
+
+```
+[SDI 출력 감시] 22:14:07 · 1등급(즉시)
+지점·증상: CH8 MUX OUT — 프리즈 2.4초
+상·하류: 이상 CH8 / 정상 CH1~CH7
+판정: MUX OUT 최종 출력·송출 입력단 / 온에어 영향 확인 필요
+1차 조치: MUX 출력·인코더 입력·케이블 확인, 예비 DMUX 경로 검토
+첨부: 클립 20초(mp4) · 스냅샷 · 라우드니스 그래프
+원격: http://<PC IP>:8080 — 같은 배너·클립 즉시 열람
+```
+
+토큰이 없거나 `mock` 설정이면 실제 발송 대신 `runtime/logs/telegram_mock.jsonl`에
+기록합니다(시연·시험용).
+
+## 판정 규칙
+
+| 항목 | 조건 | 등급 |
+|---|---|---|
+| 블랙 | 평균 휘도 ≤ 16, 3초 이상 | 1등급 |
+| 프리즈 | 프레임 차분 < 0.5%, 2초 이상 | 1등급 |
+| 무신호 | 신호 소실 1초 이상 | 1등급 |
+| 무음 | 오디오 ≤ -50 dBFS, 2초 이상 | 2등급 |
+| 자막 정지 | 자막·키어 영역 변화 없음, 60초 이상 | 2등급 |
+| 클리핑 | 피크 ≥ -0.5 dBFS 연속 5샘플, 1분 내 3회 | 경고 |
+| 라우드니스 | 목표(-24 LUFS) ±2 벗어남 10초 이상 | 경고 |
+
+판정은 **측정 + 지속시간**이 모두 만족할 때만 확정하고, 그 순간 8채널 상태를 대조해
+원인 구간을 좁힙니다.
+
+| 이상 채널 | 원인 구간(판정) |
+|---|---|
+| CH1 | SBS NET 수신 구간 |
+| CH2 (CH1 정상) | Master SW(MAESTRO HD) 또는 그 출력단 |
+| CH3 (CH2 정상) | EMER(예비) 계통 — 온에어 영향 없음(예비 상실) |
+| CH4 (CH2 정상) | VANC MAIN 자막 인서터 — VANC SUB 대조 |
+| CH5 (CH4 정상) | VANC SUB(예비) — 예비 자막 경로 상실 |
+| CH6 (CH2~CH5 정상) | 라우드니스 MAIN 오디오 처리 — SUB와 레벨 대조 |
+| CH7 (CH6 정상) | 라우드니스 SUB(예비) |
+| CH8 (CH1~CH7 정상) | MUX OUT 최종 출력·송출 입력단 — 온에어 영향 확인 필요 |
+| CH4+CH5 | VANC 공통 입력단 |
+| CH6+CH7 | 라우드니스 공통 오디오 구간 |
+| CH2+CH3 | 스위처 MAIN·EMER 공통 구간 |
+
+임계값은 `runtime/settings.json`의 `rules`에서 바꿀 수 있습니다.
+
+## 증거·이력
+
+- `runtime/clips/` — 장애 전 10초 ~ 후 10초 MP4 (기본 20초, 보관 30일)
+- `runtime/snapshots/` — 확정 순간 스냅샷
+- `runtime/graphs/` — 라우드니스 그래프 PNG
+- `runtime/incidents/YYYY-MM-DD.json` — 일일 장애 이력
+- `runtime/reports/YYYY-MM-DD.md` — 일일 리포트(화면 설정 → 오늘 일일 리포트)
+
+## 상시 구동
+
+### macOS (launchd)
+
+`launchd/com.sdi.monitor.plist`의 경로를 실제 경로로 고친 뒤:
+
+```bash
+cp launchd/com.sdi.monitor.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.sdi.monitor.plist
+launchctl list | grep sdi        # 상태 확인
+tail -f /tmp/sdi_monitor.log     # 로그
+```
+
+로그인할 때 자동 시작되고, 프로세스가 죽으면 다시 올라옵니다.
+
+### Windows (작업 스케줄러)
+
+`작업 스케줄러 → 기본 작업 만들기 → 로그온할 때 → start_win.bat` 을 등록하면
+조정실 PC가 켜질 때마다 자동 실행됩니다.
+
+## 설정 파일
+
+| 파일 | 내용 |
+|---|---|
+| `runtime/settings.json` | 텔레그램, 임계값, 클립 길이, 화면 보기, FFmpeg 경로 |
+| `runtime/channels.json` | 채널 제목·부제, 소스 경로, 입력 모드(파일/DeckLink)·장치·포맷 |
+
+두 파일은 실행 중에도 화면에서 수정할 수 있고, 삭제하면 기본값으로 돌아갑니다.
+
+## 시험
+
+```bash
+python3 -m pytest -q                      # 단위·API 시험 (약 20초)
+python3 -m pytest tests/test_engine_e2e.py -q   # 8채널 E2E: 장애→판정→클립→텔레그램 (약 25초)
+```
+
+E2E는 가짜 텔레그램 서버를 띄워 `sendMessage`/`sendVideo` 요청 본문까지 검증합니다.
+
+## 폴더 구조
+
+```
+sdi_monitor/
+  config.py       채널 정의·설정·입력 모드 저장
+  analysis.py     블랙·프리즈·무음·클리핑·라우드니스 판정
+  verdict.py      상·하류 대조 규칙(원인 구간·1차 조치)
+  channel.py      채널 수신(파일/DeckLink)·강제 장애·분석
+  decklink.py     DeckLink 장치 검색·NUT 파이프 수신
+  engine.py       장애 확정·증거·알림·리포트
+  recorder.py     링 버퍼·클립·스냅샷·그래프
+  notifier.py     텔레그램
+  server.py       FastAPI·WebSocket·MJPEG
+  sysenv.py       Windows/macOS 차이(FFmpeg·폰트·프로세스)
+static/           PC·모바일 웹 화면
+samples/          시연용 8채널 합성 영상(재생성: tools/make_samples.py, ffmpeg 필요)
+tests/            pytest
+```
+
+## 참고
+
+- 영상은 서버에서 직접 디코딩해 JPEG로 다시 보냅니다(WebSocket 1개, 채널 다중화).
+  브라우저는 캔버스에 그리므로 설치·플러그인이 필요 없습니다.
+- 외부 인터넷에 포트를 열지 마세요. 사내망(같은 LAN)에서만 쓰고, 원격 조작은 기본
+  차단(읽기 전용)입니다. 필요하면 `runtime/settings.json`의 `web.allow_remote_control`로
+  허용할 수 있습니다.
+- 라우드니스는 BS.1770 K-weighting 없이 3초 평균 제곱으로 근사합니다(1kHz 기준 오차
+  0.1dB 이내). 방송 기준 계측이 필요하면 별도 라우드니스 미터로 대조하세요.

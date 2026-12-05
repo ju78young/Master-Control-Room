@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SDI 주조정실 출력 감시</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app" class="view-multiview">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="live-dot" id="live-dot"></span>
+      <b>주조정실 SDI 8채널 멀티뷰어</b>
+      <span class="tag" id="tag-multiview">2×4 · 실시간</span>
+      <span class="tag" id="tag-diagram" hidden>입출력 계통도 · 실시간</span>
+    </div>
+
+    <nav class="tabs" id="view-tabs">
+      <button class="tab on" data-view="multiview">멀티뷰어</button>
+      <button class="tab" data-view="diagram">계통도</button>
+    </nav>
+
+    <div class="summary" id="summary">
+      <span class="s ok">정상 <b id="n-ok">8</b></span>
+      <span class="s warn">주의 <b id="n-warn">0</b></span>
+      <span class="s fault">장애 <b id="n-fault">0</b></span>
+    </div>
+
+    <div class="clock">
+      <span id="clock">--:--:--</span>
+      <span id="today"></span>
+    </div>
+
+    <div class="tools">
+      <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
+      <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
+      <button class="btn" id="btn-history" title="장애 이력">이력</button>
+      <button class="btn" id="btn-settings" title="설정">설정</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="multiview" class="grid" aria-label="8채널 멀티뷰어"></section>
+
+    <section id="diagram" class="diagram" hidden>
+      <svg id="links"></svg>
+      <div class="node" id="node-1" data-ch="1"></div>
+      <div class="node" id="node-2" data-ch="2"></div>
+      <div class="node sp" id="node-3" data-ch="3"></div>
+      <div class="node" id="node-4" data-ch="4"></div>
+      <div class="node" id="node-5" data-ch="5"></div>
+      <div class="node" id="node-6" data-ch="6"></div>
+      <div class="node" id="node-7" data-ch="7"></div>
+      <div class="node wide" id="node-8" data-ch="8"></div>
+    </section>
+  </main>
+
+  <footer id="banner" class="banner ok">
+    <span class="b-grade" id="b-grade">정상</span>
+    <div class="b-text" id="b-text">모든 채널 정상 — 최근 이상 없음</div>
+    <div class="b-right">
+      <button class="btn small" id="btn-clip" hidden>20초 클립 재생</button>
+      <span class="b-time" id="b-time"></span>
+    </div>
+  </footer>
+</div>
+
+<!-- 우측 드로어 -->
+<aside id="drawer" class="drawer" hidden>
+  <div class="drawer-head">
+    <div class="drawer-tabs">
+      <button class="dtab on" data-panel="fault">강제 장애</button>
+      <button class="dtab" data-panel="input">입력</button>
+      <button class="dtab" data-panel="channels">채널</button>
+      <button class="dtab" data-panel="history">이력</button>
+      <button class="dtab" data-panel="settings">설정</button>
+    </div>
+    <button class="x" id="drawer-close" aria-label="닫기">×</button>
+  </div>
+  <div class="drawer-body">
+    <section class="panel on" id="panel-fault"></section>
+    <section class="panel" id="panel-input"></section>
+    <section class="panel" id="panel-channels"></section>
+    <section class="panel" id="panel-history"></section>
+    <section class="panel" id="panel-settings"></section>
+  </div>
+</aside>
+<div id="scrim" hidden></div>
+
+<!-- 클립/채널 확대 -->
+<div id="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head">
+      <b id="modal-title">클립</b>
+      <button class="x" id="modal-close">×</button>
+    </div>
+    <video id="modal-video" controls playsinline hidden></video>
+    <img id="modal-img" alt="" hidden>
+    <div class="modal-meta" id="modal-meta"></div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

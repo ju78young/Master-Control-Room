@@ -1,0 +1,87 @@
+"""OS 차이를 한곳에 모은다 — Windows / macOS(Apple Silicon) / Linux.
+
+- FFmpeg 실행 파일 찾기(맥 Homebrew 경로, 윈도우 일반 설치 경로 포함)
+- 자식 프로세스 생성 옵션(윈도우 콘솔 창 숨김)
+- 한글 폰트 후보(그래프·이미지 생성)
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+IS_WINDOWS = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+
+
+def find_ffmpeg(configured: str | None = None) -> str | None:
+    """설정값 → 환경변수 → 내장 bin → PATH → OS별 일반 경로 순으로 찾는다."""
+    env = os.environ.get("SDI_MONITOR_FFMPEG")
+    exe = "ffmpeg.exe" if IS_WINDOWS else "ffmpeg"
+    base = Path(__file__).resolve().parent.parent
+    cands: list[str | None] = [
+        configured, env,
+        str(base / "bin" / exe),
+        str(base / "bin" / "ffmpeg"),
+        shutil.which("ffmpeg"),
+    ]
+    if IS_MAC:
+        cands += ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/Applications/ffmpeg"]
+    if IS_WINDOWS:
+        cands += [r"C:\ffmpeg\bin\ffmpeg.exe", r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
+                  r"C:\Program Files (x86)\ffmpeg\bin\ffmpeg.exe"]
+    for c in cands:
+        try:
+            if c and Path(c).exists():
+                return str(c)
+        except OSError:
+            continue
+    return None
+
+
+def spawn_kwargs() -> dict:
+    """ffmpeg 자식 프로세스 옵션 — 윈도우에서 검은 콘솔 창이 뜨지 않게."""
+    kw: dict = {}
+    if IS_WINDOWS:
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            kw["startupinfo"] = si
+        except Exception:
+            pass
+    return kw
+
+
+def bundle_dir() -> Path:
+    """PyInstaller로 묶었을 때와 소스 실행 때의 기준 폴더."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    return Path(__file__).resolve().parent.parent
+
+
+def korean_font_candidates() -> list[str]:
+    return [
+        # Windows
+        r"C:\Windows\Fonts\malgun.ttf",
+        r"C:\Windows\Fonts\malgunbd.ttf",
+        # macOS
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        "/System/Library/Fonts/Supplemental/AppleGothic.ttf",
+        "/Library/Fonts/NanumGothic.ttf",
+        # Linux
+        "/usr/share/fonts/pickle-hwp/NotoSansCJKkr-Regular.otf",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ]
+
+
+def open_in_browser(url: str) -> None:
+    import webbrowser
+    try:
+        webbrowser.open(url)
+    except Exception:
+        pass
