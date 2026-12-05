@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from datetime import datetime
 import re
 import time
@@ -330,6 +331,8 @@ def test_build_live_cmd_disables_color_bars():
 
 
 def test_list_devices_falls_back_to_list_devices_probe(tmp_path):
+    if os.name == "nt":          # POSIX 셸 스크립트로 만든 가짜 ffmpeg — 윈도우에서는 건너뛴다
+        return
     fake = tmp_path / "ffmpeg"
     fake.write_text("#!/bin/sh\n"
                     "for a in \"$@\"; do\n"
