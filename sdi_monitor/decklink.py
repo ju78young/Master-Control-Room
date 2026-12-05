@@ -51,11 +51,25 @@ def _looks_like_format(name: str) -> bool:
 
 
 def _device_name(raw: str) -> str:
-    """장치 줄에서 이름만 뽑고 [1/8] 같은 꼬리표를 떼어낸다.
+    """장치 줄에서 이름만 뽑는다.
 
-    괄호 번호는 Blackmagic 장치 이름의 일부("DeckLink Quad (1)")이므로 남긴다.
+    - `[decklink @ 0x..]  'DeckLink SDI Micro'` → `DeckLink SDI Micro` (ffmpeg 로그 접두사·따옴표 제거)
+    - `46:00000000:002e0a00 [DeckLink SDI (1)]` → `DeckLink SDI (1)` (앞의 hex ID는 이름이 아니다)
+    - 괄호 번호는 Blackmagic 장치 이름의 일부("DeckLink Quad (1)")이므로 남기고,
+      `[1/8]` 같은 포트 꼬리표만 떼어 낸다.
     """
-    name = raw.strip().strip("'").strip()
+    name = raw.strip()
+    # ffmpeg 로그 접두사 [decklink @ 0x55d0…]
+    name = re.sub(r"^\[[^\]]*@\s*0x[0-9a-fA-F]+\]\s*", "", name).strip()
+    name = name.strip("'").strip()
+    # 앞의 hex ID(46:00000000:002e0a00) 뒤 대괄호 이름
+    m = re.match(r"^(?:[0-9A-Fa-f]{2,}:)+[0-9A-Fa-f]{2,}\s+\[([^\]]+)\]\s*$", name)
+    if m:
+        name = m.group(1).strip().strip("'").strip()
+    # 전체가 대괄호([DeckLink SDI (1)]) — 단 포트 꼬리표([1/8])는 이름이 아니다
+    m = re.match(r"^\[([^\]]+)\]$", name)
+    if m and not re.match(r"^\d+\s*/\s*\d+$", m.group(1).strip()):
+        name = m.group(1).strip().strip("'").strip()
     name = re.sub(r"\s*\[\s*\d+\s*/\s*\d+\s*\]\s*$", "", name).strip()
     return name.strip()
 
@@ -101,6 +115,10 @@ def parse_devices(text: str) -> list[dict]:
         line = raw.strip()
         if not line:
             continue
+        # ffmpeg 로그 접두사([decklink @ 0x..])를 떼고 본다.
+        line = re.sub(r"^\[[^\]]*@\s*0x[0-9a-fA-F]+\]\s*", "", line).strip()
+        if not line:
+            continue
         if _HEADER_RE.search(line):
             auto_block = bool(re.search(r"auto-detected\s+sources|device\s+list", line, re.I))
             continue
@@ -117,6 +135,13 @@ def parse_devices(text: str) -> list[dict]:
                 continue
             idx = m.group(3) or m.group(2) or str(len(out))
             add(int(idx), name)
+            continue
+        # (4) "46:00000000:002e0a00 [DeckLink SDI (1)]" — 앞의 hex ID는 장치 이름이 아니다.
+        m = re.match(r"^(?:[0-9A-Fa-f]{2,}:)+[0-9A-Fa-f]{2,}\s*\[([^\]]+)\]\s*"
+                     r"(?:(?:\(\s*(\d+)\s*\))|(?:\[\s*(\d+)\s*/\s*\d+\s*\]))?\s*$", line)
+        if m and not re.match(r"^\d+\s*/\s*\d+$", m.group(1).strip()):
+            idx = m.group(2) or m.group(3) or str(len(out))
+            add(int(idx), m.group(1))
             continue
         # (3) `-sources` 목록의 따옴표 없는 줄 "DeckLink SDI Micro [1/8] (0)"
         if auto_block and any(h in line.lower() for h in _DEVICE_HINT):

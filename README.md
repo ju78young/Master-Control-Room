@@ -14,12 +14,13 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
-> **v1.0.2** — 계통도 화면을 도면처럼 다시 그렸습니다(카드 사이 화살표 홈, 굵고 밝은 SVG
-> 화살표 + MAIN·예비·SUB 라벨, 장애 구간 빨간 발광, 정상 흐름 애니메이션, 범례).
-> 상단 보기는 큰 세그먼트 토글(2×4 멀티뷰어 ↔ 입출력 계통도, 단축키 1·2)로 바꾸고 선택을
-> 기기에 저장합니다. 설정 → 입력에서 **유튜브·스트림 URL(yt-dlp/HLS·RTSP)** 로 채널 소스를
-> 바로 불러올 수 있고, Windows 설치형(`.exe`)과 macOS `.dmg`를 GitHub Actions가 자동
-> 빌드합니다. 자세한 내용은 `RELEASE_NOTES_v1.0.2.md`.
+> **v1.0.3** — 입력 선택 화면을 채널별 **입력 종류 한 곳**(테스트 영상 / 로컬 파일 /
+> 유튜브·스트림 URL / SDI 보드)으로 바꿨습니다. 종류에 맞는 칸만 보이고 **[적용]을 눌러야**
+> 반영됩니다. SDI 보드가 감지되지 않으면 그 선택지와 **전체 SDI 보드** 버튼이 비활성됩니다.
+> 소스 전환 시 영상·오디오가 함께 바뀌고, 전환 직후의 가짜 무신호가 사라졌으며, 스트림이
+> 끊기면 다시 연결하고 유튜브 주소가 만료되면 저장한 원래 주소로 재해석합니다.
+> 장애가 복구되어도 이력의 판정이 “이상 없음”으로 덮어써지지 않습니다.
+> 자세한 내용은 `RELEASE_NOTES_v1.0.3.md`.
 
 ![멀티뷰어](docs/pc_multiview.png)
 
@@ -37,9 +38,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.2.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.0.2-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.2-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.3.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.0.3-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.3-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
@@ -73,6 +74,29 @@ python3 -m sdi_monitor --port 8090 --no-browser
 > 처음 실행하면 `runtime/` 폴더가 만들어지고 `samples/ch1.mp4`~`ch8.mp4`가 자동으로
 > CH1~CH8에 매핑됩니다. 설정 → 입력에서 다른 폴더의 영상으로 바꿀 수 있습니다.
 
+### 입력 선택 — 채널별 입력 종류
+
+설정 → **입력**에서 채널마다 **입력 종류**를 하나 고릅니다. 고른 종류에 맞는 칸만 보이고,
+**[적용]을 눌러야 실제로 바뀝니다**(종류를 고르기만 해서는 바뀌지 않습니다).
+
+| 입력 종류 | 보이는 칸 | 처리 |
+|---|---|---|
+| 테스트 영상 | (없음) | `samples/chN.mp4` 기본 샘플로 되돌림 |
+| 로컬 파일 | 파일 경로 | 경로 확인 후 연결 |
+| 유튜브·스트림 URL | 주소 | HLS·RTSP·RTMP·SRT는 그대로, 유튜브/페이지는 yt-dlp로 해석 |
+| SDI 보드 | 보드 포트·포맷·장치 | DeckLink 포트별 장치 연결 |
+
+- **SDI 보드가 감지되지 않으면** SDI 보드 선택지와 **전체 SDI 보드** 버튼이 비활성됩니다
+  (코드는 그대로 두고 화면에서만 막습니다). 장치 목록·FFmpeg 상태는 **장치 검색**으로 확인합니다.
+- 적용하면 입력 패널의 배지·소스명과 멀티뷰어가 **서버 응답과 `/api/state`를 받은 뒤 바로** 갱신됩니다.
+- 맨 아래에 **전체 테스트 영상 · 전체 SDI 보드 · 선택 일괄 적용**이 있고, 결과는
+  `성공 N건 · 실패 M건`으로 실제 집계해 보여 줍니다.
+- 채널별 입력 상태를 **연결 중 / 수신 중 / 끊김 / 오류(사유)** 로 표시합니다(멀티뷰어 타일에도 표시).
+- 스트림이 끊기면 연결을 다시 열고, 유튜브 주소가 만료되면 `origin`에 저장한 원래 주소로
+  yt-dlp 재해석을 시도합니다(20초 간격).
+- **보드 포트**는 기본값이 CH 번호(포트 1→CH1 … 포트 8→CH8)이고 채널별로 바꿀 수 있습니다.
+  같은 포트를 두 채널에 배정하면 화면과 응답에 경고가 표시됩니다.
+
 ### 채널 소스 — 파일·유튜브·스트림 URL
 
 설정 → 입력의 **소스 불러오기** 칸에 파일 경로 대신 주소를 넣어도 됩니다.
@@ -85,8 +109,8 @@ python3 -m sdi_monitor --port 8090 --no-browser
 | `https://www.youtube.com/watch?v=…` | yt-dlp로 실제 스트림 주소를 뽑아 연결 |
 
 채널을 고르지 않고 **8채널 모두**를 고르면 같은 주소가 CH1~CH8에 한 번에 들어갑니다.
-유튜브에서 뽑은 주소는 몇 시간 뒤 만료되므로, 그때 다시 **불러오기**를 누르면 됩니다.
-(원래 페이지 주소는 `runtime/channels.json`의 `origin`에 남습니다.)
+유튜브에서 뽑은 주소는 몇 시간 뒤 만료되므로, 그때는 다시 **불러오기**를 누르거나
+(원래 페이지 주소는 `runtime/channels.json`의 `origin`에 남습니다) 자동 재해석을 기다리면 됩니다.
 
 ## 화면
 
@@ -108,19 +132,23 @@ python3 -m sdi_monitor --port 8090 --no-browser
 
 ## 입력 모드 — 테스트 영상 ↔ DeckLink SDI
 
-설정 → **입력** 탭에서 채널별로 전환합니다.
+설정 → **입력** 탭에서 채널별로 **입력 종류**를 골라 **[적용]**을 누릅니다.
 
 1. **FFmpeg 경로**를 지정하거나 비워 두면 자동 탐색합니다.
    (macOS: `brew install ffmpeg` / Windows: ffmpeg.org 빌드, `bin/ffmpeg.exe`에 두면 자동 인식)
 2. **장치 검색** → `ffmpeg -sources decklink`와 `ffmpeg -f decklink -list_devices true -i dummy`
-   두 출력을 모두 읽어 장치 목록을 만듭니다(`'DeckLink SDI Micro'` 따옴표 형식, `1) …` 번호 형식 모두 지원).
-3. 채널별 **모드=DeckLink SDI**, **장치**(예: `DeckLink Quad (1)`), **포맷**(`1080i59.94` 등) 선택.
+   두 출력을 모두 읽어 장치 목록을 만듭니다(`'DeckLink SDI Micro'` 따옴표 형식,
+   `[decklink @ 0x..] 'DeckLink SDI Micro'` 로그 접두사 형식, `1) …` 번호 형식,
+   `46:00000000:002e0a00 [DeckLink SDI (1)]` hex ID 형식을 모두 지원하며, hex ID는 이름에서 뺍니다).
+3. 채널별 **입력 종류 = SDI 보드**, **보드 포트**(기본값 CH 번호), **포맷**(`1080i59.94` 등),
+   **장치**를 고르고 **적용**을 누릅니다.
 4. 목록에 없는 장치 이름은 **장치명 직접 입력** 칸에 그대로 적고 **적용**을 누릅니다.
-5. **전체 DeckLink**를 누르면 8채널을 장치 순서대로 한 번에 전환합니다.
+5. **전체 SDI 보드**를 누르면 감지된 장치를 포트 1~8에 순서대로 배정합니다(보드 미감지 시 버튼 비활성).
 
-DeckLink 입력에는 `-draw_bars 0`을 적용합니다. SDI 케이블이 빠졌을 때 ffmpeg이
-컬러바를 만들어 내면 블랙·프리즈로 오인되므로, 컬러바 자동 출력을 끄고 **무신호**로
-잡히게 하기 위해서입니다(1초 이상 프레임이 없으면 1등급 무신호).
+DeckLink 입력에는 `-draw_bars 0`을 적용합니다(ffmpeg이 신호 없음에 컬러바를 만들지 않게 하는
+설정입니다). **케이블이 빠졌을 때 실제로 무신호로 판정되는지는 실장비에서 미검증**이며 —
+프레임이 계속 올 수도 있어 블랙으로 잡힐 가능성이 있습니다 — 보드 연결 후 첫 시험에서
+확인해야 합니다. 무신호/감시 공백 자체의 판정(1초 이상 프레임 없음)은 파일 입력에서 검증되어 있습니다.
 
 실제 연결 시 준비물:
 
@@ -253,9 +281,10 @@ python3 -m PyInstaller SDI_Monitor.spec --noconfirm --clean   # dist/SDI_Monitor
 ## 시험
 
 ```bash
-python3 -m pytest -q                               # 단위·API·회귀 시험 (약 35초, 90건)
+python3 -m pytest -q                               # 단위·API·회귀 시험 (약 45초)
 python3 -m pytest tests/test_engine_e2e.py -q      # 8채널 E2E: 장애→판정→클립→텔레그램 (약 25초)
 python3 -m pytest tests/test_regressions.py -q     # v1.0.1 결함 재발 방지 (약 7초)
+python3 -m pytest tests/test_v103.py -q            # v1.0.3 입력·파싱·이력 시험 (약 15초)
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 

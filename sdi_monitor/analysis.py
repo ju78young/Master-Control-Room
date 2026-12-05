@@ -279,6 +279,19 @@ class AudioAnalyzer:
             self._silence_release_start = None
         return max(0.0, ts - self._silence_start) if self._silence_start is not None else 0.0
 
+    def reset(self) -> None:
+        """소스가 바뀌면 이전 소스의 오디오 측정값을 버린다."""
+        self.hist.clear()
+        self.clip_events.clear()
+        self._silence_start = None
+        self._silence_latched = False
+        self._silence_release_start = None
+        self._loud.reset()
+        self.l_db = self.r_db = self.peak_db = -120.0
+        self.lufs = None
+        self.clip_runs = 0
+        self.total_samples = 0
+
     @staticmethod
     def _max_run(mask: np.ndarray) -> int:
         best = cur = 0

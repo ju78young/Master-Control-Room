@@ -9,7 +9,7 @@ const FAULT_LABEL = { black: '블랙', freeze: '프리즈', nosignal: '무신호
 
 const S = {
   data: null, settings: null, local: true, readOnly: false,
-  view: 'multiview', drawer: null,
+  view: 'multiview', drawer: null, pending: {}, dl: null, bulkMsg: { text: '', ok: true },
 };
 const canvases = {};   // ch -> [canvas...]
 const cells = {};      // ch -> element
@@ -30,6 +30,7 @@ function buildCells() {
         <div class="cell-head">
           <span class="badge">CH${ch}</span>
           <span class="title"></span>
+          <span class="in-st"></span>
           <span class="role"></span>
         </div>
         <div class="wm" hidden></div>
@@ -134,6 +135,13 @@ function renderCell(ch) {
 
   $('.badge', el).textContent = ch.badge;
   $('.title', el).textContent = ch.title;
+  const ist = $('.in-st', el);
+  if (ist) {
+    const st = ch.input_state || {};
+    ist.textContent = st.text || '';
+    ist.className = 'in-st ' + (IN_STATE_CLASS[st.state] || 'wait');
+    ist.title = st.detail || '';
+  }
   const role = $('.role', el);
   role.textContent = ch.role;
   role.className = 'role' + (ch.role === '예비' ? ' spare' : '');
@@ -399,7 +407,7 @@ function switchPanel(p) {
   $$('.panel').forEach(x => x.classList.toggle('on', x.id === 'panel-' + p));
   $$('.dtab').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
   if (p === 'fault') renderFaultPanel();
-  if (p === 'input') renderInputPanel();
+  if (p === 'input') { renderInputPanel(); if (!S.dl) scanDecklink(); }
   if (p === 'channels') renderChannelPanel();
   if (p === 'history') renderHistory();
   if (p === 'settings') renderSettings();
@@ -435,7 +443,8 @@ function renderChannelPanel() {
   const p = $('#panel-channels');
   if (!S.data) return;
   p.innerHTML = `<h4>채널 이름·소스</h4>
-    <p class="note">제목·부제를 고치면 멀티뷰어·계통도·알림·리포트에 바로 반영됩니다. 소스는 테스트 영상 경로 또는 <code>decklink:0</code>(향후 확장)입니다.</p>
+    <p class="note">제목·부제를 고치면 멀티뷰어·계통도·알림·리포트에 바로 반영됩니다.
+      소스·입력 종류는 <b>입력</b> 탭에서 채널별로 고르고 [적용]을 누릅니다.</p>
     ${S.data.channels.map(ch => `
       <div class="chan-row">
         <div class="bl"><span class="bd">${ch.badge}</span></div>
@@ -464,14 +473,11 @@ function renderChannelPanel() {
     };
   });
   $$('#panel-channels [data-src]').forEach(b => b.onclick = async () => {
-    const ch = b.dataset.src;
-    const cur = S.data.channels.find(c => c.ch === +ch)?.source || '';
-    const path = prompt(`CH${ch} 영상 파일 경로`, cur);
-    if (!path) return;
-    const r = await fetch(`/api/channels/${ch}/source`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path })
-    });
-    if (!r.ok) alert((await r.json()).detail || '소스 변경 실패');
+    const ch = +b.dataset.src;
+    switchPanel('input');
+    if (!S.dl) await scanDecklink();
+    const row = $(`#panel-input [data-row="${ch}"]`);
+    if (row) row.scrollIntoView({ block: 'center' });
   });
   $$('#panel-channels [data-reset]').forEach(b => b.onclick = async () => {
     await fetch(`/api/channels/${b.dataset.reset}/reset`, { method: 'POST' });
@@ -607,7 +613,35 @@ function escapeAttr(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
 
-/* ---------------- 입력 (파일 / DeckLink) ---------------- */
+/* ---------------- 입력 (입력 종류: 테스트 영상 / 로컬 파일 / URL / SDI 보드) ----------------
+   채널마다 "입력 종류"를 하나 고르고, 종류에 맞는 칸만 보여 준 뒤 [적용]을 눌러야 반영한다.
+   선택만으로는 절대 적용하지 않는다(장치가 없는데 SDI로 바뀌어 무신호 알림이 나가는 일 방지). */
+const KIND_LABEL = { sample: '테스트 영상', file: '로컬 파일', url: '유튜브·스트림 URL', decklink: 'SDI 보드' };
+const KIND_ORDER = ['sample', 'file', 'url', 'decklink'];
+const IN_STATE_CLASS = { receiving: 'ok', connecting: 'wait', stalled: 'warn', error: 'bad' };
+
+function boardDevices() { return (S.dl && S.dl.devices) || []; }
+function boardReady() { return boardDevices().length > 0; }
+
+function pendingOf(ch) {
+  const cur = (S.data?.channels || []).find(c => c.ch === ch) || {};
+  const p = (S.pending && S.pending[ch]) || {};
+  return {
+    kind: p.kind || cur.kind || 'sample',
+    path: p.path !== undefined ? p.path : (cur.kind === 'file' ? (cur.source_full || '') : ''),
+    url: p.url !== undefined ? p.url : (cur.kind === 'url' ? (cur.origin || cur.source_full || '') : ''),
+    device: p.device !== undefined ? p.device : (cur.device || ''),
+    port_no: p.port_no !== undefined ? p.port_no : (cur.port_no || ch),
+    format: p.format || cur.format_code || 'Hi59',
+  };
+}
+function setPending(ch, patch) {
+  S.pending[ch] = Object.assign(pendingOf(ch), patch);
+  renderInputPanel();
+  const el = $('#panel-input [data-row="' + ch + '"]');
+  if (el) el.scrollIntoView({ block: 'nearest' });
+}
+
 async function scanDecklink() {
   const m = $('#in-status');
   if (m) { m.className = 'msg'; m.textContent = '장치 검색 중…'; }
@@ -615,11 +649,14 @@ async function scanDecklink() {
     const j = await (await fetch('/api/decklink/devices', { cache: 'no-store' })).json();
     S.dl = S.dl || {};
     S.dl.devices = j.devices || [];
+    S.dl.ports = j.ports || [];
     S.dl.ffmpeg = j.ffmpeg;
     S.dl.error = j.error || '';
     if (m) {
       m.className = 'msg' + (j.ok ? '' : ' err');
-      m.textContent = j.ok ? `장치 ${j.devices.length}개 발견 · FFmpeg ${j.ffmpeg}` : (j.error || '장치 없음');
+      m.textContent = j.ok
+        ? `SDI 보드 장치 ${j.devices.length}개 발견 · FFmpeg ${j.ffmpeg}`
+        : (j.error || 'SDI 보드가 감지되지 않았습니다');
     }
     renderInputPanel();
   } catch (e) {
@@ -627,68 +664,124 @@ async function scanDecklink() {
   }
 }
 
+function portConflict(ch, port) {
+  return (S.data?.channels || [])
+    .filter(c => c.ch !== ch && Number(c.port_no) === Number(port))
+    .map(c => c.badge);
+}
+
+function inputFields(ch) {
+  const p = pendingOf(ch.ch);
+  if (p.kind === 'sample') {
+    return `<div class="in-fields"><span class="in-hint">기본 테스트 영상 <b>samples/ch${ch.ch}.mp4</b> — 적용하면 이전 주소는 지워지고 이 파일로 돌아갑니다.</span></div>`;
+  }
+  if (p.kind === 'file') {
+    return `<div class="in-fields">
+      <input data-in-path="${ch.ch}" value="${escapeAttr(p.path)}" placeholder="예: D:\\SDI_samples\\ch1.mp4 또는 /Users/me/video/ch1.mp4">
+      <span class="in-hint">로컬 영상 파일 경로(MP4/MOV/MKV/TS). 없는 파일은 적용되지 않습니다.</span></div>`;
+  }
+  if (p.kind === 'url') {
+    return `<div class="in-fields">
+      <input data-in-url="${ch.ch}" value="${escapeAttr(p.url)}" placeholder="https://www.youtube.com/watch?v=… · https://…/live.m3u8 · rtsp://…">
+      <span class="in-hint">유튜브·페이지 주소는 yt-dlp로 실제 스트림 주소를 뽑아 연결합니다. 주소가 만료되면 저장한 원래 주소로 자동 재해석합니다.</span></div>`;
+  }
+  const devOpts = ['<option value="">장치 선택</option>'].concat(
+    boardDevices().map(d => `<option value="${escapeAttr(d.name)}" ${p.device === d.name ? 'selected' : ''}>${escapeAttr(d.name)}</option>`)
+  ).join('');
+  const portOpts = [1, 2, 3, 4, 5, 6, 7, 8].map(n =>
+    `<option value="${n}" ${Number(p.port_no) === n ? 'selected' : ''}>포트 ${n}</option>`).join('');
+  const fmt = [['Hi59', '1080i59.94'], ['Hp59', '1080p59.94'], ['Hi50', '1080i50'], ['Hp50', '1080p50'],
+    ['Hp30', '1080p30'], ['Hp25', '1080p25'], ['Hp24', '1080p24'], ['ntsc', '525i59.94'], ['pal', '625i50']];
+  const fmtOpts = fmt.map(([c, l]) => `<option value="${c}" ${p.format === c ? 'selected' : ''}>${l}</option>`).join('');
+  const dup = portConflict(ch.ch, p.port_no);
+  return `<div class="in-fields">
+      <div class="in-line">
+        <label>보드 포트</label>
+        <select data-in-port="${ch.ch}">${portOpts}</select>
+        <label>포맷</label>
+        <select data-in-fmt="${ch.ch}">${fmtOpts}</select>
+      </div>
+      <div class="in-line">
+        <select data-in-dev="${ch.ch}" class="grow">${devOpts}</select>
+        <input class="dev-name grow" data-in-devname="${ch.ch}" value="${escapeAttr(p.device)}"
+          placeholder="장치명 직접 입력 (예: DeckLink SDI Micro)">
+      </div>
+      <span class="in-hint${dup.length ? ' err' : ''}">${dup.length
+        ? `경고: 보드 포트 ${p.port_no}을 ${dup.join(', ')}도 쓰고 있습니다. 적용 후 서버가 중복을 다시 알려 줍니다.`
+        : '보드 포트 기본값은 CH 번호입니다. 실장비 연결·동작은 아직 미검증입니다.'}</span>
+    </div>`;
+}
+
 function renderInputPanel() {
   const p = $('#panel-input');
   if (!S.data) return;
   const dl = S.dl || {};
-  const devices = dl.devices || [];
-  const fmt = [
-    ['Hi59', '1080i59.94'], ['Hp59', '1080p59.94'], ['Hi50', '1080i50'], ['Hp50', '1080p50'],
-    ['Hp30', '1080p30'], ['Hp25', '1080p25'], ['Hp24', '1080p24'], ['ntsc', '525i59.94'], ['pal', '625i50'],
-  ];
-  const row = ch => {
-    const devOpts = ['<option value="">장치 선택</option>'].concat(
-      devices.map((d, i) => `<option value="${escapeAttr(d.name)}" ${ch.device === d.name ? 'selected' : ''}>${escapeAttr(d.name)}</option>`)
-    ).join('');
-    const fmtOpts = fmt.map(([c, l]) =>
-      `<option value="${c}" ${ch.format === c ? 'selected' : ''}>${l}</option>`).join('');
-    return `<div class="in-row">
-      <div class="in-h"><span class="bd">${ch.badge}</span><b>${ch.title}</b>
-        <span class="st ${ch.mode === 'decklink' ? 'dl' : ''}">${ch.mode === 'decklink' ? 'SDI' : '파일'}</span></div>
-      <div class="in-ctl">
-        <select data-in-mode="${ch.ch}">
-          <option value="file" ${ch.mode !== 'decklink' ? 'selected' : ''}>테스트 영상 파일</option>
-          <option value="decklink" ${ch.mode === 'decklink' ? 'selected' : ''}>DeckLink SDI</option>
-        </select>
-        <select data-in-fmt="${ch.ch}">${fmtOpts}</select>
-        <select data-in-dev="${ch.ch}" ${ch.mode === 'decklink' ? '' : 'disabled'}>${devOpts}</select>
-        <input class="dev-name" data-in-devname="${ch.ch}" value="${escapeAttr(ch.device || '')}"
-          placeholder="장치명 직접 입력 (예: DeckLink SDI Micro)" ${ch.mode === 'decklink' ? '' : 'disabled'}>
-        <button class="btn small" data-in-apply="${ch.ch}" ${ch.mode === 'decklink' ? '' : 'disabled'}>적용</button>
+  const ready = boardReady();
+  const rows = S.data.channels.map(ch => {
+    const pend = pendingOf(ch.ch);
+    const st = ch.input_state || {};
+    const stCls = IN_STATE_CLASS[st.state] || 'wait';
+    const cur = ch.kind === 'decklink'
+      ? (ch.device || '장치 미지정')
+      : (ch.source_full || ch.source || '소스 없음');
+    const kindOpts = KIND_ORDER.map(k => {
+      const off = k === 'decklink' && !ready;
+      return `<option value="${k}" ${pend.kind === k ? 'selected' : ''} ${off ? 'disabled' : ''}>` +
+        `${KIND_LABEL[k]}${off ? ' (보드 미감지)' : ''}</option>`;
+    }).join('');
+    return `<div class="in-row" data-row="${ch.ch}">
+      <div class="in-h">
+        <span class="bd">${ch.badge}</span><b>${escapeAttr(ch.title)}</b>
+        <span class="kb">${KIND_LABEL[ch.kind] || ch.kind}</span>
+        <span class="ist ${stCls}" title="${escapeAttr(st.detail || '')}">${st.text || '-'}</span>
       </div>
-      <div class="in-src">${ch.mode === 'decklink' ? (ch.device || '장치 미지정') : (ch.source || '소스 없음')}</div>
+      <div class="in-ctl">
+        <select data-in-kind="${ch.ch}" aria-label="${ch.badge} 입력 종류">${kindOpts}</select>
+        <span class="in-cur" title="${escapeAttr(cur)}">${escapeAttr(cur)}</span>
+      </div>
+      ${inputFields(ch)}
+      <div class="in-foot">
+        <button class="btn small go" data-in-apply="${ch.ch}" ${pend.kind === 'decklink' && !ready ? 'disabled' : ''}>적용</button>
+        <span class="msg" id="in-msg-${ch.ch}"></span>
+      </div>
     </div>`;
-  };
-  p.innerHTML = `<h4>입력 모드 — 테스트 영상 / DeckLink SDI</h4>
-    <p class="note">지금은 <b>테스트 영상</b>으로 동작합니다. 맥미니에 DeckLink Quad 2를 연결하고
-      Blackmagic Desktop Video와 decklink가 켜진 FFmpeg를 설치한 뒤, 채널별 모드를 <b>DeckLink SDI</b>로
-      바꾸면 코드 수정 없이 실신호 8채널 감시로 전환됩니다.</p>
-    <div class="field"><label>FFmpeg 경로 (비우면 자동 탐색)</label>
-      <div class="inline"><input id="in-ffmpeg" value="${escapeAttr(S.settings?.decklink?.ffmpeg_path || '')}" placeholder="예: /opt/homebrew/bin/ffmpeg">
-      <button class="btn small" id="in-scan">장치 검색</button></div>
-      <div class="msg" id="in-status">${dl.error ? escapeAttr(dl.error) : (dl.devices ? '장치 ' + dl.devices.length + '개' : '장치 검색을 눌러 DeckLink를 찾으세요')}</div>
+  }).join('');
+
+  const warn = (S.data.channels || []).length ? portWarnings(S.data.channels) : '';
+  p.innerHTML = `<h4>입력 선택 — 채널마다 종류를 고르고 [적용]</h4>
+    <p class="note">입력 종류는 <b>테스트 영상 · 로컬 파일 · 유튜브·스트림 URL · SDI 보드</b> 네 가지입니다.
+      종류를 고르면 그에 맞는 칸만 나오고, <b>[적용]을 눌러야 실제로 바뀝니다</b>(고르기만 하면 그대로).
+      ${ready ? '' : '<b>SDI 보드는 지금 감지되지 않아 선택할 수 없습니다</b>(코드는 그대로 두고 비활성만).'}</p>
+    <div class="field"><label>FFmpeg 경로 (SDI 보드용 · 비우면 자동 탐색)</label>
+      <div class="inline"><input id="in-ffmpeg" value="${escapeAttr(S.settings?.decklink?.ffmpeg_path || '')}"
+        placeholder="예: /opt/homebrew/bin/ffmpeg">
+        <button class="btn small" id="in-scan">장치 검색</button></div>
+      <div class="msg${dl.error ? ' err' : ''}" id="in-status">${dl.error ? escapeAttr(dl.error)
+        : (dl.devices ? 'SDI 보드 장치 ' + dl.devices.length + '개' : '장치 검색을 눌러 SDI 보드를 찾으세요')}</div>
     </div>
-    <div style="display:flex;gap:6px;margin:8px 0 12px">
-      <button class="btn small" id="in-all-file">전체 테스트 영상</button>
-      <button class="btn small" id="in-all-dl">전체 DeckLink</button>
+    <div class="bulk">
+      <button class="btn small" id="in-all-sample">전체 테스트 영상</button>
+      <button class="btn small" id="in-all-board" ${ready ? '' : 'disabled'}
+        title="${ready ? '감지된 장치를 포트 1~8에 배정' : 'SDI 보드가 감지되지 않았습니다'}">전체 SDI 보드</button>
+      <button class="btn small" id="in-apply-all">선택 일괄 적용</button>
+      <span class="msg${S.bulkMsg.ok ? '' : ' err'}" id="in-bulk-msg">${escapeAttr(S.bulkMsg.text)}</span>
     </div>
-    <div class="field" style="margin:0 0 12px">
-      <label>소스 불러오기 — 파일 경로 · 유튜브 · 스트림 URL</label>
+    ${warn ? `<div class="msg warn" id="in-port-warn">${escapeAttr(warn)}</div>` : '<div class="msg" id="in-port-warn"></div>'}
+    <div class="field" style="margin:10px 0 12px">
+      <label>주소·경로 하나를 여러 채널에 (빠른 지정)</label>
       <div class="inline">
         <input id="in-url" placeholder="https://www.youtube.com/watch?v=… · https://…/live.m3u8 · D:\\영상.mp4">
-        <select id="in-url-ch">
-          <option value="all">8채널 모두</option>
-          ${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}">CH${n}</option>`).join('')}
-        </select>
+        <select id="in-url-ch"><option value="all">8채널 모두</option>
+          ${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}">CH${n}</option>`).join('')}</select>
         <button class="btn small" id="in-url-go">불러오기</button>
       </div>
-      <div class="msg" id="in-url-msg">유튜브·페이지 주소는 yt-dlp로 실제 스트림 주소를 뽑아 연결합니다. 그 주소는 몇 시간 뒤 만료되므로 그때 다시 <b>불러오기</b>를 누르면 됩니다.</div>
+      <div class="msg" id="in-url-msg">실제 성공·실패 건수를 그대로 보여 줍니다.</div>
     </div>
-    ${S.data.channels.map(row).join('')}
-    <p class="note" style="margin-top:10px">포트 순서는 설정의 장치 이름 순서(SDI 1~8)와 같습니다.
-      예: DeckLink Quad 2 → “DeckLink Quad (1)” … “DeckLink Quad (8)”.<br>
-      장치 목록에 없는 이름(예: <code>DeckLink SDI Micro</code>)은 <b>장치명 직접 입력</b> 칸에
-      그대로 입력하고 적용을 누르면 됩니다.</p>`;
+    ${rows}
+    <p class="note" style="margin-top:10px">SDI 보드(DeckLink)는 장치 이름 순서가 곧 포트 순서입니다
+      (예: DeckLink Quad 2 → “DeckLink Quad (1)” … “DeckLink Quad (8)”).
+      <code>-draw_bars 0</code>은 ffmpeg이 신호 없음에 컬러바를 만들지 않게 하는 설정이지만,
+      케이블이 빠졌을 때 실제로 무신호로 잡히는지는 <b>실장비에서 미검증</b>입니다.</p>`;
 
   $('#in-scan').onclick = async () => {
     const path = $('#in-ffmpeg').value.trim();
@@ -700,96 +793,181 @@ function renderInputPanel() {
     scanDecklink();
   };
 
-  $('#in-url-go').onclick = async () => {
-    const v = $('#in-url').value.trim();
-    const msg = $('#in-url-msg');
-    if (!v) { msg.className = 'msg err'; msg.textContent = '주소나 경로를 입력하세요'; return; }
-    const ch = $('#in-url-ch').value;
-    msg.className = 'msg';
-    msg.textContent = '불러오는 중… (유튜브 주소는 몇 초 걸립니다)';
-    let r, j;
-    try {
-      if (ch === 'all') {
-        r = await fetch('/api/channels/sources', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sources: Array(8).fill(v) })
-        });
-      } else {
-        r = await fetch(`/api/channels/${ch}/source`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: v })
-        });
-      }
-      j = await r.json();
-    } catch (e) {
-      msg.className = 'msg err'; msg.textContent = '요청 실패 — 서버 연결을 확인하세요'; return;
-    }
-    if (!r.ok) { msg.className = 'msg err'; msg.textContent = j.detail || '불러오기 실패'; return; }
-    msg.className = 'msg ok';
-    const note = j.note ? `${j.note} · ` : '';
-    msg.textContent = ch === 'all'
-      ? `${note}8채널 적용` + (j.errors && j.errors.length ? ` · 실패 ${j.errors.length}건: ${j.errors[0]}` : '')
-      : `${note}CH${j.ch} 적용 완료`;
-    fetchState();
-  };
-
-  const applyOne = async (ch) => {
-    const mode = $(`select[data-in-mode="${ch}"]`).value;
-    const typed = ($(`input[data-in-devname="${ch}"]`)?.value || '').trim();
-    const device = typed || $(`select[data-in-dev="${ch}"]`).value;
-    const format_code = $(`select[data-in-fmt="${ch}"]`).value;
-    const r = await fetch(`/api/channels/${ch}/input`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode, device, format_code })
-    });
-    if (!r.ok) alert((await r.json()).detail || '적용 실패');
-    fetchState();
-  };
-  $$('#panel-input select[data-in-mode]').forEach(sel => sel.onchange = async () => {
-    const ch = sel.dataset.inMode;
-    if (sel.value === 'decklink' && !(S.dl?.devices || []).length) await scanDecklink();
-    const dev = $(`select[data-in-dev="${ch}"]`);
-    const typed = $(`input[data-in-devname="${ch}"]`);
-    if (sel.value === 'decklink' && !dev.value && !typed.value.trim() && (S.dl?.devices || []).length) {
-      const guess = S.dl.devices[Math.min(+ch - 1, S.dl.devices.length - 1)].name;
-      dev.value = guess;
-      typed.value = guess;
-    }
-    dev.disabled = sel.value !== 'decklink';
-    typed.disabled = sel.value !== 'decklink';
-    applyOne(ch);
+  $$('#panel-input select[data-in-kind]').forEach(sel => sel.onchange = () => {
+    // 고르기만 한다 — 적용은 [적용] 버튼에서만.
+    setPending(+sel.dataset.inKind, { kind: sel.value });
+  });
+  $$('#panel-input input[data-in-path]').forEach(inp => inp.oninput = () => {
+    S.pending[+inp.dataset.inPath] = Object.assign(pendingOf(+inp.dataset.inPath), { path: inp.value });
+  });
+  $$('#panel-input input[data-in-url]').forEach(inp => inp.oninput = () => {
+    S.pending[+inp.dataset.inUrl] = Object.assign(pendingOf(+inp.dataset.inUrl), { url: inp.value });
+  });
+  $$('#panel-input select[data-in-port]').forEach(sel => sel.onchange = () => {
+    setPending(+sel.dataset.inPort, { port_no: Number(sel.value) });
+  });
+  $$('#panel-input select[data-in-fmt]').forEach(sel => sel.onchange = () => {
+    S.pending[+sel.dataset.inFmt] = Object.assign(pendingOf(+sel.dataset.inFmt), { format: sel.value });
   });
   $$('#panel-input select[data-in-dev]').forEach(sel => sel.onchange = () => {
-    const typed = $(`input[data-in-devname="${sel.dataset.inDev}"]`);
-    if (typed) typed.value = sel.value;   // 고른 장치를 직접 입력 칸과 맞춘다
-    applyOne(sel.dataset.inDev);
+    const ch = +sel.dataset.inDev;
+    setPending(ch, { device: sel.value });
   });
-  // 장치 목록에 없는 이름도 적용할 수 있게 직접 입력 칸을 둔다.
-  $$('#panel-input input[data-in-devname]').forEach(inp => inp.onchange = () => applyOne(inp.dataset.inDevname));
-  $$('#panel-input select[data-in-fmt]').forEach(sel => sel.onchange = () => applyOne(sel.dataset.inFmt));
-  $$('#panel-input [data-in-apply]').forEach(b => b.onclick = () => applyOne(b.dataset.inApply));
-  $('#in-all-file').onclick = async () => {
-    await fetch('/api/input/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'file' }) });
-    fetchState(); renderInputPanel();
-  };
-  $('#in-all-dl').onclick = async () => {
-    if (!(S.dl?.devices || []).length) await scanDecklink();
-    if (!(S.dl?.devices || []).length && !$$('#panel-input input[data-in-devname]').some(i => i.value.trim())) {
-      alert('DeckLink 장치를 찾지 못했습니다. 장치 검색을 먼저 실행하거나 장치명을 직접 입력하세요.'); return;
+  $$('#panel-input input[data-in-devname]').forEach(inp => inp.oninput = () => {
+    S.pending[+inp.dataset.inDevname] = Object.assign(pendingOf(+inp.dataset.inDevname), { device: inp.value });
+  });
+  $$('#panel-input [data-in-apply]').forEach(b => b.onclick = () => applyChannelInput(+b.dataset.inApply));
+  $('#in-all-sample').onclick = () => bulkInput({ mode: 'file' });
+  $('#in-all-board').onclick = () => bulkBoard();
+  $('#in-apply-all').onclick = () => bulkPending();
+  $('#in-url-go').onclick = () => quickSource();
+}
+
+function portWarnings(channels) {
+  const by = {};
+  channels.forEach(c => { (by[c.port_no] = by[c.port_no] || []).push(c.badge); });
+  return Object.keys(by).filter(k => by[k].length > 1)
+    .map(k => `SDI 보드 포트 ${k}에 ${by[k].join(', ')}가 함께 배정됨(중복)`).join(' · ');
+}
+
+function bulkText(j) {
+  const s = j.summary || {};
+  const bits = [`성공 ${s.ok != null ? s.ok : 0}건`];
+  if (s.fail) bits.push(`실패 ${s.fail}건`);
+  const errs = (j.errors || []).slice(0, 3).map(e =>
+    typeof e === 'string' ? e : `CH${e.ch}: ${e.error}`);
+  if (errs.length) bits.push(errs.join(' / '));
+  return bits.join(' · ');
+}
+
+function showBulk(msg, ok) {
+  S.bulkMsg = { text: msg, ok: !!ok };
+  const m = $('#in-bulk-msg');
+  if (!m) return;
+  m.className = 'msg' + (ok ? '' : ' err');
+  m.textContent = msg;
+}
+
+async function refreshState() {
+  await fetchState();                       // 최신 /api/state를 받은 뒤에 다시 그린다
+  if (S.drawer === 'input') renderInputPanel();
+  if (S.drawer === 'channels') renderChannelPanel();
+}
+
+async function applyChannelInput(ch) {
+  const p = pendingOf(ch);
+  const body = { kind: p.kind };
+  if (p.kind === 'file') body.path = p.path;
+  if (p.kind === 'url') body.path = p.url;
+  if (p.kind === 'decklink') {
+    body.device = p.device;
+    body.format_code = p.format;
+    body.port_no = Number(p.port_no);
+  }
+  const msg = () => $('#in-msg-' + ch);
+  if (msg()) { msg().className = 'msg'; msg().textContent = '적용 중…'; }
+  let r, j;
+  try {
+    r = await fetch(`/api/channels/${ch}/input`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    j = await r.json();
+  } catch (e) {
+    if (msg()) { msg().className = 'msg err'; msg().textContent = '요청 실패 — 서버 연결을 확인하세요'; }
+    return false;
+  }
+  if (!r.ok) {
+    if (msg()) { msg().className = 'msg err'; msg().textContent = j.detail || '적용 실패'; }
+    return false;
+  }
+  delete S.pending[ch];
+  await refreshState();                     // 서버 응답 + 최신 상태로 배지·소스명 즉시 갱신
+  const st = (j.input && j.input.input_state) || {};
+  if (msg()) {
+    msg().className = 'msg ok';
+    msg().textContent = `적용됨 · ${KIND_LABEL[j.input?.kind] || ''} · ${st.text || ''}`.trim();
+  }
+  if (j.warning_text) {
+    const w = $('#in-port-warn');
+    if (w) { w.className = 'msg warn'; w.textContent = j.warning_text; }
+  }
+  return true;
+}
+
+async function bulkInput(body) {
+  const r = await fetch('/api/input/mode', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { showBulk(j.detail || '일괄 적용 실패', false); return; }
+  showBulk(`${body.mode === 'file' ? '전체 테스트 영상' : '전체 SDI 보드'} · ${bulkText(j)}`, j.ok);
+  await refreshState();
+}
+
+async function bulkBoard() {
+  if (!boardReady()) {
+    showBulk('SDI 보드가 감지되지 않았습니다. 장치 검색을 먼저 실행하세요.', false);
+    return;
+  }
+  const devs = boardDevices().map(d => d.name);
+  showBulk('전체 SDI 보드 적용 중…', true);
+  await bulkInput({ mode: 'decklink', devices: devs });
+}
+
+async function bulkPending() {
+  // 화면에서 채널별로 고른 내용을 그대로 모아 한 번에 적용한다.
+  const specs = S.data.channels.map(c => {
+    const p = pendingOf(c.ch);
+    const spec = { ch: c.ch, kind: p.kind };
+    if (p.kind === 'file') spec.path = p.path;
+    if (p.kind === 'url') spec.path = p.url;
+    if (p.kind === 'decklink') {
+      spec.device = p.device; spec.format_code = p.format; spec.port_no = Number(p.port_no);
     }
-    await fetch('/api/input/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'decklink' }) });
-    for (const ch of S.data.channels) {
-      const typed = $(`input[data-in-devname="${ch.ch}"]`)?.value.trim();
-      const dev = (S.dl?.devices || [])[Math.min(ch.ch - 1, (S.dl?.devices || []).length - 1)];
-      const device = typed || (dev ? dev.name : '');
-      if (!device) continue;
-      await fetch(`/api/channels/${ch.ch}/input`, {
+    return spec;
+  });
+  showBulk('선택 일괄 적용 중…', true);
+  const r = await fetch('/api/input/apply', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channels: specs })
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { showBulk(j.detail || '일괄 적용 실패', false); return; }
+  Object.keys(S.pending).forEach(k => delete S.pending[k]);
+  showBulk(`선택 일괄 적용 · ${bulkText(j)}`, j.ok);
+  await refreshState();
+}
+
+async function quickSource() {
+  const v = $('#in-url').value.trim();
+  const msg = $('#in-url-msg');
+  if (!v) { msg.className = 'msg err'; msg.textContent = '주소나 경로를 입력하세요'; return; }
+  const ch = $('#in-url-ch').value;
+  msg.className = 'msg';
+  msg.textContent = '불러오는 중… (유튜브 주소는 몇 초 걸립니다)';
+  let r, j;
+  try {
+    if (ch === 'all') {
+      r = await fetch('/api/channels/sources', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'decklink', device, format_code: ch.format || 'Hi59' })
+        body: JSON.stringify({ sources: Array(8).fill(v) })
+      });
+    } else {
+      r = await fetch(`/api/channels/${ch}/source`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: v })
       });
     }
-    fetchState(); renderInputPanel();
-  };
+    j = await r.json();
+  } catch (e) {
+    msg.className = 'msg err'; msg.textContent = '요청 실패 — 서버 연결을 확인하세요'; return;
+  }
+  if (!r.ok) { msg.className = 'msg err'; msg.textContent = j.detail || '불러오기 실패'; return; }
+  msg.className = 'msg' + (j.ok === false ? ' err' : '');
+  const note = j.note ? `${j.note} · ` : '';
+  msg.textContent = ch === 'all'
+    ? `${note}8채널 일괄 · ${bulkText(j)}`
+    : `${note}CH${j.ch} 적용 완료`;
+  await refreshState();
 }
 
 /* ---------------- 모달 ---------------- */

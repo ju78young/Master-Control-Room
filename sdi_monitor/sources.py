@@ -33,6 +33,12 @@ def is_remote(value: str) -> bool:
     return bool(_scheme((value or "").strip()))
 
 
+def is_page_url(value: str) -> bool:
+    """유튜브·페이지 주소(그 자체로는 재생할 수 없고 yt-dlp로 해석해야 하는 주소)인지."""
+    v = (value or "").strip()
+    return is_remote(v) and not is_direct_stream(v)
+
+
 def is_direct_stream(value: str) -> bool:
     """그 자체로 열 수 있는 스트림 주소인지(페이지 주소가 아닌지)."""
     v = (value or "").strip()

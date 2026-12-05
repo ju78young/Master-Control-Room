@@ -53,6 +53,24 @@ def _primary(issues: list[dict]) -> dict:
     return sorted(issues, key=lambda i: priority(i.get("grade", 2)))[0]
 
 
+def _input_state(w) -> dict:
+    """워커의 입력 상태(연결 중/수신 중/끊김/오류) — 워커가 없거나 옛 워커면 빈 값."""
+    fn = getattr(w, "input_status", None)
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:
+            pass
+    return {"state": "", "text": "", "detail": ""}
+
+
+def is_normal_verdict(v: dict | None) -> bool:
+    """판정이 ‘이상 없음’(정상)인지 — 장애 이력에 저장하면 안 되는 판정."""
+    if not isinstance(v, dict):
+        return False
+    return str(v.get("cause", "")) == "이상 없음" or str(v.get("rule", "")) == "정상"
+
+
 class MonitorEngine:
     def __init__(self, config) -> None:
         self.config = config
@@ -179,8 +197,15 @@ class MonitorEngine:
         changed = False
         with self._lock:
             for inc in self.open_incidents.values():
+                # 이 채널의 장애가 풀렸으면(복구) 발생 당시 판정을 그대로 둔다.
+                # 복구 시점의 8채널 상태로 다시 판정하면 "이상 없음"이 되어
+                # 이력의 장애 원인이 지워진다.
+                if states.get(inc["ch"], "ok") == "ok":
+                    continue
                 v = judge(inc["ch"], inc.get("label", ""), states)
                 d = v.as_dict()
+                if is_normal_verdict(d):
+                    continue
                 if d != inc.get("verdict"):
                     inc["verdict"] = d
                     changed = True
@@ -212,6 +237,8 @@ class MonitorEngine:
             "status": "진행",
             "issues": issues,
             "verdict": verdict.as_dict(),
+            # 발생 당시 판정 — 복구되어도 이 값을 잃지 않는다.
+            "verdict_open": dict(verdict.as_dict()),
             "evidence": {"frame": w.frame_meas, "audio": w.audio_meas},
             "snapshot": None,
             "clip": None,
@@ -251,6 +278,9 @@ class MonitorEngine:
         inc["status"] = "종료"
         inc["ended_at"] = _iso(now)
         inc["duration_sec"] = round(max(time.time() - inc["started_ts"], 0.0), 1)
+        # 종료 시점에 ‘이상 없음’으로 남아 있으면 발생 당시 판정으로 되돌린다.
+        if is_normal_verdict(inc.get("verdict")) and inc.get("verdict_open"):
+            inc["verdict"] = dict(inc["verdict_open"])
         self.open_incidents.pop(inc["ch"], None)
         self._log({"event": "incident_close", "id": inc["id"], "duration": inc["duration_sec"]})
         self._save_incidents()
@@ -344,6 +374,9 @@ class MonitorEngine:
 
     def public_incident(self, inc: dict) -> dict:
         out = {k: v for k, v in inc.items() if not k.startswith("_")}
+        # 예전 파일(v1.0.2 이하)에 ‘이상 없음’으로 저장된 건도 발생 당시 판정으로 보여 준다.
+        if is_normal_verdict(out.get("verdict")) and out.get("verdict_open"):
+            out["verdict"] = dict(out["verdict_open"])
         cfg = self.config.channel(inc["ch"])
         out["title"] = cfg["title"]
         out["badge"] = cfg["badge"]
@@ -374,6 +407,11 @@ class MonitorEngine:
                 "watch": cfg.get("watch", []),
                 "source": (cfg.get("device") or "DeckLink") if cfg.get("mode") == "decklink"
                           else (Path(w.path).name if w.path else ""),
+                "source_full": (cfg.get("device") if cfg.get("mode") == "decklink" else w.path),
+                "kind": cfg.get("kind", ""),
+                "port_no": cfg.get("port_no", ch),
+                "origin": cfg.get("origin", ""),
+                "input_state": _input_state(w),
                 "mode": cfg.get("mode", "file"),
                 "device": cfg.get("device", ""),
                 "format": cfg.get("format_code", ""),
@@ -484,29 +522,107 @@ class MonitorEngine:
         for w in self.workers.values():
             w.clear_faults()
 
-    def set_source(self, ch: int, path: str, origin: str = "") -> None:
-        w = self.workers[ch]
-        self.config.set_source(ch, path, origin=origin)
-        w.cfg["source"] = path
-        w.reload(path, mode="file")
+    def set_source(self, ch: int, path: str, origin: str = "") -> dict:
+        """소스(파일·URL) 지정 — 채널의 입력 종류·모드도 함께 파일로 맞춘다."""
+        w = self.workers.get(ch)
+        c = self.config.set_source(ch, path, origin=origin)
+        if w is not None:
+            for k in ("source", "kind", "mode", "origin", "device", "format_code", "port_no"):
+                w.cfg[k] = c[k]
+            w.reload(path=c["source"], mode="file", origin=c.get("origin", ""),
+                     kind=c.get("kind", "file"))
+        return c
 
     def set_input(self, ch: int, mode: str, device: str = "", format_code: str = "") -> dict:
+        """v1.0.2 호출 방식(모드만) — 파일 모드 / DeckLink 모드 전환."""
         c = self.config.set_input(ch, mode, device, format_code)
         self._apply_input(ch, c)
         return c
 
-    def set_all_inputs(self, mode: str) -> list[dict]:
-        out = self.config.set_all_inputs(mode)
-        for c in out:
-            self._apply_input(c["ch"], c)
-        return out
+    def apply_input(self, ch: int, kind: str = "", path: str = "", device: str = "",
+                    format_code: str = "", port_no=None) -> dict:
+        """입력 종류별 적용 — 파일·URL은 먼저 해석하고, 저장은 채널 단위로 원자적."""
+        from .sources import resolve as resolve_source
+
+        if kind == "decklink":
+            c = self.config.set_input(ch, kind="decklink", device=device,
+                                      format_code=format_code, port_no=port_no)
+        elif kind == "sample":
+            c = self.config.set_input(ch, kind="sample", port_no=port_no)
+        elif kind in ("file", "url"):
+            raw = str(path or "").strip()
+            if not raw:
+                raise ValueError("경로나 URL이 필요합니다")
+            resolved, _note = resolve_source(raw)
+            c = self.config.set_input(ch, kind=kind, source=resolved,
+                                      origin=(raw if resolved != raw else ""),
+                                      port_no=port_no)
+        else:
+            raise ValueError("입력 종류는 테스트 영상·로컬 파일·URL·SDI 보드 중 하나입니다")
+        self._apply_input(ch, c)
+        return {"ok": True, "ch": ch, "channel": c}
+
+    def apply_inputs(self, specs: list[dict]) -> dict:
+        """여러 채널 일괄 적용 — 실제 성공·실패를 채널별로 집계해 돌려준다."""
+        applied: list[int] = []
+        errors: list[dict] = []
+        for spec in specs or []:
+            if not isinstance(spec, dict):
+                errors.append({"ch": 0, "error": "채널 설정 형식이 잘못되었습니다"})
+                continue
+            try:
+                ch = int(spec.get("ch"))
+            except (TypeError, ValueError):
+                errors.append({"ch": 0, "error": "채널 번호가 없습니다"})
+                continue
+            if ch not in range(1, 9):
+                errors.append({"ch": ch, "error": "없는 채널입니다"})
+                continue
+            try:
+                self.apply_input(ch, kind=str(spec.get("kind") or ""),
+                                 path=str(spec.get("path") or spec.get("url") or ""),
+                                 device=str(spec.get("device") or ""),
+                                 format_code=str(spec.get("format_code") or ""),
+                                 port_no=spec.get("port_no"))
+                applied.append(ch)
+            except ValueError as exc:
+                errors.append({"ch": ch, "error": str(exc)})
+        return {"ok": not errors, "applied": applied, "errors": errors,
+                "summary": {"ok": len(applied), "fail": len(errors)},
+                "warnings": self.config.port_warnings(),
+                "warning_text": self.config.port_warnings_text()}
+
+    def set_all_inputs(self, mode: str, devices: list[str] | None = None) -> dict:
+        if mode not in ("file", "decklink"):
+            raise ValueError("mode는 file 또는 decklink")
+        if mode == "file":
+            specs = [{"ch": ch, "kind": "sample"} for ch in range(1, 9)]
+        else:
+            docs = devices or []
+            specs = [{"ch": ch, "kind": "decklink", "port_no": ch,
+                      "device": (docs[ch - 1] if len(docs) >= ch else "")}
+                     for ch in range(1, 9)]
+        return self.apply_inputs(specs)
 
     def _apply_input(self, ch: int, c: dict) -> None:
         w = self.workers[ch]
-        for k in ("mode", "device", "format_code", "source"):
+        for k in ("mode", "device", "format_code", "source", "origin", "kind", "port_no"):
             w.cfg[k] = c[k]
         w.reload(path=c["source"], mode=c["mode"], device=c["device"],
-                 format_code=c["format_code"])
+                 format_code=c["format_code"], origin=c.get("origin", ""),
+                 kind=c.get("kind", w.cfg.get("kind", "")))
+
+    def input_view(self, ch: int) -> dict:
+        """입력 탭이 바로 그릴 수 있는 채널 입력 정보(적용 직후 응답에도 쓴다)."""
+        c = self.config.channel(ch)
+        w = self.workers.get(ch)
+        return {"ch": ch, "badge": c["badge"], "title": c["title"],
+                "kind": c["kind"], "mode": c["mode"], "source": c["source"],
+                "source_name": (Path(w.path).name if w and w.path else ""),
+                "device": c["device"], "format_code": c["format_code"],
+                "origin": c["origin"], "port_no": c["port_no"],
+                "input_state": (_input_state(w) if w else
+                                {"state": "error", "text": "오류", "detail": "수신기 없음"})}
 
     # ---------------- 저장 ----------------
     def _save_incidents(self, day: str | None = None) -> None:
@@ -515,8 +631,10 @@ class MonitorEngine:
         with self._lock:
             data = [{k: v for k, v in i.items() if not k.startswith("_")} for i in self.incidents]
         try:
-            (INCIDENT_DIR / f"{target}.json").write_text(
-                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            path = INCIDENT_DIR / f"{target}.json"
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(path)          # 읽는 쪽에서 반쯤 쓰인 JSON을 보지 않도록
         except Exception:
             pass
 

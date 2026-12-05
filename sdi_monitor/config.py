@@ -18,8 +18,19 @@ import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "1.0.2"
+from .sources import is_remote
+
+VERSION = "1.0.3"
 APP_TITLE = "SDI 주조정실 출력 감시"
+
+# 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
+INPUT_KINDS = {
+    "sample": "테스트 영상",
+    "file": "로컬 파일",
+    "url": "유튜브·스트림 URL",
+    "decklink": "SDI 보드",
+}
+BOARD_PORTS = 8
 
 _IS_MAC = sys.platform == "darwin"
 _IS_WINDOWS = sys.platform.startswith("win")
@@ -227,7 +238,8 @@ class Config:
         self.sources = self._default_sources()
         self.meta = {c["ch"]: {"title": c["title"], "sub": c["sub"], "desc": c["desc"]}
                      for c in CHANNELS}
-        self.inputs = {c["ch"]: {"mode": "file", "device": "", "format_code": "", "origin": ""}
+        self.inputs = {c["ch"]: {"kind": "sample", "mode": "file", "device": "",
+                                  "format_code": "", "origin": "", "port_no": c["ch"]}
                        for c in CHANNELS}
         saved = load_json(CHANNELS_PATH, {})
         # 이전 형식({ "1": "/path" })도 받아 준다.
@@ -242,15 +254,45 @@ class Config:
         for k, v in (saved.get("inputs") or {}).items():
             if str(k).isdigit() and 1 <= int(k) <= 8 and isinstance(v, dict):
                 self.inputs[int(k)].update({kk: vv for kk, vv in v.items()
-                                            if kk in ("mode", "device", "format_code", "origin")})
+                                            if kk in ("kind", "mode", "device", "format_code",
+                                                      "origin", "port_no")})
+        # 예전 파일(v1.0.2 이하)에는 kind가 없다 — 저장된 모드·소스로 되살린다.
+        for ch in range(1, 9):
+            inp = self.inputs[ch]
+            if not inp.get("kind"):
+                inp["kind"] = self._derive_kind(ch, inp.get("mode", "file"),
+                                                inp.get("origin", ""), self.sources.get(ch, ""))
+            if inp.get("kind") not in INPUT_KINDS:
+                inp["kind"] = "sample"
+            try:
+                inp["port_no"] = int(inp.get("port_no") or ch)
+            except (TypeError, ValueError):
+                inp["port_no"] = ch
+            if not (1 <= inp["port_no"] <= BOARD_PORTS):
+                inp["port_no"] = ch
 
     @staticmethod
     def _default_sources() -> dict:
         out = {}
         for c in CHANNELS:
-            p = SAMPLES_DIR / f"ch{c['ch']}.mp4"
-            out[c["ch"]] = str(p) if p.exists() else ""
+            out[c["ch"]] = Config.default_source(c["ch"])
         return out
+
+    @staticmethod
+    def default_source(ch: int) -> str:
+        """기본 테스트 영상(samples/chN.mp4). 없으면 빈 문자열."""
+        p = SAMPLES_DIR / f"ch{ch}.mp4"
+        return str(p) if p.exists() else ""
+
+    @staticmethod
+    def _derive_kind(ch: int, mode: str, origin: str, source: str) -> str:
+        if mode == "decklink":
+            return "decklink"
+        if origin or is_remote(source or ""):
+            return "url"
+        if source and source == Config.default_source(ch):
+            return "sample"
+        return "file"
 
     # --- settings ---
     def update_settings(self, patch: dict) -> dict:
@@ -268,11 +310,24 @@ class Config:
         base = copy.deepcopy(CHANNEL_BY_NO[ch])
         base.update(self.meta.get(ch, {}))
         base["source"] = self.sources.get(ch, "")
-        inp = self.inputs.get(ch, {})
-        base["mode"] = inp.get("mode", "file")
-        base["device"] = inp.get("device", "")
-        base["format_code"] = inp.get("format_code") or self.settings["decklink"].get("default_format", "Hi59")
+        inp = self._current_input(ch)
+        base["kind"] = inp["kind"]
+        base["mode"] = inp["mode"]
+        base["device"] = inp["device"]
+        base["origin"] = inp["origin"]
+        base["port_no"] = inp["port_no"]
+        base["format_code"] = (inp.get("format_code")
+                               or self.settings["decklink"].get("default_format", "Hi59"))
         return base
+
+    def _current_input(self, ch: int) -> dict:
+        cur = self.inputs.get(ch) or {}
+        return {"kind": cur.get("kind") or "sample",
+                "mode": cur.get("mode", "file"),
+                "device": cur.get("device", "") or "",
+                "format_code": cur.get("format_code", "") or "",
+                "origin": cur.get("origin", "") or "",
+                "port_no": int(cur.get("port_no") or ch)}
 
     def channels(self) -> list[dict]:
         return [self.channel(c["ch"]) for c in CHANNELS]
@@ -293,31 +348,123 @@ class Config:
         self._save_channels()
         return self.channel(ch)
 
-    def set_source(self, ch: int, path: str, origin: str = "") -> None:
-        self.sources[ch] = path
-        self.inputs[ch]["mode"] = "file"
-        self.inputs[ch]["origin"] = origin
-        self._save_channels()
-
-    def set_input(self, ch: int, mode: str, device: str = "", format_code: str = "") -> dict:
+    def set_source(self, ch: int, path: str, origin: str = "") -> dict:
+        """소스만 바꿈 — 입력 종류(로컬 파일·URL·테스트 영상)도 함께 맞춘다."""
         if ch not in CHANNEL_BY_NO:
             raise ValueError("없는 채널입니다")
-        if mode not in ("file", "decklink"):
-            raise ValueError("mode는 file 또는 decklink")
-        self.inputs[ch] = {"mode": mode, "device": device, "format_code": format_code,
-                           "origin": self.inputs.get(ch, {}).get("origin", "")}
-        if mode == "decklink" and self.settings["decklink"].get("ffmpeg_path") and not device:
-            raise ValueError("DeckLink 장치를 선택하세요")
-        self._save_channels()
+        value = (path or "").strip()
+        if not value:
+            raise ValueError("경로나 URL이 비었습니다")
+        cur = self._current_input(ch)
+        kind = self._derive_kind(ch, "file", origin, value)
+        new = {**cur, "kind": kind, "mode": "file", "origin": origin or ""}
+        self._commit(inputs={ch: new}, sources={ch: value})
         return self.channel(ch)
 
-    def set_all_inputs(self, mode: str) -> list[dict]:
-        if mode not in ("file", "decklink"):
-            raise ValueError("mode는 file 또는 decklink")
+    def _check_port(self, port_no) -> int:
+        try:
+            n = int(port_no)
+        except (TypeError, ValueError):
+            raise ValueError("보드 포트는 1~8 사이 숫자여야 합니다")
+        if not (1 <= n <= BOARD_PORTS):
+            raise ValueError("보드 포트는 1~8 사이 숫자여야 합니다")
+        return n
+
+    def _build_input(self, ch: int, kind: str, device: str, format_code: str,
+                     source, origin: str, port_no) -> tuple[dict, str | None]:
+        """검증만 하고 (새 입력 설정, 새 소스)를 돌려준다 — 이 함수는 상태를 바꾸지 않는다."""
+        cur = self._current_input(ch)
+        if kind not in INPUT_KINDS:
+            raise ValueError("입력 종류는 테스트 영상·로컬 파일·유튜브·스트림 URL·SDI 보드 중 하나입니다")
+        new_source: str | None = None
+        if kind == "decklink":
+            dev = (device if device is not None else cur["device"]).strip()
+            if not dev:
+                raise ValueError("DeckLink 장치를 선택하세요(장치명 직접 입력 가능)")
+            new = {**cur, "kind": "decklink", "mode": "decklink", "device": dev,
+                   "format_code": format_code or cur["format_code"], "origin": ""}
+        elif kind == "sample":
+            new_source = self.default_source(ch)
+            if not new_source:
+                raise ValueError(f"기본 테스트 영상이 없습니다(samples/ch{ch}.mp4)")
+            new = {**cur, "kind": "sample", "mode": "file", "origin": ""}
+        elif kind == "file":
+            raw = str(source or "").strip()
+            if not raw:
+                raise ValueError("파일 경로가 비었습니다")
+            p = Path(raw).expanduser()
+            if is_remote(str(p)):
+                raise ValueError("URL은 '유튜브·스트림 URL' 종류로 넣으세요")
+            if not p.exists():
+                raise ValueError(f"파일이 없습니다: {raw}")
+            new_source = str(p)
+            new = {**cur, "kind": "file", "mode": "file", "origin": ""}
+        else:                       # url
+            raw = str(source or "").strip()
+            if not raw:
+                raise ValueError("URL이 비었습니다")
+            if not is_remote(raw):
+                raise ValueError("http·https·rtsp·rtmp·udp·srt 주소가 아닙니다")
+            new_source = raw
+            new = {**cur, "kind": "url", "mode": "file", "origin": origin or ""}
+        if port_no is not None:
+            new["port_no"] = self._check_port(port_no)
+        return new, new_source
+
+    def set_input(self, ch: int, mode: str = "file", device: str = "", format_code: str = "",
+                  *, kind: str = "", source=None, origin: str = "", port_no=None) -> dict:
+        """채널 입력 설정 변경 — 검증·저장이 모두 끝나야 값이 바뀐다(원자적).
+
+        kind를 주면 새 방식(테스트 영상/로컬 파일/URL/SDI 보드)이고, mode만 주면
+        v1.0.2까지의 호출 방식을 그대로 받아 준다.
+        """
+        if ch not in CHANNEL_BY_NO:
+            raise ValueError("없는 채널입니다")
+        if not kind:
+            if mode not in ("file", "decklink"):
+                raise ValueError("mode는 file 또는 decklink")
+            cur = self._current_input(ch)
+            if mode == "decklink":
+                new = {**cur, "mode": "decklink", "kind": "decklink", "origin": ""}
+                if device:
+                    new["device"] = device.strip()
+                if format_code:
+                    new["format_code"] = format_code
+                if port_no is not None:
+                    new["port_no"] = self._check_port(port_no)
+                new_source = None
+            else:
+                # 레거시: 모드만 파일로 되돌린다(소스는 그대로 둔다).
+                kind = cur["kind"] if cur["kind"] in ("sample", "file") else "file"
+                new = {**cur, "mode": "file", "kind": kind}
+                if port_no is not None:
+                    new["port_no"] = self._check_port(port_no)
+                new_source = None
+        else:
+            new, new_source = self._build_input(ch, kind, device, format_code,
+                                                source, origin, port_no)
+        self._commit(inputs={ch: new}, sources=({ch: new_source} if new_source else None))
+        return self.channel(ch)
+
+    def set_port(self, ch: int, port_no) -> dict:
+        if ch not in CHANNEL_BY_NO:
+            raise ValueError("없는 채널입니다")
+        cur = self._current_input(ch)
+        self._commit(inputs={ch: {**cur, "port_no": self._check_port(port_no)}})
+        return self.channel(ch)
+
+    def port_warnings(self) -> list[dict]:
+        """같은 보드 포트를 두 채널에 배정한 경우의 경고 목록."""
+        by_port: dict[int, list[int]] = {}
         for ch in range(1, 9):
-            self.inputs[ch]["mode"] = mode
-        self._save_channels()
-        return [self.channel(c) for c in range(1, 9)]
+            by_port.setdefault(self._current_input(ch)["port_no"], []).append(ch)
+        return [{"port": port, "channels": chs}
+                for port, chs in sorted(by_port.items()) if len(chs) > 1]
+
+    def port_warnings_text(self) -> str:
+        return " · ".join(f"경고: SDI 보드 포트 {w['port']}에 "
+                          f"CH{', CH'.join(str(c) for c in w['channels'])}이 함께 배정됨"
+                          for w in self.port_warnings())
 
     def map_folder(self, folder: str) -> dict:
         p = Path(folder).expanduser()
@@ -329,11 +476,27 @@ class Config:
         if not files:
             raise ValueError("폴더에 영상 파일이 없습니다")
         mapped = {}
+        inputs = {}
         for ch, f in zip(range(1, 9), files):
-            self.sources[ch] = str(f)
             mapped[ch] = str(f)
-        self._save_channels()
+            inputs[ch] = {**self._current_input(ch), "kind": "file", "mode": "file",
+                          "origin": ""}
+        self._commit(inputs=inputs, sources=mapped)
         return mapped
+
+    def _commit(self, *, inputs: dict | None = None,
+                sources: dict | None = None) -> None:
+        """상태를 바꾸고 저장한다 — 저장이 실패하면 이전 상태로 되돌린다(원자적)."""
+        old_sources, old_inputs = self.sources, self.inputs
+        if sources:
+            self.sources = {**self.sources, **sources}
+        if inputs:
+            self.inputs = {**self.inputs, **inputs}
+        try:
+            self._save_channels()
+        except Exception:
+            self.sources, self.inputs = old_sources, old_inputs
+            raise
 
     def _save_channels(self) -> None:
         save_json(CHANNELS_PATH, {

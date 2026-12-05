@@ -14,7 +14,7 @@ if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" (
   echo https://jrsoftware.org/isdl.php 에서 설치 후 다시 실행하세요.
 )
 echo.
-echo 결과: dist\SDI_Monitor\SDI_Monitor.exe  ·  dist\SDI_Monitor-Setup-v1.0.2.exe
+echo 결과: dist\SDI_Monitor\SDI_Monitor.exe  ·  dist\SDI_Monitor-Setup-v1.0.3.exe
 pause
 exit /b 0
 :err

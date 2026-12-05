@@ -238,21 +238,42 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .chan-row .bd{font-family:var(--mono);font-size:10px;background:#1c2731;color:#9fb3c5;border-radius:2px;padding:2px 4px}
 .chan-row input{width:100%;background:#070b0f;border:1px solid #23303c;border-radius:3px;color:#e6eef6;padding:4px 6px;font-size:11px;margin-bottom:3px}
 .chan-row .src{font-size:9px;color:var(--dim);font-family:var(--mono)}
-.in-row{border-bottom:1px solid #121a22;padding:8px 0}
-.in-h{display:flex;align-items:center;gap:6px;font-size:11px;margin-bottom:5px}
+.in-row{border-bottom:1px solid #121a22;padding:9px 0}
+.in-h{display:flex;align-items:center;gap:6px;font-size:11px;margin-bottom:6px;min-width:0}
 .in-h .bd{font-family:var(--mono);font-size:9px;background:#1c2731;color:#9fb3c5;border-radius:2px;padding:1px 4px}
-.in-h .st{font-size:9px;border:1px solid #2a3a48;border-radius:8px;padding:0 5px;color:#8ea1b2;margin-left:auto}
-.in-h .st.dl{background:#16324a;border-color:#3a6b93;color:#bfe3ff}
-.in-ctl{display:flex;flex-wrap:wrap;gap:4px}
-.in-ctl select{background:#070b0f;border:1px solid #23303c;color:#dfe9f2;font-size:10px;padding:3px 4px;border-radius:3px;min-width:0}
+.in-h b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.in-h .kb{font-size:9px;border:1px solid #2a3a48;border-radius:8px;padding:0 5px;color:#9fc4dd;flex:0 0 auto}
+.in-h .ist{font-size:9px;border:1px solid #2a3a48;border-radius:8px;padding:0 5px;margin-left:auto;flex:0 0 auto;color:#8ea1b2}
+.in-h .ist.ok{background:#0f2c1e;border-color:#2b6b48;color:#7ff0b3}
+.in-h .ist.wait{background:#182430;border-color:#33506a;color:#a9cbe6}
+.in-h .ist.warn{background:#3a2c0e;border-color:#7a6018;color:#ffd166}
+.in-h .ist.bad{background:#331214;border-color:#7a2a2e;color:#ff9a9b}
+.in-ctl{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.in-ctl select,.in-fields select{background:#070b0f;border:1px solid #23303c;color:#dfe9f2;font-size:10.5px;padding:4px 5px;border-radius:3px;min-width:0}
+.in-ctl select{flex:0 0 44%}
 .in-ctl select:disabled{opacity:.45}
-.in-ctl select[data-in-mode]{flex:1 1 46%}
-.in-ctl select[data-in-fmt]{flex:1 1 46%}
-.in-ctl select[data-in-dev]{flex:1 1 100%}
-.in-ctl .dev-name{flex:1 1 72%;background:#070b0f;border:1px solid #23303c;color:#dfe9f2;font-size:10px;padding:3px 5px;border-radius:3px;min-width:0}
-.in-ctl .dev-name:disabled{opacity:.45}
-.in-ctl [data-in-apply]{flex:0 0 auto;padding:3px 8px;font-size:10px}
-.in-src{font-size:9px;color:#5f6f7d;margin-top:4px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.in-ctl .in-cur{flex:1 1 40%;font-size:9px;color:#5f6f7d;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.in-fields{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+.in-fields input,.in-fields select{background:#070b0f;border:1px solid #23303c;color:#e6eef6;font-size:10.5px;padding:4px 6px;border-radius:3px;min-width:0;width:100%}
+.in-fields .dev-name{font-family:var(--mono)}
+.in-line{display:flex;gap:5px;align-items:center}
+.in-line label{font-size:9px;color:#7e8d9b;flex:0 0 auto}
+.in-line select{flex:0 0 auto;min-width:82px}
+.in-line .grow{flex:1 1 auto;min-width:0}
+.in-hint{font-size:9.5px;color:#6f8192;line-height:1.4}
+.in-hint b{color:#9fc4dd;font-family:var(--mono)}
+.in-hint.err{color:#ffb3b4}
+.in-foot{display:flex;align-items:center;gap:8px;margin-top:6px}
+.in-foot .go{flex:0 0 auto;padding:4px 14px;font-weight:700}
+.in-foot .msg{flex:1 1 auto;margin:0}
+.bulk{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+.bulk .msg{flex:1 1 100%;margin:2px 0 0}
+.msg.warn{color:#ffd166}
+.cell-head .in-st{font-size:8.5px;border-radius:8px;padding:0 4px;background:rgba(0,0,0,.45);color:#9fb0bf;border:1px solid rgba(255,255,255,.16);flex:0 0 auto}
+.cell-head .in-st.ok{color:#7ff0b3;border-color:rgba(61,220,132,.5)}
+.cell-head .in-st.wait{color:#a9cbe6;border-color:rgba(126,201,240,.45)}
+.cell-head .in-st.warn{color:#ffd166;border-color:rgba(255,197,61,.5)}
+.cell-head .in-st.bad{color:#ff9a9b;border-color:rgba(255,77,79,.55)}
 .hist{display:flex;flex-direction:column;gap:8px}
 .hcard{border:1px solid #1d2833;border-radius:4px;padding:8px 9px;background:#0b1117}
 .hcard .h1{display:flex;gap:6px;align-items:center;font-size:11px;margin-bottom:3px}

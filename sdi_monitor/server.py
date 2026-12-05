@@ -19,8 +19,8 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import (APP_TITLE, CHANNELS, CLIP_DIR, GRAPH_DIR, RUNTIME_DIR, SAMPLES_DIR,
-                     SNAP_DIR, STATIC_DIR, VERSION, Config)
+from .config import (APP_TITLE, CHANNELS, CLIP_DIR, GRAPH_DIR, INPUT_KINDS, RUNTIME_DIR,
+                     SAMPLES_DIR, SNAP_DIR, STATIC_DIR, VERSION, Config)
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
 
@@ -118,6 +118,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             tg["bot_token"] = "***" if tg.get("bot_token") else ""
         s["telegram"] = tg
         return {"settings": s, "samples": sorted(p.name for p in SAMPLES_DIR.glob("*.mp4")),
+                "input_kinds": INPUT_KINDS,
                 "local": _is_local(request), "version": VERSION, "web_url": engine.web_url()}
 
     @app.post("/api/settings")
@@ -157,15 +158,20 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         if not raw:
             raise HTTPException(400, "경로나 URL이 필요합니다")
         if raw.startswith("decklink"):
-            engine.set_source(ch, raw)
-            return {"ok": True, "ch": ch, "path": raw}
+            try:
+                c = engine.set_input(ch, "decklink", raw.split(":", 1)[-1])
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            return {"ok": True, "ch": ch, "path": c["source"], "channel": engine.input_view(ch),
+                    "warnings": config.port_warnings(), "warning_text": config.port_warnings_text()}
         from .sources import resolve as resolve_source
         try:
             resolved, note = resolve_source(raw)
+            engine.set_source(ch, resolved, origin=raw if resolved != raw else "")
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        engine.set_source(ch, resolved, origin=raw if resolved != raw else "")
-        return {"ok": True, "ch": ch, "path": resolved, "note": note}
+        return {"ok": True, "ch": ch, "path": resolved, "note": note,
+                "channel": engine.input_view(ch)}
 
     @app.post("/api/channels/sources")
     def set_sources(request: Request, body: dict) -> dict:
@@ -185,12 +191,14 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 if raw not in cache:
                     cache[raw] = resolve_source(raw)
                 resolved, note = cache[raw]
+                engine.set_source(idx, resolved, origin=raw if resolved != raw else "")
             except ValueError as exc:
                 errors.append(f"CH{idx}: {exc}")
                 continue
-            engine.set_source(idx, resolved, origin=raw if resolved != raw else "")
             applied.append({"ch": idx, "path": resolved, "note": note})
-        return {"ok": not errors, "applied": applied, "errors": errors}
+        return {"ok": not errors, "applied": applied, "errors": errors,
+                "summary": {"ok": len(applied), "fail": len(errors)},
+                "warnings": config.port_warnings(), "warning_text": config.port_warnings_text()}
 
     @app.post("/api/channels/map")
     def map_folder(request: Request, body: dict) -> dict:
@@ -201,8 +209,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc))
         for ch, path in mapped.items():
-            engine.workers[ch].reload(path)
-            engine.workers[ch].cfg["source"] = path
+            c = config.channel(ch)
+            engine._apply_input(ch, c)
         return {"ok": True, "mapped": {str(k): Path(v).name for k, v in mapped.items()}}
 
     @app.post("/api/channels/{ch}/fault")
@@ -228,7 +236,12 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def decklink_devices(request: Request) -> dict:
         require_control(request)
         from .decklink import list_devices
-        return list_devices(configured_path=config.settings.get("decklink", {}).get("ffmpeg_path", ""))
+        info = list_devices(configured_path=config.settings.get("decklink", {}).get("ffmpeg_path", ""))
+        # 보드 포트 1~8 → 장치 이름 (발견 순서). 화면의 포트 선택과 ‘전체 SDI 보드’가 쓴다.
+        info["ports"] = [{"port": i + 1, "name": d["name"], "index": d.get("index", i)}
+                         for i, d in enumerate(info.get("devices") or [])]
+        info["detected"] = bool(info.get("devices"))
+        return info
 
     @app.get("/api/decklink/formats")
     def decklink_formats(request: Request, device: str = "") -> dict:
@@ -240,26 +253,57 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.post("/api/channels/{ch}/input")
     def set_input(ch: int, request: Request, body: dict) -> dict:
+        """입력 종류별 적용 — kind를 주면 새 방식, mode만 주면 v1.0.2 방식."""
         require_control(request)
         if ch not in range(1, 9):
             raise HTTPException(404, "없는 채널")
-        mode = (body or {}).get("mode", "file")
+        body = body or {}
         try:
-            c = engine.set_input(ch, mode, (body or {}).get("device", ""),
-                                 (body or {}).get("format_code", ""))
+            if "kind" in body:
+                res = engine.apply_input(
+                    ch, kind=str(body.get("kind") or ""),
+                    path=str(body.get("path") or body.get("url") or ""),
+                    device=str(body.get("device") or ""),
+                    format_code=str(body.get("format_code") or ""),
+                    port_no=body.get("port_no"))
+                return {"ok": True, "channel": res["channel"],
+                        "input": engine.input_view(ch),
+                        "warnings": config.port_warnings(),
+                        "warning_text": config.port_warnings_text()}
+            c = engine.set_input(ch, str(body.get("mode") or "file"),
+                                 str(body.get("device") or ""),
+                                 str(body.get("format_code") or ""))
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return {"ok": True, "channel": c}
+        return {"ok": True, "channel": c, "input": engine.input_view(ch),
+                "warnings": config.port_warnings(), "warning_text": config.port_warnings_text()}
+
+    @app.post("/api/input/apply")
+    def apply_input(request: Request, body: dict) -> dict:
+        """여러 채널 입력 적용 — 성공·실패를 채널별로 집계해 돌려준다."""
+        require_control(request)
+        specs = (body or {}).get("channels") or []
+        if not isinstance(specs, list):
+            raise HTTPException(400, "channels는 배열이어야 합니다")
+        return engine.apply_inputs(specs)
 
     @app.post("/api/input/mode")
     def set_input_mode(request: Request, body: dict) -> dict:
+        """8채널 일괄 — mode=file이면 모두 테스트 영상, decklink면 devices[0]→CH1 …"""
         require_control(request)
-        mode = (body or {}).get("mode", "file")
+        body = body or {}
+        mode = str(body.get("mode") or "file")
+        devices = body.get("devices") or []
+        if not isinstance(devices, list):
+            raise HTTPException(400, "devices는 배열이어야 합니다")
         try:
-            chans = engine.set_all_inputs(mode)
+            res = engine.set_all_inputs(mode, [str(d) for d in devices])
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return {"ok": True, "mode": mode, "channels": len(chans)}
+        return {"ok": res["ok"], "mode": mode, "channels": len(res["applied"]),
+                "applied": res["applied"], "errors": res["errors"],
+                "summary": res["summary"], "warnings": res["warnings"],
+                "warning_text": res.get("warning_text", "")}
 
     # ---------- 텔레그램 ----------
     @app.get("/api/telegram/updates")

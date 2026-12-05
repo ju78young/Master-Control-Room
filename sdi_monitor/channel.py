@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from .analysis import AudioAnalyzer, FrameAnalyzer, Rules, evaluate, status_of
+from . import sources
 from .recorder import FrameRing
 
 FAULT_KINDS = {
@@ -36,6 +37,9 @@ class ChannelWorker(threading.Thread):
         self.mode = ch_cfg.get("mode", "file")
         self.device = ch_cfg.get("device", "")
         self.format_code = ch_cfg.get("format_code", "Hi59")
+        self.origin = ch_cfg.get("origin", "") or ""
+        self.kind = ch_cfg.get("kind") or ("decklink" if self.mode == "decklink" else "file")
+        self.port_no = int(ch_cfg.get("port_no") or self.ch)
 
         rules = Rules.from_dict(config.rules())
         audio_rules = ch_cfg.get("audio", {})
@@ -78,8 +82,18 @@ class ChannelWorker(threading.Thread):
         self._hold: Optional[np.ndarray] = None
         self._sub_patch: Optional[np.ndarray] = None
         self._sub_box: Optional[tuple[int, int, int, int]] = None
-        self._stop = threading.Event()
-        self._reload = threading.Event()
+        self._stop_evt = threading.Event()   # Thread._stop()와 이름이 겹치면 join()이 깨진다
+        # 소스 전환 — 영상·오디오 스레드가 각자의 신호를 보고 따로 새 입력을 연다.
+        # (하나의 Event를 영상 스레드가 먼저 지우면 오디오는 새 소스를 못 본다)
+        self._reload_video = threading.Event()
+        self._reload_audio = threading.Event()
+        self._gen = 0
+        self._video_gen = 0
+        self._audio_gen = 0
+        self._audio_path = ""
+        self._reresolve_cooldown = 20.0     # 만료된 스트림 주소를 다시 해석하는 최소 간격(초)
+        self._last_reresolve = 0.0
+        self._reconnect_delay = 1.0         # 끊긴 스트림 재연걸 대기(초)
         self._audio_thread: Optional[threading.Thread] = None
         self._audio_gain = 1.0
         self._last_jpeg = 0.0
@@ -89,10 +103,12 @@ class ChannelWorker(threading.Thread):
 
     # ---------- 제어 ----------
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_evt.set()
 
     def reload(self, path: Optional[str] = None, mode: Optional[str] = None,
-               device: Optional[str] = None, format_code: Optional[str] = None) -> None:
+               device: Optional[str] = None, format_code: Optional[str] = None,
+               origin: Optional[str] = None, kind: Optional[str] = None) -> None:
+        """소스·입력 변경 — 영상·오디오 스레드 모두에게 알린다."""
         if path is not None:
             self.path = path
         if mode is not None:
@@ -101,7 +117,40 @@ class ChannelWorker(threading.Thread):
             self.device = device
         if format_code is not None:
             self.format_code = format_code
-        self._reload.set()
+        if origin is not None:
+            self.origin = origin
+        if kind is not None:
+            self.kind = kind
+        self._gen += 1
+        self._reset_signal_clock()
+        self._reload_video.set()
+        self._reload_audio.set()
+
+    def _reset_signal_clock(self) -> None:
+        """전환 직후 신호 시계를 새로 시작한다 — 새 입력이 늦게 열려도 가짜 무신호를 내지 않는다."""
+        self.last_frame_at = 0.0
+        self.last_frame_ts = 0.0
+        self._rx_started_at = time.time()
+        self._frames_ok = False
+        self._watchdog_dead = False
+        self.error = ""
+        self.frame_meas = {}
+        self.audio_meas = {}
+        self._refresh_issues()
+
+    def _reset_after_switch(self) -> None:
+        """영상 스레드가 전환을 받았을 때 — 분석기·링버퍼·화면을 버리고 새 입력으로 시작."""
+        self.analyzer.reset()
+        self.ring = FrameRing(self.ring.seconds)
+        self._hold = None
+        self._sub_patch = None
+        self.frame = None
+        self.jpeg = None
+        self.jpeg_ts = 0.0
+        self.fps = 15.0
+        self.position = 0.0
+        self.stream_start = time.time()
+        self._reset_signal_clock()
 
     def set_fault(self, kind: str, on: bool) -> None:
         if kind not in FAULT_KINDS:
@@ -155,70 +204,119 @@ class ChannelWorker(threading.Thread):
     def join(self, timeout: float = 3.0) -> None:
         """종료 시 디코더를 정리한 뒤 스레드를 기다린다(맥·윈도우 종료 크래시 방지)."""
         end = time.time() + timeout
-        for th in (self, self._audio_thread):
-            if th and th.is_alive() and th is not threading.current_thread():
-                th.join(max(0.1, end - time.time()))
+        # self.join()을 부르면 오버라이드된 이 함수로 다시 들어와 무한 재귀가 된다.
+        if self.is_alive() and self is not threading.current_thread():
+            threading.Thread.join(self, max(0.1, end - time.time()))
+        th = self._audio_thread
+        if th and th.is_alive() and th is not threading.current_thread():
+            th.join(max(0.1, end - time.time()))
+
+    def _sleep_or_stop(self, seconds: float) -> None:
+        """종료·소스 전환에 바로 반응하는 짧은 대기."""
+        end = time.time() + seconds
+        while (not self._stop_evt.is_set() and not self._reload_video.is_set()
+               and time.time() < end):
+            time.sleep(0.05)
+
+    def _retry_remote_source(self) -> bool:
+        """스트림이 끊기거나 주소가 만료되면 저장해 둔 origin(페이지 주소)으로 다시 해석한다."""
+        origin = (self.origin or "").strip()
+        if not origin or not sources.is_page_url(origin):
+            return False
+        now = time.time()
+        if now - self._last_reresolve < self._reresolve_cooldown:
+            return False
+        self._last_reresolve = now
+        try:
+            direct, _title = sources.resolve_page_url(origin)
+        except Exception as exc:      # yt-dlp 없음·접속 실패 등
+            self.error = f"주소 재해석 실패: {exc}"[:160]
+            return False
+        if not direct:
+            return False
+        self.path = direct
+        self.cfg["source"] = direct
+        self._reset_signal_clock()
+        return True
 
     def _video_loop(self) -> None:
-        while not self._stop.is_set():
-            if self._reload.is_set():
-                self._reload.clear()
-                self.analyzer.reset()
-                self.ring = FrameRing(self.ring.seconds)
-                self._hold = None
-                self._rx_started_at = time.time()
-                self._frames_ok = False
+        while not self._stop_evt.is_set():
+            if self._reload_video.is_set():
+                self._reload_video.clear()
+                self._video_gen = self._gen
+                self._reset_after_switch()
             if self.mode == "decklink":
                 self._decklink_loop()
                 continue
-            path = self.path
-            if not path:
-                self.error = "소스 없음"
-                self._frames_ok = False
-                time.sleep(0.5)
-                continue
-            cap = cv2.VideoCapture(path)
-            if not cap.isOpened():
-                self.error = "영상 파일을 열 수 없습니다"
-                self._frames_ok = False
-                time.sleep(2.0)
-                continue
-            self.error = ""
-            fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
-            if not (1 < fps <= 120):
-                fps = 15.0
-            self.fps = float(fps)
-            self.stream_start = time.time()
-            self.position = 0.0
-            next_t = time.monotonic()
-            try:
-                while not self._stop.is_set() and not self._reload.is_set():
+            self._file_loop()
+
+    def _file_loop(self) -> None:
+        """한 번의 연결 수명 — 파일은 끝까지 돌면 처음으로, 스트림은 끊기면 새로 연결."""
+        path = self.path
+        if not path:
+            self.error = "소스 없음"
+            self._frames_ok = False
+            self._sleep_or_stop(0.5)
+            return
+        remote = sources.is_remote(path)
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            self.error = "스트림에 연결할 수 없습니다" if remote else "영상 파일을 열 수 없습니다"
+            self._frames_ok = False
+            if remote:
+                self._retry_remote_source()
+            self._sleep_or_stop(self._reconnect_delay if remote else 2.0)
+            return
+        self.error = ""
+        fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
+        if not (1 < fps <= 120):
+            fps = 15.0
+        self.fps = float(fps)
+        self.stream_start = time.time()
+        self.position = 0.0
+        next_t = time.monotonic()
+        fails = 0
+        try:
+            while not self._stop_evt.is_set() and not self._reload_video.is_set():
+                ok, frame = cap.read()
+                if not ok:
+                    fails += 1
+                    if remote:
+                        # 끊긴 연결을 그대로 다시 읽지 않는다 — 닫고 새로 연다.
+                        self._frames_ok = False
+                        if fails >= 3:
+                            self.error = "스트림 끊김 — 다시 연결합니다"
+                            break
+                        self._sleep_or_stop(0.2)
+                        continue
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    self.stream_start = time.time()
+                    self.position = 0.0
                     ok, frame = cap.read()
                     if not ok:
-                        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        self.stream_start = time.time()
-                        self.position = 0.0
-                        ok, frame = cap.read()
-                        if not ok:
-                            self._frames_ok = False
-                            self.error = "프레임 읽기 실패"
-                            time.sleep(0.5)
-                            continue
-                    self._frames_ok = True
-                    self.error = ""
-                    now = time.monotonic()
-                    if next_t > now:
-                        time.sleep(min(next_t - now, 0.25))
-                    next_t += 1.0 / self.fps
-                    if next_t < now - 0.5:
-                        next_t = now + 1.0 / self.fps
-                    self.position += 1.0 / self.fps
-                    self._process(frame, time.time())
-            except Exception as exc:  # 수신 스레드는 어떤 경우에도 죽지 않는다
-                self.error = f"수신 오류: {exc}"[:120]
-                time.sleep(1.0)
-            finally:
-                cap.release()
+                        self._frames_ok = False
+                        self.error = "프레임 읽기 실패"
+                        self._sleep_or_stop(0.5)
+                        continue
+                fails = 0
+                self._frames_ok = True
+                self.error = ""
+                now = time.monotonic()
+                if next_t > now:
+                    time.sleep(min(next_t - now, 0.25))
+                next_t += 1.0 / self.fps
+                if next_t < now - 0.5:
+                    next_t = now + 1.0 / self.fps
+                self.position += 1.0 / self.fps
+                self._process(frame, time.time())
+        except Exception as exc:  # 수신 스레드는 어떤 경우에도 죽지 않는다
+            self.error = f"수신 오류: {exc}"[:120]
+            self._sleep_or_stop(1.0)
+        finally:
+            cap.release()
+        if remote and not self._stop_evt.is_set() and not self._reload_video.is_set():
+            self._retry_remote_source()
+            self._sleep_or_stop(self._reconnect_delay)
 
     def _placeholder(self, line1: str, line2: str = "") -> None:
         """입력이 없을 때 화면에 띄우는 안내 프레임(수신 영상이 아님)."""
@@ -265,7 +363,7 @@ class ChannelWorker(threading.Thread):
             time.sleep(2)
             return
         self.error = ""
-        while not self._stop.is_set() and not self._reload.is_set():
+        while not self._stop_evt.is_set() and not self._reload_video.is_set():
             if not live.alive():
                 self.error = live.error or "DeckLink 수신 끊김"
                 self._frames_ok = False
@@ -273,7 +371,7 @@ class ChannelWorker(threading.Thread):
             time.sleep(0.25)
         live.stop()
         self.audio_available = False
-        if not self._stop.is_set():
+        if not self._stop_evt.is_set():
             time.sleep(0.5)
 
     def _on_dl_video(self, img: np.ndarray) -> None:
@@ -330,6 +428,34 @@ class ChannelWorker(threading.Thread):
             self._refresh_issues()
 
     # ---------- 무신호·감시 공백 ----------
+    def input_status(self, now: Optional[float] = None) -> dict:
+        """입력 상태 — 연결 중 / 수신 중 / 끊김 / 오류(사유).
+
+        화면의 입력 탭과 멀티뷰어가 채널별로 같은 값을 보여 준다.
+        """
+        now = time.time() if now is None else now
+        if self.mode == "decklink" and not (self.device or "").strip():
+            return {"state": "error", "text": "오류", "detail": "DeckLink 장치 미지정"}
+        if self.mode != "decklink" and not (self.path or "").strip():
+            return {"state": "error", "text": "오류", "detail": "소스 없음"}
+        if self._watchdog_dead:
+            return {"state": "stalled", "text": "끊김", "detail": "수신 스레드 정지"}
+        if self.error:
+            recent = bool(self.last_frame_at and now - self.last_frame_at < 2.0)
+            return {"state": "stalled" if recent else "error",
+                    "text": "끊김" if recent else "오류", "detail": self.error}
+        if self.last_frame_at:
+            age = max(0.0, now - self.last_frame_at)
+            if age < 2.0:
+                return {"state": "receiving", "text": "수신 중",
+                        "detail": f"{self.fps:.0f}fps"}
+            return {"state": "stalled", "text": "끊김",
+                    "detail": f"{age:.0f}초째 프레임 없음"}
+        grace = float(getattr(self.rules, "startup_grace_sec", 5.0))
+        if now - self._rx_started_at < grace:
+            return {"state": "connecting", "text": "연결 중", "detail": "입력 여는 중"}
+        return {"state": "stalled", "text": "끊김", "detail": "프레임 없음"}
+
     def nosignal_seconds(self, now: Optional[float] = None) -> float:
         """프레임 미수신 경과 시간. 강제 무신호·감시 공백은 그 시점부터 잰다.
 
@@ -358,7 +484,7 @@ class ChannelWorker(threading.Thread):
         반환값은 '감시 공백' 여부(엔진이 로그·알림을 한 번만 남기도록).
         """
         now = time.time() if now is None else now
-        if self._stop.is_set():
+        if self._stop_evt.is_set():
             return False
         if not self.is_alive() and not self._watchdog_dead:
             self._watchdog_dead = True
@@ -397,6 +523,12 @@ class ChannelWorker(threading.Thread):
             self.status = status_of(self.issues)
 
     # ---------- 오디오 ----------
+    def _sleep_audio(self, seconds: float) -> None:
+        end = time.time() + seconds
+        while (not self._stop_evt.is_set() and not self._reload_audio.is_set()
+               and time.time() < end):
+            time.sleep(0.05)
+
     def _audio_loop(self) -> None:
         try:
             import av
@@ -404,22 +536,33 @@ class ChannelWorker(threading.Thread):
             self.audio_available = False
             self.error = f"오디오 디코더 없음: {exc}"[:100]
             return
-        while not self._stop.is_set():
+        while not self._stop_evt.is_set():
+            if self._reload_audio.is_set():
+                # 영상 스레드와 별개 신호 — 새 소스로 내 오디오도 다시 연다.
+                self._reload_audio.clear()
+                self._audio_gen = self._gen
+                self.audio_analyzer.reset()
+                self.history.clear()
+                self.audio_meas = {}
             path = self.path
             if self.mode == "decklink" or not path:
                 self.audio_available = False
-                time.sleep(0.5)
+                self._sleep_audio(0.5)
                 continue
+            self._audio_path = path
             try:
                 container = av.open(path)
             except Exception:
                 self.audio_available = False
-                time.sleep(2.0)
+                self._audio_path = ""
+                if sources.is_remote(path):
+                    self._retry_remote_source()
+                self._sleep_audio(2.0)
                 continue
             if not container.streams.audio:
                 self.audio_available = False
                 container.close()
-                time.sleep(2.0)
+                self._sleep_audio(2.0)
                 continue
             stream = container.streams.audio[0]
             resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48000)
@@ -427,9 +570,9 @@ class ChannelWorker(threading.Thread):
             t0 = time.monotonic()
             consumed = 0
             try:
-                while not self._stop.is_set() and not self._reload.is_set():
+                while not self._stop_evt.is_set() and not self._reload_audio.is_set():
                     for decoded in container.decode(stream):
-                        if self._stop.is_set() or self._reload.is_set():
+                        if self._stop_evt.is_set() or self._reload_audio.is_set():
                             break
                         for rf in resampler.resample(decoded):
                             arr = rf.to_ndarray()
@@ -445,13 +588,16 @@ class ChannelWorker(threading.Thread):
                             if gain != 1.0:
                                 block = np.clip(block * gain, -1.0, 1.0)
                             self.audio_meas = self.audio_analyzer.push(block, time.time())
-                    if self._stop.is_set() or self._reload.is_set():
+                    if self._stop_evt.is_set() or self._reload_audio.is_set():
                         break
                     container.seek(0)
                     t0 = time.monotonic()
                     consumed = 0
             except Exception:
-                time.sleep(0.5)
+                self.audio_available = False
+                self._sleep_audio(0.5)
+                if sources.is_remote(path):
+                    self._retry_remote_source()
             finally:
                 try:
                     container.close()
