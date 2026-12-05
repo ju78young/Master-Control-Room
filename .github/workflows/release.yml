@@ -1,0 +1,164 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "릴리즈 태그 (예: v1.0.2). 비우면 VERSION에서 v"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER=$(grep -oP 'VERSION = "\K[^"]+' sdi_monitor/config.py)
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          [ -n "${TAG}" ] || TAG="v${VER}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "릴리즈 태그 ${TAG} · 버전 ${VER}"
+      - name: 릴리즈 생성(없을 때만)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "이미 있는 릴리즈: ${TAG}"
+          else
+            NOTES="RELEASE_NOTES_${TAG}.md"
+            [ -f "${NOTES}" ] || NOTES="README.md"
+            gh release create "${TAG}" --title "SDI Monitor ${TAG}" --notes-file "${NOTES}"
+          fi
+
+  windows:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 패키지 설치
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pyinstaller
+      - name: 시험
+        run: python -m pytest -q
+      - name: 빌드 (PyInstaller onedir)
+        run: python -m PyInstaller SDI_Monitor.spec --noconfirm --clean
+      - name: 번들 동작 점검(--self-check)
+        run: |
+          $exe = "dist\SDI_Monitor\SDI_Monitor.exe"
+          if (-not (Test-Path $exe)) { throw "실행 파일이 없습니다: $exe" }
+          & $exe --version
+          & $exe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "self-check 실패" }
+      - name: 설치형(EXE) · 포터블 ZIP
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path sdi_monitor/config.py -Pattern 'VERSION = "([^"]+)"').Matches.Groups[1].Value
+          Remove-Item -Recurse -Force "dist\SDI_Monitor\SDI_Monitor_Data" -ErrorAction SilentlyContinue
+          $zip = "dist\SDI_Monitor-v$ver-windows-portable.zip"
+          Compress-Archive -Path "dist\SDI_Monitor\*" -DestinationPath $zip -Force
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup이 없습니다: $iscc" }
+          & $iscc "packaging\windows\SDI_Monitor.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup 실패" }
+          Get-ChildItem dist | Format-Table Name, Length
+      - name: 릴리즈 업로드
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          for f in dist/SDI_Monitor-Setup-v*.exe dist/SDI_Monitor-v*-windows-portable.zip; do
+            echo "업로드: $f"
+            gh release upload "$TAG" "$f" --clobber
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-build
+          path: |
+            dist/SDI_Monitor-Setup-v*.exe
+            dist/SDI_Monitor-v*-windows-portable.zip
+          if-no-files-found: error
+
+  macos:
+    needs: release
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: 패키지 설치
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest pyinstaller
+      - name: 시험
+        run: python -m pytest -q
+      - name: 빌드 (.app)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: python -m PyInstaller SDI_Monitor.spec --noconfirm --clean
+      - name: 서명(ad-hoc) · 점검 · DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="dist/SDI Monitor.app"
+          [ -d "$APP" ] || { echo "앱 번들이 없습니다"; ls -la dist; exit 1; }
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          "$APP/Contents/MacOS/SDI_Monitor" --version
+          "$APP/Contents/MacOS/SDI_Monitor" --self-check
+          VER=$(grep -oE 'VERSION = "[^"]+"' sdi_monitor/config.py | cut -d'"' -f2)
+          DMG="dist/SDI_Monitor-v${VER}-macos-arm64.dmg"
+          rm -f "$DMG"
+          hdiutil create -volname "SDI Monitor" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          ls -la dist
+      - name: 릴리즈 업로드
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" dist/SDI_Monitor-v*-macos-arm64.dmg --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-build
+          path: dist/SDI_Monitor-v*-macos-arm64.dmg
+          if-no-files-found: error
