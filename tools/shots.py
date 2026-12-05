@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -13,8 +14,14 @@ import requests
 import uvicorn
 from playwright.sync_api import sync_playwright
 
+import shutil
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+ROOT = Path(__file__).resolve().parent.parent
+# 시연용 별도 런타임 — 실제 운영 이력(runtime/)을 건드리지 않는다.
+os.environ.setdefault("SDI_MONITOR_RUNTIME", str(ROOT / "runtime_shots"))
+shutil.rmtree(os.environ["SDI_MONITOR_RUNTIME"], ignore_errors=True)
+sys.path.insert(0, str(ROOT))
 
 from sdi_monitor.config import Config  # noqa: E402
 from sdi_monitor.server import create_app  # noqa: E402
@@ -27,8 +34,6 @@ OUT.mkdir(exist_ok=True)
 
 def main() -> None:
     cfg = Config()
-    cfg.settings["alerts"]["clip_post"] = 6
-    cfg.settings["alerts"]["clip_pre"] = 6
     cfg.settings["telegram"]["mock"] = True
     cfg.settings["view"] = "multiview"
     app = create_app(cfg)
