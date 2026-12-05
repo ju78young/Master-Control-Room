@@ -96,7 +96,9 @@ function issueText(ch) {
   return is.length ? is.map(i => `${i.label} ${Number(i.sec).toFixed(1)}초`).join(' · ') : '';
 }
 function primaryIssue(ch) {
-  return (ch.issues || []).slice().sort((a, b) => a.grade - b.grade)[0] || null;
+  // 1등급 > 2등급 > 경고(0) — 경고가 1·2등급을 덮지 않게 등급 순위로 정렬한다.
+  const rank = g => (g === 1 ? 0 : g === 2 ? 1 : 2);
+  return (ch.issues || []).slice().sort((a, b) => rank(a.grade) - rank(b.grade))[0] || null;
 }
 function causeFor(ch) {
   const inc = (S.data?.incidents || []).find(i => i.ch === ch && i.status === '진행');
@@ -141,7 +143,7 @@ function renderCell(ch) {
   const wm = $('.wm', el);
   if (p) {
     wm.hidden = false;
-    wm.textContent = p.label;
+    wm.textContent = (ch.forced && ch.forced.length ? '[시험] ' : '') + p.label;
     wm.className = 'wm' + (p.grade === 2 ? ' amber' : '');
   } else if (!ch.signal) {
     wm.hidden = false; wm.textContent = '신호 대기'; wm.className = 'wm amber';
@@ -163,7 +165,7 @@ function renderCell(ch) {
   const iss = $('.i-issue', el);
   if (p) {
     iss.className = 'i-issue bad' + (p.grade === 2 ? ' amber' : '');
-    iss.textContent = `${p.label} ${Number(p.sec).toFixed(1)}초 — ${causeFor(ch.ch) || ch.node}`;
+    iss.textContent = `${ch.forced && ch.forced.length ? '[시험] ' : ''}${p.label} ${Number(p.sec).toFixed(1)}초 — ${causeFor(ch.ch) || ch.node}`;
   } else {
     iss.className = 'i-issue';
     iss.textContent = `정상 · ${ch.fps}p · ${ch.source || '소스 없음'}`;
@@ -214,8 +216,9 @@ function renderBanner(inc) {
   b.className = 'banner ' + (inc.grade === 1 ? 'fault' : inc.grade === 2 ? 'warn' : 'ok');
   $('#b-grade').textContent = inc.grade === 1 ? '1등급' : inc.grade === 2 ? '2등급' : '경고';
   const v = inc.verdict || {};
+  const mark = inc.test ? '[시험] ' : '';
   $('#b-text').innerHTML =
-    `<b>${inc.badge} ${inc.title}</b> · ${inc.label} ${inc.duration_sec}초 · ${v.chain || ''} ` +
+    `<b>${mark}${inc.badge} ${inc.title}</b> · ${inc.label_display || inc.label} ${inc.duration_sec}초 · ${v.chain || ''} ` +
     `→ <span class="cause">${v.cause || ''}</span> / ${v.note || ''} ` +
     `<span class="act">· 조치: ${v.action || ''}</span>`;
   if (inc.media && inc.media.clip) { btn.hidden = false; btn.onclick = () => openClip(inc); }
@@ -367,7 +370,7 @@ function renderFaultPanel() {
     return `<div class="fault-row"><span class="nm"><b>${ch.badge}</b>${ch.title}</span>${chips}</div>`;
   }).join('');
   p.innerHTML = `<h4>강제 장애 주입 (시연)</h4>
-    <p class="note">캡처 카드 없이 정상 영상만으로 블랙·프리즈·무음·무신호를 만들어 판정·배너·클립·텔레그램을 시험합니다. 실제 수신 신호에는 영향을 주지 않습니다.</p>
+    <p class="note">캡처 카드 없이 정상 영상만으로 블랙·프리즈·무음·무신호를 만들어 판정·배너·클립·텔레그램을 시험합니다. 실제 수신 신호에는 영향을 주지 않습니다. 주입한 장애로 생긴 알림·배너·이력에는 <b>[시험]</b> 표시가 붙습니다.</p>
     ${rows}
     <div style="margin-top:12px"><button class="btn" id="fault-clear">전체 해제</button></div>`;
   $$('#panel-fault .chip').forEach(b => b.onclick = async () => {
@@ -453,9 +456,9 @@ function renderHistory() {
     const cls = i.grade === 1 ? '1등급' : i.grade === 2 ? '2등급' : '경고';
     return `<div class="hcard">
       <div class="h1"><span class="${g}">${cls}</span><b>${i.started_at.slice(11, 19)}</b>
-        <span style="color:#9fb0bf">${i.badge} ${i.title}</span>
+        <span style="color:#9fb0bf">${i.test ? '[시험] ' : ''}${i.badge} ${i.title}</span>
         <span style="margin-left:auto;color:${i.status === '진행' ? '#ff9a9b' : '#7e8d9b'}">${i.status} ${i.duration_sec}초</span></div>
-      <div class="h2">${i.label} · ${i.verdict.cause} / ${i.verdict.note}<br>조치: ${i.verdict.action}</div>
+      <div class="h2">${i.label_display || i.label} · ${i.verdict.cause} / ${i.verdict.note}<br>조치: ${i.verdict.action}</div>
       <div class="acts">
         ${i.media.clip ? `<a href="#" data-clip="${i.id}">클립</a>` : ''}
         ${i.media.snapshot ? `<a href="${i.media.snapshot}" target="_blank" rel="noopener">스냅샷</a>` : ''}
@@ -601,8 +604,11 @@ function renderInputPanel() {
           <option value="file" ${ch.mode !== 'decklink' ? 'selected' : ''}>테스트 영상 파일</option>
           <option value="decklink" ${ch.mode === 'decklink' ? 'selected' : ''}>DeckLink SDI</option>
         </select>
-        <select data-in-dev="${ch.ch}" ${ch.mode === 'decklink' ? '' : 'disabled'}>${devOpts}</select>
         <select data-in-fmt="${ch.ch}">${fmtOpts}</select>
+        <select data-in-dev="${ch.ch}" ${ch.mode === 'decklink' ? '' : 'disabled'}>${devOpts}</select>
+        <input class="dev-name" data-in-devname="${ch.ch}" value="${escapeAttr(ch.device || '')}"
+          placeholder="장치명 직접 입력 (예: DeckLink SDI Micro)" ${ch.mode === 'decklink' ? '' : 'disabled'}>
+        <button class="btn small" data-in-apply="${ch.ch}" ${ch.mode === 'decklink' ? '' : 'disabled'}>적용</button>
       </div>
       <div class="in-src">${ch.mode === 'decklink' ? (ch.device || '장치 미지정') : (ch.source || '소스 없음')}</div>
     </div>`;
@@ -622,7 +628,9 @@ function renderInputPanel() {
     </div>
     ${S.data.channels.map(row).join('')}
     <p class="note" style="margin-top:10px">포트 순서는 설정의 장치 이름 순서(SDI 1~8)와 같습니다.
-      예: DeckLink Quad 2 → “DeckLink Quad (1)” … “DeckLink Quad (8)”.</p>`;
+      예: DeckLink Quad 2 → “DeckLink Quad (1)” … “DeckLink Quad (8)”.<br>
+      장치 목록에 없는 이름(예: <code>DeckLink SDI Micro</code>)은 <b>장치명 직접 입력</b> 칸에
+      그대로 입력하고 적용을 누르면 됩니다.</p>`;
 
   $('#in-scan').onclick = async () => {
     const path = $('#in-ffmpeg').value.trim();
@@ -636,7 +644,8 @@ function renderInputPanel() {
 
   const applyOne = async (ch) => {
     const mode = $(`select[data-in-mode="${ch}"]`).value;
-    const device = $(`select[data-in-dev="${ch}"]`).value;
+    const typed = ($(`input[data-in-devname="${ch}"]`)?.value || '').trim();
+    const device = typed || $(`select[data-in-dev="${ch}"]`).value;
     const format_code = $(`select[data-in-fmt="${ch}"]`).value;
     const r = await fetch(`/api/channels/${ch}/input`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -649,27 +658,43 @@ function renderInputPanel() {
     const ch = sel.dataset.inMode;
     if (sel.value === 'decklink' && !(S.dl?.devices || []).length) await scanDecklink();
     const dev = $(`select[data-in-dev="${ch}"]`);
-    if (sel.value === 'decklink' && !dev.value && (S.dl?.devices || []).length) {
-      dev.value = S.dl.devices[Math.min(+ch - 1, S.dl.devices.length - 1)].name;
+    const typed = $(`input[data-in-devname="${ch}"]`);
+    if (sel.value === 'decklink' && !dev.value && !typed.value.trim() && (S.dl?.devices || []).length) {
+      const guess = S.dl.devices[Math.min(+ch - 1, S.dl.devices.length - 1)].name;
+      dev.value = guess;
+      typed.value = guess;
     }
     dev.disabled = sel.value !== 'decklink';
+    typed.disabled = sel.value !== 'decklink';
     applyOne(ch);
   });
-  $$('#panel-input select[data-in-dev]').forEach(sel => sel.onchange = () => applyOne(sel.dataset.inDev));
+  $$('#panel-input select[data-in-dev]').forEach(sel => sel.onchange = () => {
+    const typed = $(`input[data-in-devname="${sel.dataset.inDev}"]`);
+    if (typed) typed.value = sel.value;   // 고른 장치를 직접 입력 칸과 맞춘다
+    applyOne(sel.dataset.inDev);
+  });
+  // 장치 목록에 없는 이름도 적용할 수 있게 직접 입력 칸을 둔다.
+  $$('#panel-input input[data-in-devname]').forEach(inp => inp.onchange = () => applyOne(inp.dataset.inDevname));
   $$('#panel-input select[data-in-fmt]').forEach(sel => sel.onchange = () => applyOne(sel.dataset.inFmt));
+  $$('#panel-input [data-in-apply]').forEach(b => b.onclick = () => applyOne(b.dataset.inApply));
   $('#in-all-file').onclick = async () => {
     await fetch('/api/input/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'file' }) });
     fetchState(); renderInputPanel();
   };
   $('#in-all-dl').onclick = async () => {
     if (!(S.dl?.devices || []).length) await scanDecklink();
-    if (!(S.dl?.devices || []).length) { alert('DeckLink 장치를 찾지 못했습니다. 장치 검색을 먼저 실행하세요.'); return; }
+    if (!(S.dl?.devices || []).length && !$$('#panel-input input[data-in-devname]').some(i => i.value.trim())) {
+      alert('DeckLink 장치를 찾지 못했습니다. 장치 검색을 먼저 실행하거나 장치명을 직접 입력하세요.'); return;
+    }
     await fetch('/api/input/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'decklink' }) });
     for (const ch of S.data.channels) {
-      const dev = S.dl.devices[Math.min(ch.ch - 1, S.dl.devices.length - 1)];
+      const typed = $(`input[data-in-devname="${ch.ch}"]`)?.value.trim();
+      const dev = (S.dl?.devices || [])[Math.min(ch.ch - 1, (S.dl?.devices || []).length - 1)];
+      const device = typed || (dev ? dev.name : '');
+      if (!device) continue;
       await fetch(`/api/channels/${ch.ch}/input`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'decklink', device: dev.name, format_code: ch.format || 'Hi59' })
+        body: JSON.stringify({ mode: 'decklink', device, format_code: ch.format || 'Hi59' })
       });
     }
     fetchState(); renderInputPanel();

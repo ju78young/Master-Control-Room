@@ -16,7 +16,7 @@ import json
 import os
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 BASE_DIR = Path(__file__).resolve().parent.parent

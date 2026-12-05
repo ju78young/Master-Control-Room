@@ -38,6 +38,26 @@ FORMAT_CHOICES = [
 ]
 
 _LABEL_BY_CODE = {f["code"]: f["label"] for f in FORMAT_CHOICES}
+_FORMAT_CODE_RE = re.compile(r"^[A-Za-z]{1,3}\d{2,3}$")
+_DEVICE_HINT = ("decklink", "intensity", "ultrastudio")
+_HEADER_RE = re.compile(
+    r"(blackmagic\s+decklink\s+devices|auto-detected\s+sources|supported\s+formats|"
+    r"decklink-format|available\s+formats|device\s+list)", re.I)
+
+
+def _looks_like_format(name: str) -> bool:
+    """'Hi59'·'Hp50' 같은 포맷 코드는 장치 이름이 아니다."""
+    return bool(_FORMAT_CODE_RE.match(name.strip()))
+
+
+def _device_name(raw: str) -> str:
+    """장치 줄에서 이름만 뽑고 [1/8] 같은 꼬리표를 떼어낸다.
+
+    괄호 번호는 Blackmagic 장치 이름의 일부("DeckLink Quad (1)")이므로 남긴다.
+    """
+    name = raw.strip().strip("'").strip()
+    name = re.sub(r"\s*\[\s*\d+\s*/\s*\d+\s*\]\s*$", "", name).strip()
+    return name.strip()
 
 
 def code_for(label_or_code: str) -> str:
@@ -53,12 +73,59 @@ def label_for(code: str) -> str:
 
 
 def parse_devices(text: str) -> list[dict]:
-    """ffmpeg -list_devices 출력에서 장치 목록 추출."""
+    """ffmpeg 장치 출력에서 장치 목록 추출 — 두 가지 형식을 모두 받는다.
+
+    (1) `ffmpeg -f decklink -list_devices true -i dummy`
+        [decklink @ 0x..] Blackmagic DeckLink devices:
+        [decklink @ 0x..]   1) DeckLink Quad (1)
+    (2) `ffmpeg -sources decklink`
+        Auto-detected sources for decklink:
+        'DeckLink SDI Micro' [1/8] (0)
+        DeckLink SDI Micro [1/8] (0)
+    """
     out: list[dict] = []
-    for line in text.splitlines():
-        m = re.search(r"\]\s*(\d+)\)\s*(.+?)\s*$", line)
+    seen: set[str] = set()
+    auto_block = False
+
+    def add(idx: int, name: str) -> None:
+        name = _device_name(name)
+        if not name or _looks_like_format(name):
+            return
+        key = name.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        out.append({"index": int(idx), "name": name})
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _HEADER_RE.search(line):
+            auto_block = bool(re.search(r"auto-detected\s+sources|device\s+list", line, re.I))
+            continue
+        # (1) "[decklink @ 0x..] 2) DeckLink Quad (2)" / "2) DeckLink Quad (2)"
+        m = re.match(r"(?:.*?\]\s*)?(\d+)\)\s*(.+?)\s*$", line)
+        if m and not _looks_like_format(m.group(2)):
+            add(int(m.group(1)), m.group(2))
+            continue
+        # (2) "'DeckLink SDI Micro' [1/8] (0)" — 따옴표로 감싼 이름
+        m = re.match(r"^'([^']+)'\s*(?:\[\s*(\d+)\s*/\s*\d+\s*\])?\s*(?:\(\s*(\d+)\s*\))?\s*$", line)
         if m:
-            out.append({"index": int(m.group(1)), "name": m.group(2)})
+            name = m.group(1)
+            if _looks_like_format(name) or " fps" in line or "interlaced" in line:
+                continue
+            idx = m.group(3) or m.group(2) or str(len(out))
+            add(int(idx), name)
+            continue
+        # (3) `-sources` 목록의 따옴표 없는 줄 "DeckLink SDI Micro [1/8] (0)"
+        if auto_block and any(h in line.lower() for h in _DEVICE_HINT):
+            if " fps" in line or "interlaced" in line:
+                continue
+            m = re.match(r"^(.+?)\s*(?:\[\s*(\d+)\s*/\s*\d+\s*\])?\s*(?:\(\s*(\d+)\s*\))?\s*$", line)
+            if m:
+                idx = m.group(3) or m.group(2) or str(len(out))
+                add(int(idx), m.group(1))
     return out
 
 
@@ -94,8 +161,19 @@ def list_devices(ffmpeg: Optional[str] = None, configured_path: str = "") -> dic
         return {"ok": False, "ffmpeg": None, "devices": [],
                 "error": "FFmpeg를 찾지 못했습니다. 설정에서 FFmpeg 경로를 지정하거나 PATH에 추가하세요 "
                          "(macOS: brew install ffmpeg, Windows: ffmpeg.org 빌드)."}
-    rc, text = run_ffmpeg_probe(["-f", "decklink", "-list_devices", "true", "-i", "dummy"], exe)
-    devices = parse_devices(text)
+    # ffmpeg 버전에 따라 장치 목록 출력이 다르므로 두 방식을 모두 시도한다.
+    probes = (["-sources", "decklink"],
+              ["-f", "decklink", "-list_devices", "true", "-i", "dummy"])
+    texts: list[str] = []
+    devices: list[dict] = []
+    for args in probes:
+        rc, text = run_ffmpeg_probe(args, exe)
+        texts.append(text)
+        found = parse_devices(text)
+        if found:
+            devices = found
+            break
+    text = "\n".join(texts)
     if devices:
         return {"ok": True, "ffmpeg": exe, "devices": devices, "raw": text[-1500:]}
     err = "DeckLink 장치를 찾지 못했습니다."
@@ -123,7 +201,10 @@ def build_live_cmd(ffmpeg: str, device: str, format_code: str, width: int, heigh
     """SDI → NUT 파이프(rawvideo bgr24 + PCM 48k stereo)."""
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-        "-f", "decklink", "-format_code", code_for(format_code), "-i", device,
+        "-f", "decklink", "-format_code", code_for(format_code),
+        # 신호가 끊겼을 때 ffmpeg이 컬러바를 만들어 내면 블랙/프리즈로 오인되므로
+        # 컬러바 자동 출력을 끄고 무신호로 잡히게 한다.
+        "-draw_bars", "0", "-i", device,
         "-map", "0:v:0", "-vf", f"scale={width}:{height}:flags=fast_bilinear", "-r", str(fps),
         "-pix_fmt", "bgr24", "-c:v", "rawvideo",
         "-map", "0:a:0?", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",

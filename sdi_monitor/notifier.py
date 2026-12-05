@@ -158,9 +158,10 @@ def format_incident(inc: dict, web_url: str = "") -> str:
     verdict = inc.get("verdict") or {}
     t = inc.get("started_at", "")
     hm = t[11:19] if len(t) >= 19 else t
+    mark = "[시험] " if inc.get("test") else ""
     lines = [
-        f"[SDI 출력 감시] {hm} · {grade_txt}",
-        f"지점·증상: {inc.get('badge', '')} {inc.get('title', '')} — {inc.get('label', '')} {inc.get('duration_sec', 0)}초",
+        f"{mark}[SDI 출력 감시] {hm} · {grade_txt}",
+        f"지점·증상: {inc.get('badge', '')} {inc.get('title', '')} — {inc.get('test') and '[시험] ' or ''}{inc.get('label', '')} {inc.get('duration_sec', 0)}초",
         f"상·하류: {verdict.get('chain', '')}",
         f"판정: {verdict.get('cause', '')} / {verdict.get('note', '')}",
         f"1차 조치: {verdict.get('action', '')}",

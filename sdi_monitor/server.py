@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 import struct
 import time
 from contextlib import asynccontextmanager
@@ -17,10 +19,12 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import (APP_TITLE, CHANNELS, RUNTIME_DIR, SAMPLES_DIR, STATIC_DIR, VERSION,
-                     Config)
+from .config import (APP_TITLE, CHANNELS, CLIP_DIR, GRAPH_DIR, RUNTIME_DIR, SAMPLES_DIR,
+                     SNAP_DIR, STATIC_DIR, VERSION, Config)
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _is_local(request: Request | WebSocket) -> bool:
@@ -53,7 +57,12 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-    app.mount("/media", StaticFiles(directory=str(RUNTIME_DIR)), name="media")
+    # runtime/ 전체를 정적으로 열면 /media/settings.json 으로 봇 토큰이 노출된다.
+    # 미디어 하위 폴더만 각각 서빙해 설정·이력·로그 접근을 원천 차단한다.
+    for prefix, folder in (("clips", CLIP_DIR), ("snapshots", SNAP_DIR), ("graphs", GRAPH_DIR)):
+        folder.mkdir(parents=True, exist_ok=True)
+        app.mount(f"/media/{prefix}", StaticFiles(directory=str(folder)),
+                  name=f"media-{prefix}")
 
     def require_control(request: Request) -> None:
         if _is_local(request):
@@ -91,11 +100,15 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.get("/api/report", response_class=HTMLResponse)
     def report(date: str | None = None) -> HTMLResponse:
+        if date is not None and not _DATE_RE.match(date):
+            raise HTTPException(400, "date는 YYYY-MM-DD 형식이어야 합니다")
         md = engine.report_markdown(date)
+        # 마크다운에 섞인 채널 이름·메모 등 사용자 입력을 그대로 HTML로 내보내면 XSS가 된다.
+        body = html.escape(md)
         return HTMLResponse(f"<html><head><meta charset='utf-8'><title>일일 리포트</title>"
                             f"<style>body{{background:#0b0e11;color:#dfe7ef;font-family:system-ui;"
                             f"padding:24px;line-height:1.6}}pre{{white-space:pre-wrap;font-size:14px}}"
-                            f"</style></head><body><pre>{md}</pre></body></html>")
+                            f"</style></head><body><pre>{body}</pre></body></html>")
 
     @app.get("/api/settings")
     def settings(request: Request) -> dict:

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -19,13 +20,37 @@ from .config import (CLIP_DIR, GRAPH_DIR, INCIDENT_DIR, LOG_DIR, REPORT_DIR, RUN
 from .netutil import lan_ip
 from .notifier import TelegramNotifier, format_incident
 from .recorder import loudness_graph, save_snapshot, warm_up, write_clip
-from .verdict import judge
+from .verdict import judge, priority
 
 GRADE_TEXT = {1: "1등급", 2: "2등급", 0: "경고"}
+
+# 판정이 잠깐 풀렸다고 장애를 즉시 닫으면, 연속 입력에서 같은 장애가 여러 건으로
+# 쪼개진다. 이상이 이 시간 이상 완전히 사라져야 종료로 본다.
+CLOSE_HOLD_SEC = 1.0
 
 
 def _iso(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def _incident_day(inc: dict) -> str:
+    """장애가 시작한 날짜(YYYY-MM-DD). 자정을 넘겨도 날짜별로 정확히 나눈다."""
+    s = str(inc.get("started_at") or "")
+    try:
+        return datetime.fromisoformat(s).strftime("%Y-%m-%d")
+    except Exception:
+        return s[:10]
+
+
+def _signature(issues: list[dict]) -> tuple:
+    """장애 건을 가르는 기준 — 1·2등급 증상만 본다(경고만 바뀌어도 같은 건)."""
+    sig = tuple(sorted(i["type"] for i in issues if i.get("grade") in (1, 2)))
+    return sig or ("warning",)
+
+
+def _primary(issues: list[dict]) -> dict:
+    """가장 높은 등급의 증상을 고른다(1등급 > 2등급 > 경고)."""
+    return sorted(issues, key=lambda i: priority(i.get("grade", 2)))[0]
 
 
 class MonitorEngine:
@@ -42,6 +67,7 @@ class MonitorEngine:
         self._stop = threading.Event()
         self._loop_thread: threading.Thread | None = None
         self._timers: list[threading.Timer] = []
+        self._watchdog_logged: dict[int, bool] = {}
         self._today = datetime.now().strftime("%Y-%m-%d")
         self._event_log = LOG_DIR / "events.jsonl"
 
@@ -84,42 +110,91 @@ class MonitorEngine:
     def _tick(self) -> None:
         today = datetime.now().strftime("%Y-%m-%d")
         if today != self._today:
-            self._today = today
-            self._save_incidents()
-            with self._lock:
-                self.incidents = []
-                self.open_incidents = {}
-            self._load_today()
-            self._cleanup()
+            self._roll_day(today)
 
-        states = {}
+        # 수신 스레드·프레임 감시(Watchdog) — 죽거나 멈추면 즉시 무신호로 표시한다.
         for ch, w in self.workers.items():
-            states[ch] = w.status
+            try:
+                dead = bool(w.watchdog())
+            except Exception as exc:
+                self._log({"event": "watchdog_error", "ch": ch, "error": str(exc)[:200]})
+                continue
+            if dead and not self._watchdog_logged.get(ch):
+                self._watchdog_logged[ch] = True
+                self._log({"event": "watchdog", "ch": ch, "detail": "수신 스레드 정지 — 감시 공백"})
+            elif not dead:
+                self._watchdog_logged[ch] = False
+
+        states = {ch: w.status for ch, w in self.workers.items()}
+        # 다른 채널이 추가로 죽거나 상태가 바뀌면 진행 중 장애의 구간 판정을 다시 계산한다.
+        self._refresh_verdicts(states)
 
         for ch, w in self.workers.items():
             issues = list(w.issues)
+            sig = _signature(issues)
             key = tuple(sorted(i["type"] for i in issues))
             with self._lock:
                 inc = self.open_incidents.get(ch)
                 if issues and inc is None:
                     self._open_incident(ch, issues, states)
                 elif not issues and inc is not None:
-                    self._close_incident(inc, datetime.now().astimezone())
+                    if inc.get("_clear_since") is None:
+                        inc["_clear_since"] = time.time()
+                    elif time.time() - inc["_clear_since"] >= CLOSE_HOLD_SEC:
+                        self._close_incident(inc, datetime.now().astimezone())
                 elif issues and inc is not None:
-                    if key != tuple(inc.get("_key", ())):
+                    inc["_clear_since"] = None
+                    if sig != inc.get("_sig"):
+                        # 등급·증상 구성이 바뀌었을 때만 새 장애로 본다(경고 추가는 유지).
                         self._close_incident(inc, datetime.now().astimezone())
                         self._open_incident(ch, issues, states)
                     else:
-                        primary = issues[0]
-                        inc["duration_sec"] = max(primary.get("sec", 0), inc.get("duration_sec", 0))
+                        primary = _primary(issues)
+                        inc["issues"] = issues
+                        inc["_key"] = key
+                        inc["duration_sec"] = round(max(time.time() - inc["started_ts"],
+                                                       float(primary.get("sec", 0))), 1)
                         inc["evidence"] = {"frame": w.frame_meas, "audio": w.audio_meas}
+                        if w.faults:
+                            inc["test"] = True
+                            inc["forced"] = sorted(w.faults)
+
+    def _roll_day(self, today: str) -> None:
+        """자정 넘김 — 전날 이력을 전날 파일에 저장하고 오늘 이력을 새로 연다."""
+        old = self._today
+        now = datetime.now().astimezone()
+        with self._lock:
+            for inc in list(self.open_incidents.values()):
+                self._close_incident(inc, now)
+            self.open_incidents = {}
+            # _today를 바꾸기 전에 저장해야 전날 장애가 오늘 파일에 섞이지 않는다.
+            self._save_incidents(old)
+            self._today = today
+            self.incidents = []
+        self._load_today()
+        self._cleanup()
+        self._log({"event": "day_roll", "from": old, "to": today})
+
+    def _refresh_verdicts(self, states: dict[int, str]) -> None:
+        changed = False
+        with self._lock:
+            for inc in self.open_incidents.values():
+                v = judge(inc["ch"], inc.get("label", ""), states)
+                d = v.as_dict()
+                if d != inc.get("verdict"):
+                    inc["verdict"] = d
+                    changed = True
+                    self._log({"event": "verdict_update", "id": inc["id"], "verdict": d})
+        if changed:
+            self._save_incidents()
+            self._write_report()
 
     # ---------------- 장애 이력 ----------------
     def _open_incident(self, ch: int, issues: list[dict], states: dict[int, str]) -> dict:
         now = datetime.now().astimezone()
         w = self.workers[ch]
         cfg = self.config.channel(ch)
-        primary = sorted(issues, key=lambda i: i["grade"])[0]
+        primary = _primary(issues)
         verdict = judge(ch, primary.get("label", ""), states)
         inc_id = f"INC-{now:%Y%m%d-%H%M%S}-CH{ch}"
         inc = {
@@ -144,7 +219,12 @@ class MonitorEngine:
             "notified": None,
             "notify_result": None,
             "clip_state": "예약",
+            # 강제 주입으로 생긴 장애는 알림·배너·리포트에서 [시험]으로 구분한다.
+            "test": bool(w.faults),
+            "forced": sorted(w.faults),
             "_key": tuple(sorted(i["type"] for i in issues)),
+            "_sig": _signature(issues),
+            "_clear_since": None,
         }
         snap = f"snapshots/{inc_id}.jpg"
         if save_snapshot(w.ring.latest() or w.jpeg or b"", RUNTIME_DIR / snap):
@@ -243,7 +323,8 @@ class MonitorEngine:
         tg = self.config.settings["telegram"]
         if not tg.get("enabled"):
             return
-        caption = (f"{inc['badge']} {inc['title']} — {inc['label']} "
+        mark = "[시험] " if inc.get("test") else ""
+        caption = (f"{mark}{inc['badge']} {inc['title']} — {inc['label']} "
                    f"{inc['duration_sec']}초 · {inc['verdict'].get('cause', '')}")
         results = {}
         if tg.get("send_photo") and inc.get("snapshot"):
@@ -267,6 +348,8 @@ class MonitorEngine:
         out["title"] = cfg["title"]
         out["badge"] = cfg["badge"]
         out["grade_text"] = GRADE_TEXT.get(inc.get("grade", 2), "2등급")
+        out["test"] = bool(inc.get("test"))
+        out["label_display"] = ("[시험] " if out["test"] else "") + str(inc.get("label", ""))
         out["media"] = {
             "snapshot": f"/media/{inc['snapshot']}" if inc.get("snapshot") else None,
             "clip": f"/media/{inc['clip']}" if inc.get("clip") else None,
@@ -315,7 +398,10 @@ class MonitorEngine:
         with self._lock:
             ongoing = [i for i in self.incidents if i.get("status") == "진행"]
             latest = self.public_incident(ongoing[-1]) if ongoing else None
-            today_count = sum(1 for i in self.incidents if i.get("grade") in (1, 2))
+            # [시험] 주입 건은 실제 장애 건수에서 빼고 따로 센다.
+            today_count = sum(1 for i in self.incidents
+                              if i.get("grade") in (1, 2) and not i.get("test"))
+            today_test_count = sum(1 for i in self.incidents if i.get("test"))
             recent = [self.public_incident(i) for i in self.incidents[-30:]][::-1]
         web = self.config.settings["web"]
         return {
@@ -325,6 +411,7 @@ class MonitorEngine:
             "channels": chs,
             "summary": counts,
             "today_count": today_count,
+            "today_test_count": today_test_count,
             "latest_incident": latest,
             "incidents": recent,
             "clients": self.clients,
@@ -346,19 +433,26 @@ class MonitorEngine:
 
     def report_markdown(self, date: str | None = None) -> str:
         date = date or datetime.now().strftime("%Y-%m-%d")
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            # 경로 탐색·잘못된 날짜는 오늘로 돌린다(파일 경로에 그대로 쓰이므로)
+            date = datetime.now().strftime("%Y-%m-%d")
         path = REPORT_DIR / f"{date}.md"
         if date != self._today and path.exists():
             return path.read_text(encoding="utf-8")
-        incs = [i for i in self.incidents if i["started_at"].startswith(date)]
+        with self._lock:
+            incs = [i for i in self.incidents if _incident_day(i) == date]
+        test_count = sum(1 for i in incs if i.get("test"))
         lines = [f"# {date} SDI 출력 감시 일일 리포트", "",
                  f"- 생성 시각: {datetime.now():%Y-%m-%d %H:%M:%S}",
                  f"- 감시 채널: 8개 (SBS NET main → Master SW 출력 → VANC → 라우드니스 → MUX OUT)",
-                 f"- 장애 {sum(1 for i in incs if i['grade'] in (1, 2))}건 · 경고 {sum(1 for i in incs if i['grade'] == 0)}건", "",
+                 f"- 장애 {sum(1 for i in incs if i['grade'] in (1, 2))}건 · 경고 {sum(1 for i in incs if i['grade'] == 0)}건"
+                 + (f" (이 중 강제 주입 [시험] {test_count}건)" if test_count else ""), "",
                  "| 시각 | 채널 | 증상 | 등급 | 지속 | 판정 | 1차 조치 |",
                  "|---|---|---|---|---|---|---|"]
         for i in incs:
             v = i.get("verdict", {})
-            lines.append(f"| {i['started_at'][11:19]} | {i['badge']} {i['title'][:14]} | {i['label']} "
+            mark = "[시험] " if i.get("test") else ""
+            lines.append(f"| {i['started_at'][11:19]} | {i['badge']} {i['title'][:14]} | {mark}{i['label']} "
                          f"| {GRADE_TEXT.get(i['grade'])} | {i['duration_sec']}초 | {v.get('cause', '')} "
                          f"| {v.get('action', '')} |")
         if not incs:
@@ -415,11 +509,13 @@ class MonitorEngine:
                  format_code=c["format_code"])
 
     # ---------------- 저장 ----------------
-    def _save_incidents(self) -> None:
+    def _save_incidents(self, day: str | None = None) -> None:
+        """이력을 날짜 파일에 저장한다. day를 주면 그 날짜 파일에 쓴다."""
+        target = day or self._today
         with self._lock:
             data = [{k: v for k, v in i.items() if not k.startswith("_")} for i in self.incidents]
         try:
-            (INCIDENT_DIR / f"{self._today}.json").write_text(
+            (INCIDENT_DIR / f"{target}.json").write_text(
                 json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception:
             pass
@@ -430,9 +526,17 @@ class MonitorEngine:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             data = []
-        self.incidents = data
+        if not isinstance(data, list):
+            data = []
+        # 전날 장애가 오늘 파일/이력에 섞이지 않도록 시작 날짜로 걸러 낸다.
+        kept = [inc for inc in data if isinstance(inc, dict) and _incident_day(inc) == self._today]
+        dropped = len(data) - len(kept)
+        if dropped:
+            self._log({"event": "incidents_day_filter", "date": self._today, "dropped": dropped})
+        self.incidents = kept
         for inc in self.incidents:
             inc.setdefault("_key", tuple(sorted(i["type"] for i in inc.get("issues", []))))
+            inc.setdefault("_sig", _signature(inc.get("issues", [])))
             if inc.get("status") == "진행":
                 inc["status"] = "종료"
 

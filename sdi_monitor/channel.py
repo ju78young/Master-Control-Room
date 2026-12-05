@@ -55,6 +55,7 @@ class ChannelWorker(threading.Thread):
         self.jpeg: Optional[bytes] = None
         self.jpeg_ts = 0.0
         self.last_frame_ts = 0.0
+        self.last_frame_at = 0.0          # 벽시계 — 프레임 미수신 시간(nosignal_sec)의 기준
         self.frame_meas: dict = {}
         self.audio_meas: dict = {}
         self.issues: list[dict] = []
@@ -67,6 +68,13 @@ class ChannelWorker(threading.Thread):
         self.stream_start = time.time()
         self.history: deque[tuple[float, float, float]] = deque(maxlen=2400)
         self.faults: set[str] = set()
+        self._fault_started: dict[str, float] = {}
+        self._frames_ok = False           # 수신 루프가 마지막으로 프레임을 받았는지
+        self._watchdog_dead = False       # 수신 스레드 정지(감시 공백)
+        self._watchdog_since = 0.0
+        self._started_at = time.time()
+        self._rx_started_at = self._started_at   # 수신 시작 시각(첫 프레임 전 기본 기준)
+        self._issue_lock = threading.Lock()
         self._hold: Optional[np.ndarray] = None
         self._sub_patch: Optional[np.ndarray] = None
         self._sub_box: Optional[tuple[int, int, int, int]] = None
@@ -105,9 +113,12 @@ class ChannelWorker(threading.Thread):
                 self._sub_box = (int(x * w), int(y * h), int(rw * w), int(rh * h))
                 x0, y0, ww, hh = self._sub_box
                 self._sub_patch = self.frame[y0:y0 + hh, x0:x0 + ww].copy()
+            if kind not in self.faults:
+                self._fault_started[kind] = time.time()
             self.faults.add(kind)
         else:
             self.faults.discard(kind)
+            self._fault_started.pop(kind, None)
             if kind == "freeze":
                 self._hold = None
             if kind == "subtitle":
@@ -118,6 +129,7 @@ class ChannelWorker(threading.Thread):
             self._audio_gain = 24.0
         else:
             self._audio_gain = 1.0
+        self._refresh_issues()
 
     def clear_faults(self) -> None:
         for k in list(self.faults):
@@ -154,19 +166,21 @@ class ChannelWorker(threading.Thread):
                 self.analyzer.reset()
                 self.ring = FrameRing(self.ring.seconds)
                 self._hold = None
+                self._rx_started_at = time.time()
+                self._frames_ok = False
             if self.mode == "decklink":
                 self._decklink_loop()
                 continue
             path = self.path
             if not path:
                 self.error = "소스 없음"
-                self.signal_ok = False
+                self._frames_ok = False
                 time.sleep(0.5)
                 continue
             cap = cv2.VideoCapture(path)
             if not cap.isOpened():
                 self.error = "영상 파일을 열 수 없습니다"
-                self.signal_ok = False
+                self._frames_ok = False
                 time.sleep(2.0)
                 continue
             self.error = ""
@@ -186,11 +200,11 @@ class ChannelWorker(threading.Thread):
                         self.position = 0.0
                         ok, frame = cap.read()
                         if not ok:
-                            self.signal_ok = False
+                            self._frames_ok = False
                             self.error = "프레임 읽기 실패"
                             time.sleep(0.5)
                             continue
-                    self.signal_ok = True
+                    self._frames_ok = True
                     self.error = ""
                     now = time.monotonic()
                     if next_t > now:
@@ -207,7 +221,7 @@ class ChannelWorker(threading.Thread):
                 cap.release()
 
     def _placeholder(self, line1: str, line2: str = "") -> None:
-        """입력이 없을 때 화면에 띄우는 안내 프레임."""
+        """입력이 없을 때 화면에 띄우는 안내 프레임(수신 영상이 아님)."""
         img = np.full((360, 640, 3), 14, np.uint8)
         cv2.putText(img, line1, (28, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (90, 160, 220), 2)
         if line2:
@@ -217,12 +231,9 @@ class ChannelWorker(threading.Thread):
         self.frame = img
         self.jpeg = cv2.imencode(".jpg", img)[1].tobytes()
         self.jpeg_ts = time.time()
-        self.signal_ok = False
+        self._frames_ok = False
         self.audio_available = False
-        self.frame_meas = {"nosignal_sec": 99.0}
-        self.issues = evaluate(self.frame_meas, self.audio_meas, self.rules,
-                               has_region=None, signal_ok=False, audio_available=False)
-        self.status = "fault"
+        self._refresh_issues()
         time.sleep(0.5)
 
     # ---------- DeckLink 실신호 ----------
@@ -257,7 +268,7 @@ class ChannelWorker(threading.Thread):
         while not self._stop.is_set() and not self._reload.is_set():
             if not live.alive():
                 self.error = live.error or "DeckLink 수신 끊김"
-                self.signal_ok = False
+                self._frames_ok = False
                 break
             time.sleep(0.25)
         live.stop()
@@ -266,7 +277,7 @@ class ChannelWorker(threading.Thread):
             time.sleep(0.5)
 
     def _on_dl_video(self, img: np.ndarray) -> None:
-        self.signal_ok = True
+        self._frames_ok = True
         self.error = ""
         self._process(img, time.time())
 
@@ -275,10 +286,16 @@ class ChannelWorker(threading.Thread):
         self.audio_meas = self.audio_analyzer.push(block, time.time())
 
     def _process(self, frame: np.ndarray, ts: float) -> None:
+        # --- 수신 확인(무신호 판정의 기준) ---
+        self.last_frame_at = ts
+        self._frames_ok = True
+        if self._watchdog_dead:
+            self._watchdog_dead = False
+            self.error = ""
+
         # --- 강제 장애 주입 ---
-        if "nosignal" in self.faults:
-            self.signal_ok = False
-        elif "black" in self.faults:
+        forced_nosignal = "nosignal" in self.faults
+        if "black" in self.faults:
             frame = np.zeros_like(frame)
         if "freeze" in self.faults:
             if self._hold is None:
@@ -302,7 +319,8 @@ class ChannelWorker(threading.Thread):
             self._last_jpeg = ts
 
         if ts - self._last_analysis >= 1.0 / self.rules.analyze_fps:
-            if self.signal_ok:
+            # 강제 무신호 중에는 화면만 유지하고 화면 분석은 하지 않는다.
+            if not forced_nosignal:
                 self.frame_meas = self.analyzer.update(frame, ts)
             self._last_analysis = ts
             if ts - self._last_history >= 0.5 and self.audio_meas.get("l_db", -120) > -119:
@@ -311,15 +329,72 @@ class ChannelWorker(threading.Thread):
                 self._last_history = ts
             self._refresh_issues()
 
-    def _refresh_issues(self) -> None:
-        region_kind = "subtitle" if self.cfg.get("subtitle_region") else None
-        self.issues = evaluate(self.frame_meas, self.audio_meas, self.rules,
-                               has_region=region_kind, signal_ok=self.signal_ok,
-                               audio_available=self.audio_available)
-        if not self.signal_ok and not any(i["type"] == "nosignal" for i in self.issues):
-            # 신호 소실 1초 미만: 상태만 미리 표시하지 않고 곧 확정된다
-            pass
-        self.status = status_of(self.issues)
+    # ---------- 무신호·감시 공백 ----------
+    def nosignal_seconds(self, now: Optional[float] = None) -> float:
+        """프레임 미수신 경과 시간. 강제 무신호·감시 공백은 그 시점부터 잰다.
+
+        한 번도 프레임을 받지 못한 상태(입력 시작 직후)는 최대 startup_grace_sec까지
+        기다린다 — 파일 열기·DeckLink 락에 몇 초 걸리는 것을 출발 직후 오경보로
+        만들지 않기 위해서다(그 뒤에도 프레임이 없으면 무신호).
+        """
+        now = time.time() if now is None else now
+        if "nosignal" in self.faults:
+            base = self._fault_started.get("nosignal", self._started_at)
+        elif self._watchdog_dead:
+            base = self._watchdog_since or self._started_at
+        elif self.last_frame_at:
+            base = self.last_frame_at
+        else:
+            base = self._rx_started_at
+            grace = float(getattr(self.rules, "startup_grace_sec", 5.0))
+            if now - base < grace:
+                return 0.0
+        return max(0.0, now - base)
+
+    def watchdog(self, now: Optional[float] = None) -> bool:
+        """수신 스레드·프레임을 감시한다. 엔진이 0.2초마다 부른다.
+
+        스레드가 죽었거나 프레임이 1초 이상 끊기면 즉시 무신호/감시 공백으로 표시한다.
+        반환값은 '감시 공백' 여부(엔진이 로그·알림을 한 번만 남기도록).
+        """
+        now = time.time() if now is None else now
+        if self._stop.is_set():
+            return False
+        if not self.is_alive() and not self._watchdog_dead:
+            self._watchdog_dead = True
+            self._watchdog_since = now
+            self.error = "수신 스레드 정지 — 감시 공백"
+        if (self._audio_thread is not None and not self._audio_thread.is_alive()
+                and self.mode == "file"):
+            self.audio_available = False
+        self._refresh_issues(now)
+        return self._watchdog_dead
+
+    def _refresh_issues(self, now: Optional[float] = None) -> None:
+        now = time.time() if now is None else now
+        with self._issue_lock:
+            since = self.nosignal_seconds(now)
+            limit = float(self.rules.nosignal_sec)
+            # 수신 스레드가 죽었으면 앞으로 프레임이 올 수 없으므로 기다리지 않고 즉시 무신호다.
+            no_signal = bool(self._watchdog_dead) or since >= limit
+            # 신호가 있는지 = 최근 프레임이 임계 안에 들어왔고, 감시 공백·강제 무신호가 아닐 때
+            signal_ok = bool(self._frames_ok and not self._watchdog_dead
+                             and "nosignal" not in self.faults and not no_signal)
+            fm = dict(self.frame_meas)
+            fm["nosignal_sec"] = round(since, 2)
+            region_kind = "subtitle" if self.cfg.get("subtitle_region") else None
+            self.issues = evaluate(fm, self.audio_meas, self.rules,
+                                   has_region=region_kind, signal_ok=signal_ok,
+                                   audio_available=self.audio_available)
+            if no_signal and not any(i["type"] == "nosignal" for i in self.issues):
+                # 임계값 설정과 무관하게 1초 이상 미수신은 1등급 무신호로 확정한다.
+                issue = {"type": "nosignal", "label": "무신호", "grade": 1,
+                         "sec": round(since, 1)}
+                if self._watchdog_dead:
+                    issue["detail"] = "수신 스레드 정지 — 감시 공백"
+                self.issues.insert(0, issue)
+            self.signal_ok = signal_ok
+            self.status = status_of(self.issues)
 
     # ---------- 오디오 ----------
     def _audio_loop(self) -> None:

@@ -22,8 +22,11 @@ class Rules:
     freeze_pct: float = 0.5
     freeze_sec: float = 2.0
     nosignal_sec: float = 1.0
+    startup_grace_sec: float = 5.0
     silence_dbfs: float = -50.0
     silence_sec: float = 2.0
+    silence_release_db: float = 6.0
+    silence_release_sec: float = 0.5
     clip_dbfs: float = -0.5
     clip_runs: int = 5
     clip_events: int = 3
@@ -48,21 +51,32 @@ def dbfs(x: float) -> float:
 
 
 class _Since:
-    """조건이 참인 동안의 지속시간을 잰다."""
+    """조건이 참인 동안의 지속시간을 잰다.
 
-    def __init__(self) -> None:
+    조건은 두 표본 사이에서 시작될 수 있으므로, 시작 시각을 "이전 표본 간격"과
+    "분석 주기(lookback)" 중 큰 쪽만큼 앞당겨 잡는다(프레임 간격 오차 보정).
+    이렇게 하면 블랙 3.0초 판정이 분석 주기(5fps → 0.2초, 프레임 도착 지연 포함
+    실제 간격≈0.27초)만큼 늦어져 3초를 넘기는 일이 없다 — 계획서 "3초 내 알림".
+    """
+
+    def __init__(self, lookback: float = 0.0) -> None:
         self.start: Optional[float] = None
+        self.last: Optional[float] = None
+        self.lookback = max(0.0, float(lookback))
 
     def update(self, cond: bool, ts: float) -> float:
+        prev, self.last = self.last, ts
         if not cond:
             self.start = None
             return 0.0
         if self.start is None:
-            self.start = ts
-        return ts - self.start
+            dt = (ts - prev) if prev is not None else 0.0
+            self.start = ts - max(min(max(dt, 0.0), 0.5), self.lookback)
+        return max(0.0, ts - self.start)
 
     def reset(self) -> None:
         self.start = None
+        self.last = None
 
 
 class FrameAnalyzer:
@@ -80,8 +94,10 @@ class FrameAnalyzer:
         self.prev: Optional[np.ndarray] = None
         self.prev_sig: Optional[np.ndarray] = None
         self.luma_gray: Optional[np.ndarray] = None
-        self._black = _Since()
-        self._freeze = _Since()
+        # 분석 주기보다 조금 더 앞당겨 잰다(프레임 도착 지연으로 실제 표본 간격이 늘어난다).
+        step = 1.4 / max(float(rules.analyze_fps or 5.0), 1.0)
+        self._black = _Since(step)
+        self._freeze = _Since(step)
         self._last_region_change: Optional[float] = None
         self.last_change_ts: Optional[float] = None
         self.luma = 0.0
@@ -157,7 +173,11 @@ class AudioAnalyzer:
         self.use_silence = silence
         self.hist: deque[tuple[float, float, float]] = deque()   # (ts, mean square 합, peak)
         self.clip_events: deque[float] = deque()
-        self._silence = _Since()
+        # 무음은 한 번 확정되면 히스테리시스를 두고 유지한다. 연속 입력에서 잠깐
+        # 레벨이 튀었다고 무음이 0으로 떨어지면 장애 1건이 여러 건으로 쪼개진다.
+        self._silence_start: Optional[float] = None
+        self._silence_latched = False
+        self._silence_release_start: Optional[float] = None
         self._loud = _Since()
         self.l_db = -120.0
         self.r_db = -120.0
@@ -202,15 +222,19 @@ class AudioAnalyzer:
 
     def measure(self, ts: float) -> dict:
         level = max(self.l_db, self.r_db)
-        silent = self.use_silence and level <= self.rules.silence_dbfs
-        silence_sec = self._silence.update(silent, ts)
+        silence_sec = self._silence_sec(level, ts)
         loud_dev = 0.0
-        if self.use_loudness and self.lufs is not None:
+        # 무음(2등급)이 확정된 동안에는 라우드니스 이탈(경고)을 계산하지 않는다.
+        # 완전 무음은 LUFS가 목표에서 크게 벗어나므로, 그대로 두면 10초 뒤 경고가
+        # 무음 판정을 덮어써 등급이 낮아진다(경고 < 2등급).
+        if self.use_loudness and self.lufs is not None and silence_sec <= 0 and level > self.rules.silence_dbfs:
             deviation = abs(self.lufs - self.rules.loud_target)
             if deviation > self.rules.loud_tol:
                 loud_dev = self._loud.update(True, ts)
             else:
                 self._loud.update(False, ts)
+        else:
+            self._loud.update(False, ts)
         clip_sec = 0.0
         if self.use_clip and len(self.clip_events) >= self.rules.clip_events:
             clip_sec = ts - self.clip_events[0]
@@ -225,6 +249,35 @@ class AudioAnalyzer:
             "clip_events": len(self.clip_events),
             "samples": self.total_samples,
         }
+
+    def _silence_sec(self, level: float, ts: float) -> float:
+        """무음 지속시간 — 확정 후에는 release_db 이상·release_sec 이상일 때만 해제."""
+        if not self.use_silence:
+            return 0.0
+        rules = self.rules
+        if not self._silence_latched:
+            if level <= rules.silence_dbfs:
+                if self._silence_start is None:
+                    self._silence_start = ts
+            else:
+                self._silence_start = None
+            if (self._silence_start is not None
+                    and ts - self._silence_start >= rules.silence_sec):
+                self._silence_latched = True
+                self._silence_release_start = None
+            return (ts - self._silence_start) if self._silence_start is not None else 0.0
+        # 확정 상태 — 충분히 크고 오래 유지될 때만 해제한다(히스테리시스).
+        if level > rules.silence_dbfs + rules.silence_release_db:
+            if self._silence_release_start is None:
+                self._silence_release_start = ts
+            if ts - self._silence_release_start >= rules.silence_release_sec:
+                self._silence_latched = False
+                self._silence_start = None
+                self._silence_release_start = None
+                return 0.0
+        else:
+            self._silence_release_start = None
+        return max(0.0, ts - self._silence_start) if self._silence_start is not None else 0.0
 
     @staticmethod
     def _max_run(mask: np.ndarray) -> int:
@@ -276,7 +329,9 @@ def evaluate(frame: Optional[dict], audio: Optional[dict], rules: Rules,
             issues.append({"type": "silence", "sec": round(a["silence_sec"], 1)})
         if a.get("clip_sec", 0) > 0:
             issues.append({"type": "clip", "sec": round(a["clip_sec"], 1)})
-        if a.get("loud_dev_sec", 0) >= rules.loud_sec:
+        level = max(a.get("l_db", -120.0), a.get("r_db", -120.0))
+        silent_now = a.get("silence_sec", 0) > 0 or level <= rules.silence_dbfs
+        if not silent_now and a.get("loud_dev_sec", 0) >= rules.loud_sec:
             issues.append({"type": "loudness", "sec": round(a["loud_dev_sec"], 1),
                            "detail": f"{a.get('lufs')} LUFS"})
 
