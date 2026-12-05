@@ -14,9 +14,12 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
-> **v1.0.1** — 코드 리뷰에서 지적된 결함(무신호 판정, 등급 우선순위, 상류 구간 판정,
-> DeckLink 파싱, `/media` 설정 노출, 리포트 XSS, 자정 이력 분리, 무음 히스테리시스,
-> 강제 장애 `[시험]` 표기)을 수정했습니다. 자세한 내용은 `RELEASE_NOTES_v1.0.1.md`.
+> **v1.0.2** — 계통도 화면을 도면처럼 다시 그렸습니다(카드 사이 화살표 홈, 굵고 밝은 SVG
+> 화살표 + MAIN·예비·SUB 라벨, 장애 구간 빨간 발광, 정상 흐름 애니메이션, 범례).
+> 상단 보기는 큰 세그먼트 토글(2×4 멀티뷰어 ↔ 입출력 계통도, 단축키 1·2)로 바꾸고 선택을
+> 기기에 저장합니다. 설정 → 입력에서 **유튜브·스트림 URL(yt-dlp/HLS·RTSP)** 로 채널 소스를
+> 바로 불러올 수 있고, Windows 설치형(`.exe`)과 macOS `.dmg`를 GitHub Actions가 자동
+> 빌드합니다. 자세한 내용은 `RELEASE_NOTES_v1.0.2.md`.
 
 ![멀티뷰어](docs/pc_multiview.png)
 
@@ -28,14 +31,31 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 ## 빠른 시작
 
-### Windows
+### 설치 파일로 실행 (권장)
+
+[Releases](https://github.com/ju78young/Master-Control-Room/releases)에서 내려받습니다.
+
+| OS | 파일 | 실행 |
+|---|---|---|
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.2.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.0.2-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.2-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+
+- 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
+  (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
+- macOS는 서명·공증이 없는 배포라 처음 열 때 **우클릭 → 열기**로 한 번 허용해야 합니다.
+- 설치 확인: `SDI_Monitor.exe --self-check` (자원·라이브러리·데이터 폴더를 점검)
+
+### 소스에서 실행
+
+#### Windows
 
 ```bat
 install_win.bat        :: 최초 1회 (Python 3.10+ 필요, .venv 생성 + 패키지 설치)
 start_win.bat          :: 실행 — 브라우저가 자동으로 열립니다
 ```
 
-### macOS (Apple Silicon)
+### macOS (Apple Silicon), 소스 실행
 
 ```bash
 ./install_mac.command   # 최초 1회
@@ -52,6 +72,21 @@ python3 -m sdi_monitor --port 8090 --no-browser
 
 > 처음 실행하면 `runtime/` 폴더가 만들어지고 `samples/ch1.mp4`~`ch8.mp4`가 자동으로
 > CH1~CH8에 매핑됩니다. 설정 → 입력에서 다른 폴더의 영상으로 바꿀 수 있습니다.
+
+### 채널 소스 — 파일·유튜브·스트림 URL
+
+설정 → 입력의 **소스 불러오기** 칸에 파일 경로 대신 주소를 넣어도 됩니다.
+
+| 넣는 값 | 처리 |
+|---|---|
+| `D:\영상\ch1.mp4` | 로컬 파일(경로 확인 후 연결) |
+| `https://…/live/index.m3u8` | HLS 스트림 그대로 |
+| `rtsp://10.0.0.5:8554/main` | RTSP·RTMP·SRT 그대로 |
+| `https://www.youtube.com/watch?v=…` | yt-dlp로 실제 스트림 주소를 뽑아 연결 |
+
+채널을 고르지 않고 **8채널 모두**를 고르면 같은 주소가 CH1~CH8에 한 번에 들어갑니다.
+유튜브에서 뽑은 주소는 몇 시간 뒤 만료되므로, 그때 다시 **불러오기**를 누르면 됩니다.
+(원래 페이지 주소는 `runtime/channels.json`의 `origin`에 남습니다.)
 
 ## 화면
 
@@ -201,13 +236,27 @@ tail -f /tmp/sdi_monitor.log     # 로그
 | `runtime/channels.json` | 채널 제목·부제, 소스 경로, 입력 모드(파일/DeckLink)·장치·포맷 |
 
 두 파일은 실행 중에도 화면에서 수정할 수 있고, 삭제하면 기본값으로 돌아갑니다.
+설치형·번들로 실행할 때는 번들 대신 사용자 폴더(`%USERPROFILE%\SDI_Monitor_Data`,
+macOS `~/SDI_Monitor_Data`)를 씁니다. 경로는 실행 창에 표시되고 `SDI_MONITOR_RUNTIME`
+환경변수로 바꿀 수 있습니다.
+
+## 배포 빌드
+
+```bash
+python3 -m PyInstaller SDI_Monitor.spec --noconfirm --clean   # dist/SDI_Monitor(.app)
+```
+
+태그(`v*`)를 푸시하면 GitHub Actions가 Windows·macOS에서 시험을 돌린 뒤
+`.exe`(Inno Setup 설치형 + 포터블 ZIP)와 `.dmg`를 만들어 릴리즈에 올립니다.
+`build_exe.bat`은 같은 spec을 부릅니다.
 
 ## 시험
 
 ```bash
-python3 -m pytest -q                               # 단위·API·회귀 시험 (약 35초, 73건)
+python3 -m pytest -q                               # 단위·API·회귀 시험 (약 35초, 90건)
 python3 -m pytest tests/test_engine_e2e.py -q      # 8채널 E2E: 장애→판정→클립→텔레그램 (약 25초)
 python3 -m pytest tests/test_regressions.py -q     # v1.0.1 결함 재발 방지 (약 7초)
+python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 
 E2E는 가짜 텔레그램 서버를 띄워 `sendMessage`/`sendVideo` 요청 본문까지 검증합니다.
@@ -215,8 +264,14 @@ E2E는 가짜 텔레그램 서버를 띄워 `sendMessage`/`sendVideo` 요청 본
 ## 폴더 구조
 
 ```
+app_entry.py      PyInstaller 진입점(패키지 문맥 유지)
+SDI_Monitor.spec  PyInstaller 빌드 정의(.exe·.app)
+packaging/        Inno Setup 설치 스크립트·Windows 버전 정보
+.github/workflows/release.yml   태그 푸시 → 시험 → .exe·.dmg 빌드 → 릴리즈 업로드
 sdi_monitor/
-  config.py       채널 정의·설정·입력 모드 저장
+  config.py       채널 정의·설정·입력 모드 저장, 실행 위치별 데이터 폴더
+  sources.py      소스 해석(파일·스트림 URL·유튜브 yt-dlp)
+  selfcheck.py    설치 점검(--self-check)
   analysis.py     블랙·프리즈·무음·클리핑·라우드니스 판정
   verdict.py      상·하류 대조 규칙(원인 구간·1차 조치)
   channel.py      채널 수신(파일/DeckLink)·강제 장애·분석

@@ -16,7 +16,7 @@ import time
 
 import uvicorn
 
-from .config import APP_TITLE, Config, VERSION
+from .config import APP_TITLE, RUNTIME_DIR, VERSION, Config
 from .netutil import all_ips, lan_ip, qr_png
 from .server import create_app
 
@@ -46,7 +46,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-browser", action="store_true", help="브라우저를 자동으로 열지 않음")
     ap.add_argument("--runtime", default="", help="런타임 폴더(클립·이력) 경로 지정")
     ap.add_argument("--lan", action="store_true", help="사내망 접속 주소·QR을 먼저 표시")
+    ap.add_argument("--version", action="version", version=f"{APP_TITLE} v{VERSION}")
+    ap.add_argument("--self-check", action="store_true",
+                    help="자원·라이브러리·데이터 폴더를 점검하고 종료(설치 확인)")
     args = ap.parse_args(argv)
+
+    if args.self_check:
+        from .selfcheck import run_self_check
+        return run_self_check()
 
     config = Config()
     host = args.host or config.settings["web"].get("host", "0.0.0.0")
@@ -69,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  사내망 접속  : {lan}   (휴대폰·태블릿, 설치 없음)")
     if len(all_ips()) > 1:
         print(f"  다른 IP      : {', '.join(all_ips())}")
-    print(f"  QR 코드      : runtime/qr.png  (설정 화면에도 표시)")
+    print(f"  QR 코드      : {RUNTIME_DIR / 'qr.png'}  (설정 화면에도 표시)")
+    print(f"  데이터 폴더  : {RUNTIME_DIR}")
     print(f"  종료         : 이 창에서 Ctrl+C")
     print("=" * 66)
 

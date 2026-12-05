@@ -14,15 +14,73 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
+import tempfile
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+_IS_MAC = sys.platform == "darwin"
+_IS_WINDOWS = sys.platform.startswith("win")
+
+
+def _bundle_dir() -> Path:
+    """PyInstaller로 묶은 실행 파일 안에서 자원(static·samples)이 놓인 폴더.
+
+    onefile은 임시 압축 해제 폴더, onedir·.app 은 실행 파일 옆 `_internal`이 된다.
+    """
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+    return Path(__file__).resolve().parent.parent
+
+
+BASE_DIR = _bundle_dir()
 SAMPLES_DIR = BASE_DIR / "samples"
 STATIC_DIR = BASE_DIR / "static"
-RUNTIME_DIR = Path(os.environ.get("SDI_MONITOR_RUNTIME", BASE_DIR / "runtime"))
+
+
+def _writable(p: Path) -> bool:
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / ".write_test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def runtime_candidates() -> list[Path]:
+    """설정·클립·이력(runtime)을 둘 수 있는 폴더 후보 — 앞에서부터 쓴다.
+
+    설치형 실행 파일(Program Files·/Applications)은 번들 내부가 읽기 전용이라
+    실행 옆 폴더 → 사용자 홈 → 임시 폴더 순으로 쓰기 가능한 곳을 고른다.
+    SDI_MONITOR_RUNTIME 환경변수를 주면 그 폴더를 가장 먼저 쓴다.
+    """
+    cands: list[Path] = []
+    env = os.environ.get("SDI_MONITOR_RUNTIME")
+    if env:
+        cands.append(Path(env).expanduser())
+    if getattr(sys, "frozen", False):
+        if not _IS_MAC:      # 윈도우 포터블: 실행 파일 옆에 데이터를 둔다
+            cands.append(Path(sys.executable).resolve().parent / "SDI_Monitor_Data")
+        cands.append(Path.home() / "SDI_Monitor_Data")
+        cands.append(Path(tempfile.gettempdir()) / "SDI_Monitor_Data")
+    else:
+        cands.append(BASE_DIR / "runtime")
+    return cands
+
+
+def _pick_runtime_dir() -> Path:
+    cands = runtime_candidates()
+    for cand in cands:
+        if _writable(cand):
+            return cand
+    return cands[-1]
+
+
+RUNTIME_DIR = _pick_runtime_dir()
 CLIP_DIR = RUNTIME_DIR / "clips"
 SNAP_DIR = RUNTIME_DIR / "snapshots"
 GRAPH_DIR = RUNTIME_DIR / "graphs"
@@ -169,7 +227,7 @@ class Config:
         self.sources = self._default_sources()
         self.meta = {c["ch"]: {"title": c["title"], "sub": c["sub"], "desc": c["desc"]}
                      for c in CHANNELS}
-        self.inputs = {c["ch"]: {"mode": "file", "device": "", "format_code": ""}
+        self.inputs = {c["ch"]: {"mode": "file", "device": "", "format_code": "", "origin": ""}
                        for c in CHANNELS}
         saved = load_json(CHANNELS_PATH, {})
         # 이전 형식({ "1": "/path" })도 받아 준다.
@@ -184,7 +242,7 @@ class Config:
         for k, v in (saved.get("inputs") or {}).items():
             if str(k).isdigit() and 1 <= int(k) <= 8 and isinstance(v, dict):
                 self.inputs[int(k)].update({kk: vv for kk, vv in v.items()
-                                            if kk in ("mode", "device", "format_code")})
+                                            if kk in ("mode", "device", "format_code", "origin")})
 
     @staticmethod
     def _default_sources() -> dict:
@@ -235,9 +293,10 @@ class Config:
         self._save_channels()
         return self.channel(ch)
 
-    def set_source(self, ch: int, path: str) -> None:
+    def set_source(self, ch: int, path: str, origin: str = "") -> None:
         self.sources[ch] = path
         self.inputs[ch]["mode"] = "file"
+        self.inputs[ch]["origin"] = origin
         self._save_channels()
 
     def set_input(self, ch: int, mode: str, device: str = "", format_code: str = "") -> dict:
@@ -245,7 +304,8 @@ class Config:
             raise ValueError("없는 채널입니다")
         if mode not in ("file", "decklink"):
             raise ValueError("mode는 file 또는 decklink")
-        self.inputs[ch] = {"mode": mode, "device": device, "format_code": format_code}
+        self.inputs[ch] = {"mode": mode, "device": device, "format_code": format_code,
+                           "origin": self.inputs.get(ch, {}).get("origin", "")}
         if mode == "decklink" and self.settings["decklink"].get("ffmpeg_path") and not device:
             raise ValueError("DeckLink 장치를 선택하세요")
         self._save_channels()

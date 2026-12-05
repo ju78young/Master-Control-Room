@@ -1,0 +1,93 @@
+"""설치 점검 — 묶은 실행 파일(.exe·.app)이 제대로 풀렸는지 한 번에 확인한다.
+
+    SDI_Monitor.exe --self-check
+
+화면을 띄우지 않고 자원(static·samples)·주요 라이브러리·데이터 폴더 쓰기만 본다.
+전부 통과하면 0, 하나라도 실패하면 1로 끝난다. 빌드 직후 CI에서도 이걸 돌려
+"파일은 나왔지만 실행은 안 되는" 경우를 잡는다.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from .config import (APP_TITLE, RUNTIME_DIR, SAMPLES_DIR, STATIC_DIR, VERSION, Config,
+                     _writable)
+
+
+def _count_samples() -> str:
+    n = len(sorted(SAMPLES_DIR.glob("*.mp4")))
+    if n == 0:
+        raise FileNotFoundError(f"테스트 영상이 없습니다: {SAMPLES_DIR}")
+    return f"{n}개"
+
+
+def _static_ok() -> str:
+    for name in ("index.html", "app.js", "style.css"):
+        p = STATIC_DIR / name
+        if not p.exists():
+            raise FileNotFoundError(f"{p} 없음")
+    return str(STATIC_DIR)
+
+
+def _runtime_writable() -> str:
+    if not _writable(RUNTIME_DIR):
+        raise PermissionError(f"데이터 폴더에 쓸 수 없습니다: {RUNTIME_DIR}")
+    return str(RUNTIME_DIR)
+
+
+def _opencv() -> str:
+    import cv2
+    return cv2.__version__
+
+
+def _pyav() -> str:
+    import av
+    return av.__version__
+
+
+def _web() -> str:
+    import fastapi
+    import uvicorn
+    return f"fastapi {fastapi.__version__} · uvicorn {uvicorn.__version__}"
+
+
+def _plot() -> str:
+    import matplotlib
+    return matplotlib.__version__
+
+
+def _qr() -> str:
+    import qrcode
+    return getattr(qrcode, "__version__", "ok")
+
+
+def run_self_check(config: Config | None = None) -> int:
+    checks = [
+        ("python", lambda: sys.version.split()[0]),
+        ("묶음 실행", lambda: str(getattr(sys, "frozen", False))),
+        ("static", _static_ok),
+        ("samples", _count_samples),
+        ("데이터 폴더 쓰기", _runtime_writable),
+        ("opencv", _opencv),
+        ("pyav(오디오)", _pyav),
+        ("fastapi·uvicorn", _web),
+        ("matplotlib", _plot),
+        ("qrcode", _qr),
+        ("채널 정의", lambda: f"{len((config or Config()).channels())}채널"),
+    ]
+    failed = 0
+    print(f"{APP_TITLE} v{VERSION} — 설치 점검")
+    print("-" * 60)
+    for name, fn in checks:
+        try:
+            detail = str(fn())
+        except Exception as exc:              # noqa: BLE001 — 점검은 무엇이든 실패로 센다
+            failed += 1
+            print(f"  [실패] {name:<16} {type(exc).__name__}: {exc}")
+        else:
+            print(f"  [확인] {name:<16} {detail}")
+    print("-" * 60)
+    print("설치 점검 통과 — 정상 실행할 수 있습니다." if not failed
+          else f"설치 점검 실패 {failed}건 — 위 항목을 확인하세요.")
+    return 0 if failed == 0 else 1

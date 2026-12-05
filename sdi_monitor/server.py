@@ -153,13 +153,44 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         require_control(request)
         if ch not in range(1, 9):
             raise HTTPException(404, "없는 채널")
-        path = (body or {}).get("path", "").strip()
-        if not path:
-            raise HTTPException(400, "path가 필요합니다")
-        if not path.startswith("decklink") and not Path(path).exists():
-            raise HTTPException(400, f"파일이 없습니다: {path}")
-        engine.set_source(ch, path)
-        return {"ok": True, "ch": ch, "path": path}
+        raw = str((body or {}).get("path") or (body or {}).get("url") or "").strip()
+        if not raw:
+            raise HTTPException(400, "경로나 URL이 필요합니다")
+        if raw.startswith("decklink"):
+            engine.set_source(ch, raw)
+            return {"ok": True, "ch": ch, "path": raw}
+        from .sources import resolve as resolve_source
+        try:
+            resolved, note = resolve_source(raw)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        engine.set_source(ch, resolved, origin=raw if resolved != raw else "")
+        return {"ok": True, "ch": ch, "path": resolved, "note": note}
+
+    @app.post("/api/channels/sources")
+    def set_sources(request: Request, body: dict) -> dict:
+        """여러 채널 소스 한번에 — sources[0]이 CH1 … sources[7]이 CH8(빈 칸은 건너뜀)."""
+        require_control(request)
+        from .sources import resolve as resolve_source
+        items = (body or {}).get("sources") or []
+        if not isinstance(items, list):
+            raise HTTPException(400, "sources는 배열이어야 합니다")
+        cache: dict[str, tuple[str, str]] = {}
+        applied, errors = [], []
+        for idx, raw in enumerate(items[:8], start=1):
+            raw = str(raw or "").strip()
+            if not raw:
+                continue
+            try:
+                if raw not in cache:
+                    cache[raw] = resolve_source(raw)
+                resolved, note = cache[raw]
+            except ValueError as exc:
+                errors.append(f"CH{idx}: {exc}")
+                continue
+            engine.set_source(idx, resolved, origin=raw if resolved != raw else "")
+            applied.append({"ch": idx, "path": resolved, "note": note})
+        return {"ok": not errors, "applied": applied, "errors": errors}
 
     @app.post("/api/channels/map")
     def map_folder(request: Request, body: dict) -> dict:

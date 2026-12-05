@@ -226,14 +226,15 @@ function renderBanner(inc) {
 }
 
 /* ---------------- 계통도 연결선 ---------------- */
-function anchor(el, side, host) {
+function anchor(el, side, host, frac) {
   const r = el.getBoundingClientRect();
   const h = host.getBoundingClientRect();
   const p = { x: r.left - h.left, y: r.top - h.top, w: r.width, h: r.height };
-  if (side === 'r') return { x: p.x + p.w, y: p.y + p.h / 2 };
-  if (side === 'l') return { x: p.x, y: p.y + p.h / 2 };
-  if (side === 'b') return { x: p.x + p.w / 2, y: p.y + p.h };
-  return { x: p.x + p.w / 2, y: p.y };
+  const f = frac == null ? 0.5 : frac;
+  if (side === 'r') return { x: p.x + p.w, y: p.y + p.h * f };
+  if (side === 'l') return { x: p.x, y: p.y + p.h * f };
+  if (side === 'b') return { x: p.x + p.w * f, y: p.y + p.h };
+  return { x: p.x + p.w * f, y: p.y };
 }
 function curve(a, b, vertical) {
   if (vertical) {
@@ -244,40 +245,79 @@ function curve(a, b, vertical) {
   return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
 }
 const EDGES = [
-  { a: 1, b: 2, dir: 'h', kind: 'main' },
-  { a: 2, b: 3, dir: 'v', kind: 'spare', label: '예비' },
+  { a: 1, b: 2, dir: 'h', kind: 'main', label: 'MAIN', ly: -16 },
+  { a: 2, b: 3, dir: 'v', kind: 'spare', label: '예비', lx: -9 },
   { a: 2, b: 4, dir: 'h', kind: 'main' },
-  { a: 3, b: 5, dir: 'h', kind: 'spare' },
+  { a: 3, b: 5, dir: 'h', kind: 'spare', label: 'SUB', ly: -15 },
   { a: 4, b: 6, dir: 'h', kind: 'main' },
   { a: 5, b: 7, dir: 'h', kind: 'spare' },
-  { a: 6, b: 8, dir: 'h', kind: 'main' },
-  { a: 7, b: 8, dir: 'h', kind: 'main' },
+  { a: 6, b: 8, dir: 'h', kind: 'main', y2: 0.32 },
+  { a: 7, b: 8, dir: 'h', kind: 'main', y2: 0.68 },
 ];
+
+/* 화살표 색 — 정상은 밝은 녹색(MAIN)·청록(예비), 주의는 노랑, 장애 구간은 굵은 빨강 */
+const LINK_STYLE = {
+  ok: { main: '#2ff0a3', spare: '#38dbe8', w: 3.6, marker: 'ar-ok' },
+  warn: { main: '#ffc53d', spare: '#ffb020', w: 4.2, marker: 'ar-warn' },
+  fault: { main: '#ff3b3b', spare: '#ff3b3b', w: 5.4, marker: 'ar-fault' },
+};
 
 function drawLinks() {
   const svg = $('#links');
   if (!svg || $('#diagram').hidden) return;
   const box = svg.getBoundingClientRect();      // SVG 좌표계 기준(패딩 영향 없음)
   if (box.width < 10) return;
-  svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
-  const parts = ['<defs>' +
-    '<marker id="ar-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2f7f56"/></marker>' +
-    '<marker id="ar-warn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a6b1d"/></marker>' +
-    '<marker id="ar-fault" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a3292d"/></marker>' +
-    '</defs>'];
   const st = ch => S.data?.channels?.find(c => c.ch === ch)?.status || 'ok';
+  // 상태·크기가 그대로면 다시 그리지 않는다 — 1초마다 다시 그리면 흐름 애니메이가 끊긴다.
+  const sig = EDGES.map(e => `${st(e.a)}${st(e.b)}`).join(',') + `|${Math.round(box.width)}x${Math.round(box.height)}`;
+  if (sig === drawLinks._sig) return;
+  drawLinks._sig = sig;
+  svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+  const head = (id, fill, scale) =>
+    `<marker id="${id}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="${scale}" ` +
+    `markerHeight="${scale}" markerUnits="strokeWidth" orient="auto-start-reverse">` +
+    `<path d="M0,0 L10,5 L0,10 z" fill="${fill}"/></marker>`;
+  const parts = ['<defs>' +
+    head('ar-ok', '#2ff0a3', 3.4) + head('ar-spare', '#38dbe8', 3.4) +
+    head('ar-warn', '#ffc53d', 3.2) + head('ar-fault', '#ff3b3b', 3.0) +
+    '<filter id="glow" x="-50%" y="-50%" width="200%" height="200%">' +
+    '<feGaussianBlur stdDeviation="2.6" result="b"/><feMerge>' +
+    '<feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>' +
+    '</defs>'];
+  const lfs = box.width < 900 ? 9.6 : 11.5;     // 좁은 화면에서는 홈에 맞게 작게
+  const label = (x, y, text, color, anchor) =>
+    `<text x="${x}" y="${y}" fill="${color}" font-size="${lfs}" font-weight="800" ` +
+    `letter-spacing="1" text-anchor="${anchor || 'middle'}" paint-order="stroke" ` +
+    `stroke="#05080b" stroke-width="3.2" stroke-linejoin="round" ` +
+    `style="pointer-events:none">${text}</text>`;
   for (const e of EDGES) {
     const ea = nodes[e.a], eb = nodes[e.b];
     if (!ea || !eb) continue;
     const level = [st(e.a), st(e.b)].includes('fault') ? 'fault'
       : [st(e.a), st(e.b)].includes('warn') ? 'warn' : 'ok';
     const a = anchor(ea, e.dir === 'h' ? 'r' : 'b', svg);
-    const b = anchor(eb, e.dir === 'h' ? 'l' : 't', svg);
-    const color = level === 'fault' ? '#a3292d' : level === 'warn' ? '#8a6b1d' : '#2f7f56';
-    parts.push(`<path d="${curve(a, b, e.dir === 'v')}" fill="none" stroke="${color}"
-      stroke-width="${level === 'fault' ? 2 : 1.3}" ${e.kind === 'spare' ? 'stroke-dasharray="5 5"' : ''}
-      marker-end="url(#ar-${level})"/>`);
-    if (e.label) parts.push(`<text x="${(a.x + b.x) / 2 + 5}" y="${(a.y + b.y) / 2}" fill="#8a7a4a" font-size="9">${e.label}</text>`);
+    const b = anchor(eb, e.dir === 'h' ? 'l' : 't', svg, e.y2);
+    const s = LINK_STYLE[level];
+    const color = level === 'ok' ? (e.kind === 'spare' ? s.spare : s.main) : s.main;
+    const marker = level === 'ok' && e.kind === 'spare' ? 'ar-spare' : s.marker;
+    const d = curve(a, b, e.dir === 'v');
+    const fx = level === 'fault' ? ' filter="url(#glow)"' : '';
+    // 바탕선 — 굵고 밝게. 장애 구간은 빨간 빛을 둘러 강조한다.
+    parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="${s.w}" ${fx}
+      stroke-linecap="round" ${e.kind === 'spare' ? 'stroke-dasharray="16 9"' : ''}
+      marker-end="url(#${marker})"/>`);
+    // 흐르는 점선 — 신호가 어느 쪽으로 가는지 한눈에 보이게 한다.
+    parts.push(`<path class="link-pulse" d="${d}" fill="none" stroke="#ffffff"
+      stroke-opacity="${level === 'ok' ? 0.55 : 0.35}" stroke-width="1.5"
+      stroke-linecap="round" stroke-dasharray="3 30"/>`);
+    if (e.label) {
+      const mx = (a.x + b.x) / 2 + (e.lx || 0);
+      const my = (a.y + b.y) / 2 + (e.ly || 0);
+      const col = level === 'fault' ? '#ff6b6b'
+        : (e.kind === 'spare' ? '#7ee8f5' : '#5cf7b6');
+      parts.push(label(mx, e.dir === 'v' ? my + 4 : my, e.label, col,
+                       e.dir === 'v' ? 'end' : 'middle'));
+    }
   }
   svg.innerHTML = parts.join('');
 }
@@ -329,9 +369,15 @@ function setView(v) {
   $('#diagram').hidden = v !== 'diagram';
   $('#tag-multiview').hidden = v !== 'multiview';
   $('#tag-diagram').hidden = v !== 'diagram';
-  $$('#view-tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+  $('#brand-title').textContent = v === 'diagram'
+    ? '주조정실 SDI 입출력 계통도' : '주조정실 SDI 8채널 멀티뷰어';
+  $$('#view-tabs .tab').forEach(b => {
+    const on = b.dataset.view === v;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
   if (v === 'diagram') requestAnimationFrame(() => setTimeout(drawLinks, 30));
-  // 보기 선택은 이 기기에서만 유지한다(다른 PC·휴대폰 화면을 바꾸지 않도록).
+  // 보기 선택은 이 기기에서만 유지한다(새로고침해도 그대로, 다른 PC 화면은 그대로).
   try { localStorage.setItem('sdi.view', v); } catch (e) { }
 }
 
@@ -626,6 +672,18 @@ function renderInputPanel() {
       <button class="btn small" id="in-all-file">전체 테스트 영상</button>
       <button class="btn small" id="in-all-dl">전체 DeckLink</button>
     </div>
+    <div class="field" style="margin:0 0 12px">
+      <label>소스 불러오기 — 파일 경로 · 유튜브 · 스트림 URL</label>
+      <div class="inline">
+        <input id="in-url" placeholder="https://www.youtube.com/watch?v=… · https://…/live.m3u8 · D:\\영상.mp4">
+        <select id="in-url-ch">
+          <option value="all">8채널 모두</option>
+          ${[1, 2, 3, 4, 5, 6, 7, 8].map(n => `<option value="${n}">CH${n}</option>`).join('')}
+        </select>
+        <button class="btn small" id="in-url-go">불러오기</button>
+      </div>
+      <div class="msg" id="in-url-msg">유튜브·페이지 주소는 yt-dlp로 실제 스트림 주소를 뽑아 연결합니다. 그 주소는 몇 시간 뒤 만료되므로 그때 다시 <b>불러오기</b>를 누르면 됩니다.</div>
+    </div>
     ${S.data.channels.map(row).join('')}
     <p class="note" style="margin-top:10px">포트 순서는 설정의 장치 이름 순서(SDI 1~8)와 같습니다.
       예: DeckLink Quad 2 → “DeckLink Quad (1)” … “DeckLink Quad (8)”.<br>
@@ -640,6 +698,39 @@ function renderInputPanel() {
     });
     await loadSettings();
     scanDecklink();
+  };
+
+  $('#in-url-go').onclick = async () => {
+    const v = $('#in-url').value.trim();
+    const msg = $('#in-url-msg');
+    if (!v) { msg.className = 'msg err'; msg.textContent = '주소나 경로를 입력하세요'; return; }
+    const ch = $('#in-url-ch').value;
+    msg.className = 'msg';
+    msg.textContent = '불러오는 중… (유튜브 주소는 몇 초 걸립니다)';
+    let r, j;
+    try {
+      if (ch === 'all') {
+        r = await fetch('/api/channels/sources', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sources: Array(8).fill(v) })
+        });
+      } else {
+        r = await fetch(`/api/channels/${ch}/source`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: v })
+        });
+      }
+      j = await r.json();
+    } catch (e) {
+      msg.className = 'msg err'; msg.textContent = '요청 실패 — 서버 연결을 확인하세요'; return;
+    }
+    if (!r.ok) { msg.className = 'msg err'; msg.textContent = j.detail || '불러오기 실패'; return; }
+    msg.className = 'msg ok';
+    const note = j.note ? `${j.note} · ` : '';
+    msg.textContent = ch === 'all'
+      ? `${note}8채널 적용` + (j.errors && j.errors.length ? ` · 실패 ${j.errors.length}건: ${j.errors[0]}` : '')
+      : `${note}CH${j.ch} 적용 완료`;
+    fetchState();
   };
 
   const applyOne = async (ch) => {
@@ -763,7 +854,10 @@ async function boot() {
   connectState();
   connectVideo();
 
-  $('#view-tabs').onclick = e => { const v = e.target.dataset.view; if (v) setView(v); };
+  $('#view-tabs').onclick = e => {
+    const btn = e.target.closest('.tab');      // 아이콘·글자를 눌러도 전환되도록
+    if (btn && btn.dataset.view) setView(btn.dataset.view);
+  };
   $('#btn-fault').onclick = () => openDrawer('fault');
   $('#btn-history').onclick = () => openDrawer('history');
   $('#btn-settings').onclick = () => openDrawer('settings');
@@ -772,7 +866,12 @@ async function boot() {
   $('#modal-close').onclick = closeModal;
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
   $$('.dtab').forEach(b => b.onclick = () => switchPanel(b.dataset.panel));
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); closeDrawer(); } });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { closeModal(); closeDrawer(); }
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.key === '1') setView('multiview');
+    if (e.key === '2') setView('diagram');
+  });
   window.addEventListener('resize', () => drawLinks());
   let saved = 'multiview';
   try { saved = localStorage.getItem('sdi.view') || 'multiview'; } catch (e) { }

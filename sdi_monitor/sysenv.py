@@ -21,7 +21,7 @@ def find_ffmpeg(configured: str | None = None) -> str | None:
     """설정값 → 환경변수 → 내장 bin → PATH → OS별 일반 경로 순으로 찾는다."""
     env = os.environ.get("SDI_MONITOR_FFMPEG")
     exe = "ffmpeg.exe" if IS_WINDOWS else "ffmpeg"
-    base = Path(__file__).resolve().parent.parent
+    base = bundle_dir()
     cands: list[str | None] = [
         configured, env,
         str(base / "bin" / exe),

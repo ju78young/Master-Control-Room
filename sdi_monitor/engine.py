@@ -484,9 +484,9 @@ class MonitorEngine:
         for w in self.workers.values():
             w.clear_faults()
 
-    def set_source(self, ch: int, path: str) -> None:
+    def set_source(self, ch: int, path: str, origin: str = "") -> None:
         w = self.workers[ch]
-        self.config.set_source(ch, path)
+        self.config.set_source(ch, path, origin=origin)
         w.cfg["source"] = path
         w.reload(path, mode="file")
 
