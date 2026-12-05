@@ -20,12 +20,18 @@ from fastapi.staticfiles import StaticFiles
 from .config import (APP_TITLE, CHANNELS, RUNTIME_DIR, SAMPLES_DIR, STATIC_DIR, VERSION,
                      Config)
 from .engine import MonitorEngine
-from .netutil import lan_ip, qr_png
+from .netutil import all_ips, lan_ip, qr_png
 
 
 def _is_local(request: Request | WebSocket) -> bool:
+    """조정실 PC에서 연 화면인지. 같은 PC를 LAN 주소로 열어도 로컬로 본다."""
     host = (request.client.host if request.client else "") or ""
-    return host in ("127.0.0.1", "::1", "localhost", "testclient")
+    if host in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return True
+    return host in _OWN_IPS
+
+
+_OWN_IPS = set(all_ips()) | {lan_ip()}
 
 
 def create_app(config: Optional[Config] = None) -> FastAPI:
