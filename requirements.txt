@@ -7,3 +7,6 @@ qrcode[pil]>=7.4
 requests>=2.31
 matplotlib>=3.8
 yt-dlp>=2024.1
+
+# 시험용 — starlette TestClient(설치형 번들에는 포함되지 않음)
+httpx2>=2.0
