@@ -205,7 +205,7 @@ tail -f /tmp/sdi_monitor.log     # 로그
 ## 시험
 
 ```bash
-python3 -m pytest -q                               # 단위·API·회귀 시험 (약 30초, 72건)
+python3 -m pytest -q                               # 단위·API·회귀 시험 (약 35초, 73건)
 python3 -m pytest tests/test_engine_e2e.py -q      # 8채널 E2E: 장애→판정→클립→텔레그램 (약 25초)
 python3 -m pytest tests/test_regressions.py -q     # v1.0.1 결함 재발 방지 (약 7초)
 ```

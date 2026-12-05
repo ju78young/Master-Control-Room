@@ -52,9 +52,9 @@ v1.0.0 코드 리뷰에서 지적된 결함을 모두 수정한 안정화 버전
 ## 시험
 
 ```
-python3 -m pytest -q                             # 72 passed (약 30초)
+python3 -m pytest -q                             # 73 passed (약 35초)
 python3 -m pytest tests/test_engine_e2e.py -q     # 8채널 E2E (약 25초)
-python3 -m pytest tests/test_regressions.py -q    # v1.0.1 결함 재발 방지 30건
+python3 -m pytest tests/test_regressions.py -q    # v1.0.1 결함 재발 방지 31건
 ```
 
 `tests/test_regressions.py`가 이번에 고친 항목을 하나씩 고정합니다:
