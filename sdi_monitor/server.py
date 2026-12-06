@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import html
 import os
+import queue
 import re
+import shutil
 import struct
 import sys
 import threading
@@ -22,8 +24,8 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import (APP_TITLE, CHANNELS, CLIP_DIR, GRAPH_DIR, INPUT_KINDS, RUNTIME_DIR,
-                     SAMPLES_DIR, SNAP_DIR, STATIC_DIR, VERSION, Config)
+from .config import (APP_TITLE, INPUT_KINDS, MAX_CHANNELS, SAMPLES_DIR, STATIC_DIR, STORAGE,
+                     VERSION, Config, open_folder, pointer_path, set_data_dir)
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
 from .updater import PAGE_LATEST, UpdateManager
@@ -73,17 +75,35 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                   docs_url="/api/docs", redoc_url=None)
     app.state.engine = engine
     app.state.config = config
-    updates = UpdateManager(RUNTIME_DIR / "updates")
+    updates = UpdateManager(STORAGE.updates)
     app.state.updates = updates
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-    # runtime/ 전체를 정적으로 열면 /media/settings.json 으로 봇 토큰이 노출된다.
-    # 미디어 하위 폴더만 각각 서빙해 설정·이력·로그 접근을 원천 차단한다.
-    for prefix, folder in (("clips", CLIP_DIR), ("snapshots", SNAP_DIR), ("graphs", GRAPH_DIR)):
-        folder.mkdir(parents=True, exist_ok=True)
-        app.mount(f"/media/{prefix}", StaticFiles(directory=str(folder)),
-                  name=f"media-{prefix}")
+
+    def ensure_channel(ch: int) -> None:
+        if not config.has_channel(ch):
+            raise HTTPException(404, "없는 채널")
+
+    def media_base(kind: str) -> Path | None:
+        """미디어 종류 → 지금 저장 폴더의 하위 폴더(설정에서 폴더를 바꾸면 즉시 따라간다)."""
+        return {"clips": STORAGE.clips, "snapshots": STORAGE.snapshots,
+                "graphs": STORAGE.graphs}.get(kind)
+
+    @app.get("/media/{kind}/{name}")
+    def media(kind: str, name: str) -> FileResponse:
+        """증거 파일만 서빙 — runtime/ 전체(설정·이력·로그)는 어떤 경로로도 열리지 않는다."""
+        base = media_base(kind)
+        if base is None or not name or "/" in name or "\\" in name or name in (".", ".."):
+            raise HTTPException(404, "없는 파일")
+        path = (base / name).resolve()
+        try:
+            path.relative_to(base.resolve())
+        except ValueError:
+            raise HTTPException(404, "없는 파일")
+        if not path.is_file():
+            raise HTTPException(404, "없는 파일")
+        return FileResponse(path)
 
     def require_control(request: Request) -> None:
         if _is_local(request):
@@ -92,6 +112,24 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             return
         raise HTTPException(status_code=403,
                             detail="원격 화면은 읽기 전용입니다. 조정실 PC에서 조작하세요.")
+
+    def storage_info() -> dict:
+        root = STORAGE.runtime
+        info: dict = {"current": str(root), "clips": str(STORAGE.clips),
+                      "snapshots": str(STORAGE.snapshots),
+                      "pointer": str(pointer_path())}
+        try:
+            usage = shutil.disk_usage(root)
+            info["free_bytes"] = int(usage.free)
+            info["free_text"] = f"{usage.free / 1073741824:.1f}GB"
+        except OSError:
+            info["free_bytes"] = 0
+            info["free_text"] = "-"
+        try:
+            info["clips_count"] = len(list(STORAGE.clips.glob("*.mp4")))
+        except OSError:
+            info["clips_count"] = 0
+        return info
 
     # ---------- 화면 ----------
     @app.get("/", response_class=HTMLResponse)
@@ -140,7 +178,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         s["telegram"] = tg
         return {"settings": s, "samples": sorted(p.name for p in SAMPLES_DIR.glob("*.mp4")),
                 "input_kinds": INPUT_KINDS,
-                "local": _is_local(request), "version": VERSION, "web_url": engine.web_url()}
+                "local": _is_local(request), "version": VERSION, "web_url": engine.web_url(),
+                "storage": storage_info(),
+                "channels": {"base": 8, "extra": len(config.extras), "max": MAX_CHANNELS}}
 
     @app.post("/api/settings")
     def save_settings(request: Request, body: dict) -> dict:
@@ -159,22 +199,19 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.post("/api/channels/{ch}/meta")
     def set_meta(ch: int, request: Request, body: dict) -> dict:
         require_control(request)
-        if ch not in range(1, 9):
-            raise HTTPException(404, "없는 채널")
+        ensure_channel(ch)
         return {"ok": True, "channel": config.set_meta(ch, body)}
 
     @app.post("/api/channels/{ch}/reset")
     def reset_meta(ch: int, request: Request) -> dict:
         require_control(request)
-        if ch not in range(1, 9):
-            raise HTTPException(404, "없는 채널")
+        ensure_channel(ch)
         return {"ok": True, "channel": config.reset_meta(ch)}
 
     @app.post("/api/channels/{ch}/source")
     def set_source(ch: int, request: Request, body: dict) -> dict:
         require_control(request)
-        if ch not in range(1, 9):
-            raise HTTPException(404, "없는 채널")
+        ensure_channel(ch)
         raw = str((body or {}).get("path") or (body or {}).get("url") or "").strip()
         if not raw:
             raise HTTPException(400, "경로나 URL이 필요합니다")
@@ -234,11 +271,72 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             engine._apply_input(ch, c)
         return {"ok": True, "mapped": {str(k): Path(v).name for k, v in mapped.items()}}
 
+    # ---------- 보조 소스 (CH9~CH16) ----------
+    @app.post("/api/channels/extras")
+    def add_extra(request: Request, body: dict) -> dict:
+        """SDI 8채널은 그대로 두고 유튜브·RTMP·RTSP·HLS·로컬 파일을 보조 채널로 붙인다."""
+        require_control(request)
+        body = body or {}
+        kind = str(body.get("kind") or "url").strip()
+        raw = str(body.get("path") or body.get("url") or body.get("source") or "").strip()
+        title = str(body.get("title") or body.get("name") or "").strip()
+        if not raw:
+            raise HTTPException(400, "주소나 파일 경로가 필요합니다")
+        origin = ""
+        try:
+            if kind == "url":
+                from .sources import resolve as resolve_source
+                resolved, note = resolve_source(raw)
+                origin = raw if resolved != raw else ""
+            else:
+                resolved, note = raw, ""
+            channel = config.add_extra(kind, title, resolved, origin=origin)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        engine.add_channel(channel)
+        return {"ok": True, "ch": channel["ch"], "channel": engine.input_view(channel["ch"]),
+                "note": note, "channels": len(config.channels())}
+
+    @app.delete("/api/channels/{ch}")
+    def remove_extra(ch: int, request: Request) -> dict:
+        require_control(request)
+        if not config.is_extra(ch):
+            raise HTTPException(400, "기본 8채널은 지울 수 없습니다(보조 소스만 삭제)")
+        engine.remove_channel(ch)
+        config.remove_extra(ch)
+        return {"ok": True, "removed": ch, "channels": len(config.channels())}
+
+    # ---------- 저장 폴더 ----------
+    @app.get("/api/storage")
+    def storage_get(request: Request) -> dict:
+        require_control(request)
+        return {"ok": True, **storage_info()}
+
+    @app.post("/api/storage")
+    def storage_set(request: Request, body: dict) -> dict:
+        """클립·스냅샷·이력 저장 폴더 변경 — 쓰기 검증 후 즉시 적용하고 위치를 기억한다."""
+        require_control(request)
+        path = str((body or {}).get("path") or "").strip()
+        try:
+            res = set_data_dir(path)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        config.on_storage_changed()
+        engine._event_log = STORAGE.logs / "events.jsonl"
+        updates.dir = STORAGE.updates
+        return {"ok": True, **res, "storage": storage_info()}
+
+    @app.post("/api/storage/open")
+    def storage_open(request: Request, body: dict | None = None) -> dict:
+        require_control(request)
+        target = str((body or {}).get("path") or "").strip() or str(STORAGE.runtime)
+        ok, detail = open_folder(target)
+        return {"ok": ok, "path": detail, "message": "" if ok else detail}
+
     @app.post("/api/channels/{ch}/fault")
     def set_fault(ch: int, request: Request, body: dict) -> dict:
         require_control(request)
-        if ch not in range(1, 9):
-            raise HTTPException(404, "없는 채널")
+        ensure_channel(ch)
         kind = (body or {}).get("kind", "")
         on = bool((body or {}).get("on", True))
         try:
@@ -276,8 +374,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def set_input(ch: int, request: Request, body: dict) -> dict:
         """입력 종류별 적용 — kind를 주면 새 방식, mode만 주면 v1.0.2 방식."""
         require_control(request)
-        if ch not in range(1, 9):
-            raise HTTPException(404, "없는 채널")
+        ensure_channel(ch)
         body = body or {}
         try:
             if "kind" in body:
@@ -387,9 +484,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     # ---------- 영상 ----------
     @app.get("/stream/{ch}.mjpg")
     def mjpeg(ch: int) -> StreamingResponse:
-        if ch not in range(1, 9):
+        ensure_channel(ch)
+        w = engine.workers.get(ch)
+        if w is None:
             raise HTTPException(404, "없는 채널")
-        w = engine.workers[ch]
 
         async def gen():
             while True:
@@ -402,14 +500,49 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})
 
+    # ---------- 실시간 오디오 (확대 화면) ----------
+    @app.get("/api/audio/{ch}")
+    def audio_info(ch: int) -> dict:
+        ensure_channel(ch)
+        w = engine.workers.get(ch)
+        info = w.audio_status() if w else {"available": False, "sample_rate": 48000,
+                                          "channels": 2, "subscribers": 0, "blocks": 0}
+        return {"ok": True, "ch": ch, "ws": f"/ws/audio/{ch}", **info}
+
+    @app.websocket("/ws/audio/{ch}")
+    async def ws_audio(ws: WebSocket, ch: int) -> None:
+        """한 채널의 실시간 PCM(48kHz·16bit·스테레오) — 화면이 붙은 동안만 흘린다."""
+        await ws.accept()
+        w = engine.workers.get(ch)
+        if w is None:
+            await ws.send_json({"type": "error", "message": "없는 채널입니다"})
+            await ws.close()
+            return
+        q = w.audio_hub.subscribe()
+        try:
+            await ws.send_json({"type": "info", "ch": ch,
+                                "sample_rate": w.audio_hub.sample_rate,
+                                "channels": w.audio_hub.channels, "format": "s16le"})
+            while True:
+                try:
+                    block = q.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.01)
+                    continue
+                await ws.send_bytes(block)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            w.audio_hub.unsubscribe(q)
+
     @app.websocket("/ws/video")
     async def ws_video(ws: WebSocket) -> None:
         await ws.accept()
         engine.clients += 1
-        last = {ch: 0.0 for ch in range(1, 9)}
+        last = {ch: 0.0 for ch in list(engine.workers)}
         try:
             while True:
-                for ch, w in engine.workers.items():
+                for ch, w in list(engine.workers.items()):
                     ts, jpg = w.jpeg_snapshot()
                     if jpg and ts > last[ch]:
                         last[ch] = ts

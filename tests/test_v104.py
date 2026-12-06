@@ -483,7 +483,7 @@ def test_api_update_status_shape(api):
 def test_index_header_has_version_and_update_button():
     html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     assert 'id="btn-update"' in html and "업데이트 확인" in html
-    assert 'id="app-ver"' in html and "v1.0.4" in html
+    assert 'id="app-ver"' in html and f"v{VERSION}" in html
     assert 'id="upd-latest"' in html and 'id="upd-progress"' in html
 
 

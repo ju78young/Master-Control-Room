@@ -15,8 +15,7 @@ from pathlib import Path
 
 from .analysis import ISSUE_META
 from .channel import ChannelWorker
-from .config import (CLIP_DIR, GRAPH_DIR, INCIDENT_DIR, LOG_DIR, REPORT_DIR, RUNTIME_DIR,
-                     SNAP_DIR, VERSION)
+from .config import STORAGE, VERSION
 from .netutil import lan_ip
 from .notifier import TelegramNotifier, format_incident
 from .recorder import loudness_graph, save_snapshot, warm_up, write_clip
@@ -87,27 +86,62 @@ class MonitorEngine:
         self._timers: list[threading.Timer] = []
         self._watchdog_logged: dict[int, bool] = {}
         self._today = datetime.now().strftime("%Y-%m-%d")
-        self._event_log = LOG_DIR / "events.jsonl"
+        self._event_log = STORAGE.logs / "events.jsonl"
 
     # ---------------- 수명 ----------------
     def start(self) -> None:
         self._load_today()
-        for ch in range(1, 9):
-            w = ChannelWorker(self.config.channel(ch), self.config)
-            self.workers[ch] = w
-            w.start()
+        for ch in self.config.all_channel_nos():
+            self._start_worker(ch)
         self._cleanup()
         threading.Thread(target=warm_up, name="mpl-warmup", daemon=True).start()
         self._loop_thread = threading.Thread(target=self._loop, name="engine", daemon=True)
         self._loop_thread.start()
 
+    def _start_worker(self, ch: int) -> ChannelWorker:
+        w = ChannelWorker(self.config.channel(ch), self.config)
+        self.workers[ch] = w
+        w.start()
+        return w
+
+    def add_channel(self, cfg: dict) -> dict:
+        """보조 소스(CH9~) 하나를 감시에 붙인다 — 수신 스레드까지 새로 시작."""
+        ch = int(cfg["ch"])
+        with self._lock:
+            old = self.workers.pop(ch, None)
+        if old is not None:
+            try:
+                old.stop()
+                old.join(2.0)
+            except Exception:
+                pass
+        self._start_worker(ch)
+        self._log({"event": "channel_add", "ch": ch, "title": cfg.get("title", "")})
+        return {"ch": ch, "title": cfg.get("title", "")}
+
+    def remove_channel(self, ch: int) -> bool:
+        """보조 소스를 감시에서 뗀다 — 수신 스레드 종료, 진행 중 장애는 닫는다."""
+        with self._lock:
+            w = self.workers.pop(int(ch), None)
+            inc = self.open_incidents.pop(int(ch), None)
+        if w is not None:
+            try:
+                w.stop()
+                w.join(3.0)
+            except Exception:
+                pass
+        if inc is not None:
+            self._close_incident(inc, datetime.now().astimezone())
+        self._log({"event": "channel_remove", "ch": int(ch)})
+        return w is not None
+
     def stop(self) -> None:
         self._stop.set()
         for t in self._timers:
             t.cancel()
-        for w in self.workers.values():
+        for w in list(self.workers.values()):
             w.stop()
-        for w in self.workers.values():
+        for w in list(self.workers.values()):
             try:
                 w.join(3.0)
             except Exception:
@@ -131,7 +165,7 @@ class MonitorEngine:
             self._roll_day(today)
 
         # 수신 스레드·프레임 감시(Watchdog) — 죽거나 멈추면 즉시 무신호로 표시한다.
-        for ch, w in self.workers.items():
+        for ch, w in list(self.workers.items()):
             try:
                 dead = bool(w.watchdog())
             except Exception as exc:
@@ -143,11 +177,11 @@ class MonitorEngine:
             elif not dead:
                 self._watchdog_logged[ch] = False
 
-        states = {ch: w.status for ch, w in self.workers.items()}
+        states = {ch: w.status for ch, w in list(self.workers.items())}
         # 다른 채널이 추가로 죽거나 상태가 바뀌면 진행 중 장애의 구간 판정을 다시 계산한다.
         self._refresh_verdicts(states)
 
-        for ch, w in self.workers.items():
+        for ch, w in list(self.workers.items()):
             issues = list(w.issues)
             sig = _signature(issues)
             key = tuple(sorted(i["type"] for i in issues))
@@ -254,7 +288,7 @@ class MonitorEngine:
             "_clear_since": None,
         }
         snap = f"snapshots/{inc_id}.jpg"
-        if save_snapshot(w.ring.latest() or w.jpeg or b"", RUNTIME_DIR / snap):
+        if save_snapshot(w.ring.latest() or w.jpeg or b"", STORAGE.runtime / snap):
             inc["snapshot"] = snap
         self.incidents.append(inc)
         self.open_incidents[ch] = inc
@@ -291,14 +325,16 @@ class MonitorEngine:
             inc = next((i for i in self.incidents if i["id"] == inc_id), None)
         if not inc:
             return
-        w = self.workers[inc["ch"]]
+        w = self.workers.get(inc["ch"])
+        if w is None:                 # 보조 소스가 먼저 지워진 경우 — 증거 수집만 건너뛴다
+            return
         pre = float(self.config.settings["alerts"].get("clip_pre", 10))
         post = float(self.config.settings["alerts"].get("clip_post", 10))
         t0 = inc["started_ts"] - pre
         t1 = inc["started_ts"] + post
         frames = w.ring.between(t0, t1)
         clip_rel = f"clips/{inc_id}.mp4"
-        clip_path = write_clip(frames, RUNTIME_DIR / clip_rel,
+        clip_path = write_clip(frames, STORAGE.runtime / clip_rel,
                                fps=float(self.config.settings["alerts"].get("video_fps", 7)),
                                duration=pre + post)
         inc["clip_state"] = "저장" if clip_path else "실패"
@@ -306,7 +342,7 @@ class MonitorEngine:
             inc["clip"] = clip_rel
             inc["clip_seconds"] = round(pre + post, 1)
         graph_rel = f"graphs/{inc_id}.png"
-        gp = loudness_graph(w.audio_history(t0 - 10), RUNTIME_DIR / graph_rel,
+        gp = loudness_graph(w.audio_history(t0 - 10), STORAGE.runtime / graph_rel,
                             f"{inc['badge']} {inc['title']} — {inc['label']}",
                             marks=[(inc["started_ts"], "장애")])
         if gp:
@@ -358,11 +394,11 @@ class MonitorEngine:
                    f"{inc['duration_sec']}초 · {inc['verdict'].get('cause', '')}")
         results = {}
         if tg.get("send_photo") and inc.get("snapshot"):
-            results["photo"] = self.notifier.send_photo(RUNTIME_DIR / inc["snapshot"], caption)
+            results["photo"] = self.notifier.send_photo(STORAGE.runtime / inc["snapshot"], caption)
         if tg.get("send_video") and inc.get("clip"):
-            results["video"] = self.notifier.send_video(RUNTIME_DIR / inc["clip"], caption + f" · 클립 {inc.get('clip_seconds')}초")
+            results["video"] = self.notifier.send_video(STORAGE.runtime / inc["clip"], caption + f" · 클립 {inc.get('clip_seconds')}초")
         if inc.get("graph"):
-            results["graph"] = self.notifier.send_photo(RUNTIME_DIR / inc["graph"], caption + " · 라우드니스")
+            results["graph"] = self.notifier.send_photo(STORAGE.runtime / inc["graph"], caption + " · 라우드니스")
         inc["evidence_result"] = results
         self._save_incidents()
 
@@ -393,7 +429,7 @@ class MonitorEngine:
     def snapshot(self) -> dict:
         chs = []
         now = time.time()
-        for ch in range(1, 9):
+        for ch in sorted(self.workers):
             w = self.workers[ch]
             cfg = self.config.channel(ch)
             chs.append({
@@ -404,6 +440,7 @@ class MonitorEngine:
                 "sub": cfg["sub"],
                 "role": cfg.get("role", "주"),
                 "port": cfg.get("port", ""),
+                "extra": bool(cfg.get("extra")),
                 "watch": cfg.get("watch", []),
                 "source": (cfg.get("device") or "DeckLink") if cfg.get("mode") == "decklink"
                           else (Path(w.path).name if w.path else ""),
@@ -474,7 +511,7 @@ class MonitorEngine:
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
             # 경로 탐색·잘못된 날짜는 오늘로 돌린다(파일 경로에 그대로 쓰이므로)
             date = datetime.now().strftime("%Y-%m-%d")
-        path = REPORT_DIR / f"{date}.md"
+        path = STORAGE.reports / f"{date}.md"
         if date != self._today and path.exists():
             return path.read_text(encoding="utf-8")
         with self._lock:
@@ -482,7 +519,9 @@ class MonitorEngine:
         test_count = sum(1 for i in incs if i.get("test"))
         lines = [f"# {date} SDI 출력 감시 일일 리포트", "",
                  f"- 생성 시각: {datetime.now():%Y-%m-%d %H:%M:%S}",
-                 f"- 감시 채널: 8개 (SBS NET main → Master SW 출력 → VANC → 라우드니스 → MUX OUT)",
+                 f"- 감시 채널: {len(self.workers)}개 (SDI 8채널"
+                 + (f" + 보조 {len(self.workers) - 8}채널" if len(self.workers) > 8 else "")
+                 + ")",
                  f"- 장애 {sum(1 for i in incs if i['grade'] in (1, 2))}건 · 경고 {sum(1 for i in incs if i['grade'] == 0)}건"
                  + (f" (이 중 강제 주입 [시험] {test_count}건)" if test_count else ""), "",
                  "| 시각 | 채널 | 증상 | 등급 | 지속 | 판정 | 1차 조치 |",
@@ -496,7 +535,7 @@ class MonitorEngine:
         if not incs:
             lines.append("| - | - | 이상 없음 | - | - | - | - |")
         lines += ["", "## 채널별 상태", ""]
-        for ch in range(1, 9):
+        for ch in sorted(self.workers):
             cfg = self.config.channel(ch)
             w = self.workers.get(ch)
             lines.append(f"- {cfg['badge']} {cfg['title']}: {w.status if w else '-'} "
@@ -506,7 +545,7 @@ class MonitorEngine:
     def _write_report(self) -> None:
         date = datetime.now().strftime("%Y-%m-%d")
         try:
-            (REPORT_DIR / f"{date}.md").write_text(self.report_markdown(date), encoding="utf-8")
+            (STORAGE.reports / f"{date}.md").write_text(self.report_markdown(date), encoding="utf-8")
         except Exception:
             pass
 
@@ -575,7 +614,7 @@ class MonitorEngine:
             except (TypeError, ValueError):
                 errors.append({"ch": 0, "error": "채널 번호가 없습니다"})
                 continue
-            if ch not in range(1, 9):
+            if not self.config.has_channel(ch):
                 errors.append({"ch": ch, "error": "없는 채널입니다"})
                 continue
             try:
@@ -631,7 +670,7 @@ class MonitorEngine:
         with self._lock:
             data = [{k: v for k, v in i.items() if not k.startswith("_")} for i in self.incidents]
         try:
-            path = INCIDENT_DIR / f"{target}.json"
+            path = STORAGE.incidents / f"{target}.json"
             tmp = path.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(path)          # 읽는 쪽에서 반쯤 쓰인 JSON을 보지 않도록
@@ -639,7 +678,7 @@ class MonitorEngine:
             pass
 
     def _load_today(self) -> None:
-        path = INCIDENT_DIR / f"{self._today}.json"
+        path = STORAGE.incidents / f"{self._today}.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
@@ -669,7 +708,8 @@ class MonitorEngine:
     def _cleanup(self) -> None:
         days = int(self.config.settings.get("retention_days", 30))
         cutoff = time.time() - days * 86400
-        for folder in (CLIP_DIR, SNAP_DIR, GRAPH_DIR, REPORT_DIR, INCIDENT_DIR):
+        for folder in (STORAGE.clips, STORAGE.snapshots, STORAGE.graphs,
+                       STORAGE.reports, STORAGE.incidents):
             try:
                 for p in folder.iterdir():
                     if p.is_file() and p.stat().st_mtime < cutoff:

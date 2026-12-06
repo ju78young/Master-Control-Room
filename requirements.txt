@@ -7,6 +7,8 @@ qrcode[pil]>=7.4
 requests>=2.31
 matplotlib>=3.8
 yt-dlp>=2024.1
+certifi>=2024.2          # 번들(.app·.exe)에서 GitHub HTTPS 인증서 확인용
+pywebview>=5.0           # 독립 앱 창(macOS WebKit · Windows Edge WebView2)
 
 # 시험용 — starlette TestClient(설치형 번들에는 포함되지 않음)
 httpx2>=2.0

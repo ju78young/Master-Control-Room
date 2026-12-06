@@ -4,7 +4,7 @@ from __future__ import annotations
 import socket
 from pathlib import Path
 
-from .config import RUNTIME_DIR
+from .config import STORAGE
 
 
 def lan_ip() -> str:
@@ -40,7 +40,7 @@ def qr_png(url: str, path: Path | None = None) -> Path | None:
         import qrcode
     except Exception:
         return None
-    path = path or (RUNTIME_DIR / "qr.png")
+    path = path or (STORAGE.runtime / "qr.png")
     path.parent.mkdir(parents=True, exist_ok=True)
     qr = qrcode.QRCode(box_size=6, border=2)
     qr.add_data(url)

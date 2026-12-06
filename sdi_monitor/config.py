@@ -14,13 +14,15 @@ from __future__ import annotations
 import copy
 import json
 import os
+import shutil
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
@@ -62,17 +64,43 @@ def _writable(p: Path) -> bool:
         return False
 
 
+def pointer_path() -> Path:
+    """저장 폴더 지정(포인터) 파일 — 어느 runtime 폴더에서든 같은 값을 읽는다.
+
+    SDI_MONITOR_HOME을 주면 그 아래 `.sdi_monitor/data_dir.json`을 쓴다(시험·여러 계정).
+    """
+    home = Path(os.environ.get("SDI_MONITOR_HOME") or Path.home())
+    return home / ".sdi_monitor" / "data_dir.json"
+
+
+def load_data_dir_pointer() -> Path | None:
+    """사용자가 설정 화면에서 고른 저장 폴더 — 없거나 쓸 수 없으면 None."""
+    try:
+        data = json.loads(pointer_path().read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    raw = str((data or {}).get("data_dir") or "").strip()
+    if not raw:
+        return None
+    p = Path(raw).expanduser()
+    return p if _writable(p) else None
+
+
 def runtime_candidates() -> list[Path]:
     """설정·클립·이력(runtime)을 둘 수 있는 폴더 후보 — 앞에서부터 쓴다.
 
     설치형 실행 파일(Program Files·/Applications)은 번들 내부가 읽기 전용이라
     실행 옆 폴더 → 사용자 홈 → 임시 폴더 순으로 쓰기 가능한 곳을 고른다.
-    SDI_MONITOR_RUNTIME 환경변수를 주면 그 폴더를 가장 먼저 쓴다.
+    SDI_MONITOR_RUNTIME 환경변수를 주면 그 폴더를 가장 먼저 쓰고,
+    설정 화면에서 고른 저장 폴더(포인터)가 있으면 그다음으로 쓴다.
     """
     cands: list[Path] = []
     env = os.environ.get("SDI_MONITOR_RUNTIME")
     if env:
         cands.append(Path(env).expanduser())
+    picked = load_data_dir_pointer()
+    if picked is not None:
+        cands.append(picked)
     if getattr(sys, "frozen", False):
         if not _IS_MAC:      # 윈도우 포터블: 실행 파일 옆에 데이터를 둔다
             cands.append(Path(sys.executable).resolve().parent / "SDI_Monitor_Data")
@@ -91,16 +119,107 @@ def _pick_runtime_dir() -> Path:
     return cands[-1]
 
 
-RUNTIME_DIR = _pick_runtime_dir()
-CLIP_DIR = RUNTIME_DIR / "clips"
-SNAP_DIR = RUNTIME_DIR / "snapshots"
-GRAPH_DIR = RUNTIME_DIR / "graphs"
-LOG_DIR = RUNTIME_DIR / "logs"
-INCIDENT_DIR = RUNTIME_DIR / "incidents"
-REPORT_DIR = RUNTIME_DIR / "reports"
+class Storage:
+    """데이터 폴더 묶음 — 설정 화면에서 폴더를 바꾸면 즉시 새 경로로 다시 잡는다.
 
-for _d in (RUNTIME_DIR, CLIP_DIR, SNAP_DIR, GRAPH_DIR, LOG_DIR, INCIDENT_DIR, REPORT_DIR):
-    _d.mkdir(parents=True, exist_ok=True)
+    엔진·서버는 이 객체를 통해서만 클립·스냅샷·이력 경로를 읽으므로, 폴더를 바꾸면
+    재시작 없이 다음 저장부터 새 폴더에 쌓인다(서버의 /media 도 같은 객체를 본다).
+    """
+
+    SUBDIRS = ("clips", "snapshots", "graphs", "logs", "incidents", "reports", "updates")
+
+    def __init__(self, root: Path) -> None:
+        self.root: Path = Path(root)
+        self.set_root(root)
+
+    def set_root(self, root: Path) -> None:
+        self.root = Path(root)
+        for name in self.SUBDIRS:
+            folder = self.root / name
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            setattr(self, name, folder)
+
+    @property
+    def runtime(self) -> Path:
+        return self.root
+
+    def as_dict(self) -> dict:
+        return {"data_dir": str(self.root), "clips": str(self.clips),
+                "snapshots": str(self.snapshots), "graphs": str(self.graphs),
+                "incidents": str(self.incidents), "reports": str(self.reports)}
+
+
+RUNTIME_DIR = _pick_runtime_dir()
+STORAGE = Storage(RUNTIME_DIR)
+CLIP_DIR = STORAGE.clips
+SNAP_DIR = STORAGE.snapshots
+GRAPH_DIR = STORAGE.graphs
+LOG_DIR = STORAGE.logs
+INCIDENT_DIR = STORAGE.incidents
+REPORT_DIR = STORAGE.reports
+
+
+def set_data_dir(path: str) -> dict:
+    """저장 폴더 변경 — 쓰기 검증 → 기존 설정 복사 → 포인터 저장 → 즉시 적용.
+
+    돌려주는 값: {ok, data_dir, previous, copied[], pointer_saved, message}
+    """
+    raw = str(path or "").strip()
+    if not raw:
+        raise ValueError("저장 폴더 경로가 비었습니다")
+    target = Path(raw).expanduser()
+    if target.exists() and not target.is_dir():
+        raise ValueError(f"폴더가 아니라 파일입니다: {target}")
+    if not _writable(target):
+        raise ValueError(f"이 폴더에 쓸 수 없습니다: {target}")
+    target = target.resolve()
+    old = STORAGE.root
+    copied: list[str] = []
+    if target != old.resolve():
+        for name in ("settings.json", "channels.json"):
+            src, dst = old / name, target / name
+            if src.exists() and not dst.exists():
+                try:
+                    shutil.copy2(src, dst)
+                    copied.append(name)
+                except OSError:
+                    pass
+    STORAGE.set_root(target)
+    saved = True
+    try:
+        p = pointer_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        save_json(p, {"data_dir": str(target),
+                      "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    except Exception:
+        saved = False
+    return {"ok": True, "data_dir": str(target), "previous": str(old),
+            "copied": copied, "pointer_saved": saved,
+            "message": ("저장 폴더를 바꿨습니다 — 다음 저장부터 이 폴더에 쌓입니다."
+                        if saved else
+                        "지금은 바꿨지만 위치 저장에 실패해 다음 실행 때 원래 폴더로 돌아갑니다.")}
+
+
+def open_folder(path: str | Path) -> tuple[bool, str]:
+    """파일 관리자에서 폴더 열기 — 화면의 [폴더 열기] 버튼이 쓴다."""
+    import subprocess
+
+    target = Path(path).expanduser()
+    if not target.exists():
+        return False, f"폴더가 없습니다: {target}"
+    try:
+        if _IS_MAC:
+            subprocess.Popen(["open", str(target)])
+        elif _IS_WINDOWS:
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+    except Exception as exc:                                  # noqa: BLE001 — 화면에 사유만
+        return False, f"폴더를 열지 못했습니다: {exc}"
+    return True, str(target)
 
 CHANNELS = [
     {
@@ -171,6 +290,29 @@ CHANNELS = [
 
 CHANNEL_BY_NO = {c["ch"]: c for c in CHANNELS}
 
+# --- 보조 소스(CH9~CH16) — SDI 8채널은 그대로 두고 유튜브·RTMP·RTSP·HLS·로컬 파일을 덧붙인다.
+EXTRA_START = 9
+MAX_CHANNELS = 16
+
+
+def extra_channel_template(ch: int, title: str, kind: str, source: str,
+                           node: str = "", sub: str = "", desc: str = "") -> dict:
+    """보조 소스 한 채널의 기본 모양 — 기본 8채널과 같은 키를 갖춰 나머지 코드가 그대로 쓴다."""
+    kind_label = {"url": "스트림 URL", "file": "로컬 파일"}.get(kind, "보조")
+    name = Path(source).name if source and kind == "file" else ""
+    return {
+        "ch": ch, "badge": f"CH{ch}", "title": title,
+        "node": node or (name or f"보조 입력 {ch}"),
+        "sub": sub or f"보조 소스 · {kind_label}",
+        "port": "", "role": "보조",
+        "desc": desc or "주 계통 밖에서 따로 확인하려고 붙인 소스입니다.",
+        "watch": ["무신호", "프리즈"],
+        "audio": {"silence": False, "loudness": False, "clip": False},
+        "subtitle_region": None,
+        "extra": True,
+    }
+
+
 DEFAULT_SETTINGS = {
     "telegram": {
         "enabled": True,
@@ -226,22 +368,26 @@ def save_json(path: Path, data) -> None:
     os.replace(tmp, path)
 
 
-SETTINGS_PATH = RUNTIME_DIR / "settings.json"
-CHANNELS_PATH = RUNTIME_DIR / "channels.json"
+SETTINGS_PATH = STORAGE.runtime / "settings.json"
+CHANNELS_PATH = STORAGE.runtime / "channels.json"
 
 
 class Config:
     """설정 + 채널 소스·제목. 스레드에서 읽고 API에서 쓴다."""
 
     def __init__(self) -> None:
-        self.settings = _deep_merge(DEFAULT_SETTINGS, load_json(SETTINGS_PATH, {}))
+        self.settings_file = STORAGE.runtime / "settings.json"
+        self.channels_file = STORAGE.runtime / "channels.json"
+        self.settings = _deep_merge(DEFAULT_SETTINGS, load_json(self.settings_file, {}))
         self.sources = self._default_sources()
         self.meta = {c["ch"]: {"title": c["title"], "sub": c["sub"], "desc": c["desc"]}
                      for c in CHANNELS}
         self.inputs = {c["ch"]: {"kind": "sample", "mode": "file", "device": "",
                                   "format_code": "", "origin": "", "port_no": c["ch"]}
                        for c in CHANNELS}
-        saved = load_json(CHANNELS_PATH, {})
+        # 보조 소스(CH9~) — 기본 8채널 정의는 그대로 두고 여기에만 더한다.
+        self.extras: dict[int, dict] = {}
+        saved = load_json(self.channels_file, {})
         # 이전 형식({ "1": "/path" })도 받아 준다.
         src = saved.get("sources") if isinstance(saved.get("sources"), dict) else saved
         for k, v in (src or {}).items():
@@ -265,11 +411,107 @@ class Config:
             if inp.get("kind") not in INPUT_KINDS:
                 inp["kind"] = "sample"
             try:
-                inp["port_no"] = int(inp.get("port_no") or ch)
+                inp["port_no"] = int(inp.get("port_no") if inp.get("port_no") is not None else ch)
             except (TypeError, ValueError):
                 inp["port_no"] = ch
             if not (1 <= inp["port_no"] <= BOARD_PORTS):
                 inp["port_no"] = ch
+        self._load_extras(saved.get("extra") or [])
+
+    # --- 보조 소스 ---
+    def _load_extras(self, items) -> None:
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                ch = int(item.get("ch"))
+            except (TypeError, ValueError):
+                continue
+            if not (EXTRA_START <= ch <= MAX_CHANNELS) or ch in self.extras:
+                continue
+            kind = item.get("kind") if item.get("kind") in ("url", "file") else "url"
+            source = str(item.get("source") or "")
+            title = str(item.get("title") or "").strip()[:40] or f"보조 소스 {ch}"
+            base = extra_channel_template(
+                ch, title, kind, source,
+                node=str(item.get("node") or ""), sub=str(item.get("sub") or ""),
+                desc=str(item.get("desc") or ""))
+            self.extras[ch] = base
+            self.meta[ch] = {"title": base["title"], "sub": base["sub"], "desc": base["desc"]}
+            self.sources[ch] = source
+            self.inputs[ch] = {"kind": kind, "mode": "file", "device": "",
+                               "format_code": "", "origin": str(item.get("origin") or ""),
+                               "port_no": 0}
+
+    def has_channel(self, ch) -> bool:
+        try:
+            n = int(ch)
+        except (TypeError, ValueError):
+            return False
+        return n in CHANNEL_BY_NO or n in self.extras
+
+    def is_extra(self, ch) -> bool:
+        try:
+            return int(ch) in self.extras
+        except (TypeError, ValueError):
+            return False
+
+    def all_channel_nos(self) -> list[int]:
+        return list(range(1, len(CHANNELS) + 1)) + sorted(self.extras)
+
+    def add_extra(self, kind: str, title: str = "", source: str = "", origin: str = "") -> dict:
+        """보조 소스 추가 — 첫 빈 번호(CH9~CH16)에 붙이고 channels.json에 저장한다."""
+        kind = str(kind or "url").strip()
+        if kind not in ("url", "file"):
+            raise ValueError("보조 소스는 유튜브·스트림 URL 또는 로컬 파일만 붙일 수 있습니다")
+        raw = str(source or "").strip()
+        if not raw:
+            raise ValueError("주소나 파일 경로가 비었습니다")
+        if kind == "url":
+            if not is_remote(raw):
+                raise ValueError("http·https·rtsp·rtmp·udp·srt 주소가 아닙니다")
+            new_source = raw
+        else:
+            p = Path(raw).expanduser()
+            if is_remote(str(p)):
+                raise ValueError("URL은 '유튜브·스트림 URL' 종류로 넣으세요")
+            if not p.exists():
+                raise ValueError(f"파일이 없습니다: {raw}")
+            new_source = str(p)
+        free = next((n for n in range(EXTRA_START, MAX_CHANNELS + 1)
+                     if n not in self.extras), None)
+        if free is None:
+            raise ValueError(f"보조 소스는 CH{MAX_CHANNELS}까지 붙일 수 있습니다")
+        name = (str(title or "").strip()[:40] or f"보조 소스 {free}")
+        base = extra_channel_template(free, name, kind, new_source)
+        self.extras[free] = base
+        self.meta[free] = {"title": base["title"], "sub": base["sub"], "desc": base["desc"]}
+        self.sources[free] = new_source
+        self.inputs[free] = {"kind": kind, "mode": "file", "device": "",
+                             "format_code": "", "origin": str(origin or ""), "port_no": 0}
+        try:
+            self._save_channels()
+        except Exception:
+            for d in (self.extras, self.meta, self.sources, self.inputs):
+                d.pop(free, None)
+            raise
+        return self.channel(free)
+
+    def remove_extra(self, ch: int) -> int:
+        n = int(ch)
+        if n not in self.extras:
+            raise ValueError("기본 8채널은 지울 수 없습니다(보조 소스만 삭제)")
+        for d in (self.extras, self.meta, self.sources, self.inputs):
+            d.pop(n, None)
+        self._save_channels()
+        return n
+
+    def on_storage_changed(self) -> None:
+        """저장 폴더가 바뀐 뒤 — 새 폴더에 지금 설정을 그대로 쓴다."""
+        self.settings_file = STORAGE.runtime / "settings.json"
+        self.channels_file = STORAGE.runtime / "channels.json"
+        save_json(self.settings_file, self.settings)
+        self._save_channels()
 
     @staticmethod
     def _default_sources() -> dict:
@@ -297,17 +539,22 @@ class Config:
     # --- settings ---
     def update_settings(self, patch: dict) -> dict:
         self.settings = _deep_merge(self.settings, patch)
-        save_json(SETTINGS_PATH, self.settings)
+        save_json(self.settings_file, self.settings)
         return self.settings
 
     def set_telegram(self, patch: dict) -> dict:
         self.settings["telegram"] = _deep_merge(self.settings["telegram"], patch)
-        save_json(SETTINGS_PATH, self.settings)
+        save_json(self.settings_file, self.settings)
         return self.settings["telegram"]
 
     # --- channels ---
     def channel(self, ch: int) -> dict:
-        base = copy.deepcopy(CHANNEL_BY_NO[ch])
+        if ch in CHANNEL_BY_NO:
+            base = copy.deepcopy(CHANNEL_BY_NO[ch])
+        elif ch in self.extras:
+            base = copy.deepcopy(self.extras[ch])
+        else:
+            raise ValueError("없는 채널입니다")
         base.update(self.meta.get(ch, {}))
         base["source"] = self.sources.get(ch, "")
         inp = self._current_input(ch)
@@ -322,35 +569,46 @@ class Config:
 
     def _current_input(self, ch: int) -> dict:
         cur = self.inputs.get(ch) or {}
+        try:
+            port_no = int(cur.get("port_no") if cur.get("port_no") is not None else 0)
+        except (TypeError, ValueError):
+            port_no = 0
         return {"kind": cur.get("kind") or "sample",
                 "mode": cur.get("mode", "file"),
                 "device": cur.get("device", "") or "",
                 "format_code": cur.get("format_code", "") or "",
                 "origin": cur.get("origin", "") or "",
-                "port_no": int(cur.get("port_no") or ch)}
+                "port_no": port_no}
 
     def channels(self) -> list[dict]:
-        return [self.channel(c["ch"]) for c in CHANNELS]
+        return [self.channel(ch) for ch in self.all_channel_nos()]
 
     def set_meta(self, ch: int, patch: dict) -> dict:
-        if ch not in CHANNEL_BY_NO:
+        if not self.has_channel(ch):
             raise ValueError("없는 채널입니다")
         cur = self.meta.setdefault(ch, {})
+        defaults = CHANNEL_BY_NO.get(ch) or self.extras.get(ch) or {}
         for k in ("title", "sub", "desc"):
             if k in patch and isinstance(patch[k], str):
-                cur[k] = patch[k].strip()[:60] or CHANNEL_BY_NO[ch][k]
+                cur[k] = patch[k].strip()[:60] or defaults.get(k, "")
         self._save_channels()
         return self.channel(ch)
 
     def reset_meta(self, ch: int) -> dict:
-        d = CHANNEL_BY_NO[ch]
+        if ch in self.extras:
+            d = extra_channel_template(ch, f"보조 소스 {ch}", self.inputs.get(ch, {}).get("kind", "url"),
+                                       self.sources.get(ch, ""))
+        elif ch in CHANNEL_BY_NO:
+            d = CHANNEL_BY_NO[ch]
+        else:
+            raise ValueError("없는 채널입니다")
         self.meta[ch] = {"title": d["title"], "sub": d["sub"], "desc": d["desc"]}
         self._save_channels()
         return self.channel(ch)
 
     def set_source(self, ch: int, path: str, origin: str = "") -> dict:
         """소스만 바꿈 — 입력 종류(로컬 파일·URL·테스트 영상)도 함께 맞춘다."""
-        if ch not in CHANNEL_BY_NO:
+        if not self.has_channel(ch):
             raise ValueError("없는 채널입니다")
         value = (path or "").strip()
         if not value:
@@ -418,8 +676,10 @@ class Config:
         kind를 주면 새 방식(테스트 영상/로컬 파일/URL/SDI 보드)이고, mode만 주면
         v1.0.2까지의 호출 방식을 그대로 받아 준다.
         """
-        if ch not in CHANNEL_BY_NO:
+        if not self.has_channel(ch):
             raise ValueError("없는 채널입니다")
+        if self.is_extra(ch) and kind not in ("", "file", "url"):
+            raise ValueError("보조 소스는 로컬 파일 또는 URL만 쓸 수 있습니다")
         if not kind:
             if mode not in ("file", "decklink"):
                 raise ValueError("mode는 file 또는 decklink")
@@ -447,8 +707,10 @@ class Config:
         return self.channel(ch)
 
     def set_port(self, ch: int, port_no) -> dict:
-        if ch not in CHANNEL_BY_NO:
+        if not self.has_channel(ch):
             raise ValueError("없는 채널입니다")
+        if self.is_extra(ch):
+            raise ValueError("보조 소스에는 SDI 보드 포트를 배정하지 않습니다")
         cur = self._current_input(ch)
         self._commit(inputs={ch: {**cur, "port_no": self._check_port(port_no)}})
         return self.channel(ch)
@@ -499,10 +761,20 @@ class Config:
             raise
 
     def _save_channels(self) -> None:
-        save_json(CHANNELS_PATH, {
+        extra = []
+        for ch in sorted(self.extras):
+            base, meta, inp = self.extras[ch], self.meta.get(ch, {}), self.inputs.get(ch, {})
+            extra.append({"ch": ch, "kind": inp.get("kind", "url"),
+                          "source": self.sources.get(ch, ""),
+                          "origin": inp.get("origin", ""),
+                          "title": meta.get("title", base["title"]),
+                          "node": base.get("node", ""), "sub": meta.get("sub", base["sub"]),
+                          "desc": meta.get("desc", base["desc"])})
+        save_json(self.channels_file, {
             "sources": {str(k): v for k, v in self.sources.items()},
             "meta": {str(k): v for k, v in self.meta.items()},
             "inputs": {str(k): v for k, v in self.inputs.items()},
+            "extra": extra,
         })
 
     def rules(self) -> dict:

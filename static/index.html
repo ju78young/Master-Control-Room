@@ -13,6 +13,7 @@
     <div class="brand">
       <span class="live-dot" id="live-dot"></span>
       <b id="brand-title">주조정실 SDI 8채널 멀티뷰어</b>
+      <span class="brand-short">SDI 감시</span>
       <span class="tag" id="tag-multiview">2×4 · 실시간</span>
       <span class="tag" id="tag-diagram" hidden>입출력 계통도 · 실시간</span>
     </div>
@@ -54,7 +55,8 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.4</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.5</span>
+      <button class="btn add-src" id="btn-add-source" title="SDI 8채널 밖의 유튜브·RTMP·로컬 파일을 보조 채널로 추가">+ 보조 소스</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
       <button class="btn" id="btn-history" title="장애 이력">이력</button>
@@ -63,25 +65,35 @@
   </header>
 
   <main id="main">
-    <section id="multiview" class="grid" aria-label="8채널 멀티뷰어"></section>
+    <section id="multiview" class="mv" aria-label="채널 멀티뷰어">
+      <div class="grid" id="grid-main"></div>
+      <div class="mv-extra" id="multiview-extra" hidden></div>
+    </section>
 
     <section id="diagram" class="diagram" hidden>
-      <div class="lane lane-main"></div>
-      <div class="lane lane-spare"></div>
-      <svg id="links"></svg>
-      <div class="legend" aria-hidden="true">
-        <span class="lg ok"><i></i>정상 흐름</span>
-        <span class="lg warn"><i></i>주의</span>
-        <span class="lg fault"><i></i>장애 구간</span>
+      <div class="dg-lanes" aria-hidden="true">
+        <div class="lane lane-main"></div>
+        <div class="lane lane-spare"></div>
       </div>
-      <div class="node" id="node-1" data-ch="1"></div>
-      <div class="node" id="node-2" data-ch="2"></div>
-      <div class="node sp" id="node-3" data-ch="3"></div>
-      <div class="node" id="node-4" data-ch="4"></div>
-      <div class="node" id="node-5" data-ch="5"></div>
-      <div class="node" id="node-6" data-ch="6"></div>
-      <div class="node" id="node-7" data-ch="7"></div>
-      <div class="node wide" id="node-8" data-ch="8"></div>
+      <svg id="links"></svg>
+      <div class="dg-grid">
+        <div class="node" id="node-1" data-ch="1"></div>
+        <div class="node" id="node-2" data-ch="2"></div>
+        <div class="node sp" id="node-3" data-ch="3"></div>
+        <div class="node" id="node-4" data-ch="4"></div>
+        <div class="node" id="node-5" data-ch="5"></div>
+        <div class="node" id="node-6" data-ch="6"></div>
+        <div class="node" id="node-7" data-ch="7"></div>
+        <div class="node wide" id="node-8" data-ch="8"></div>
+      </div>
+      <div class="dg-foot">
+        <div class="dg-extra" id="diagram-extra" hidden></div>
+        <div class="legend" aria-hidden="true">
+          <span class="lg ok"><i></i>정상 흐름</span>
+          <span class="lg warn"><i></i>주의</span>
+          <span class="lg fault"><i></i>장애 구간</span>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -170,12 +182,58 @@
   </div>
 </div>
 
-<!-- 클립/채널 확대 -->
+<!-- 보조 소스 추가 -->
+<div id="addsrc" hidden>
+  <div class="addsrc-box">
+    <div class="modal-head">
+      <b>보조 소스 추가</b>
+      <span class="upd-sub">SDI 8채널은 그대로, CH9부터 덧붙입니다</span>
+      <button class="x" id="addsrc-close" aria-label="닫기">×</button>
+    </div>
+    <div class="addsrc-body">
+      <p class="note">유튜브·RTMP·RTSP·HLS 주소와 로컬 파일을 보조 채널로 붙일 수 있습니다.
+        추가한 채널은 멀티뷰어·계통도에 함께 나오고, 클릭하면 확대 화면에서 소리까지 들을 수 있습니다.</p>
+      <div class="field"><label>이름(채널명)</label>
+        <input id="as-title" maxlength="40" placeholder="예: 유튜브 라이브 · 현장 카메라"></div>
+      <div class="field"><label>종류</label>
+        <select id="as-kind">
+          <option value="url">유튜브·스트림 URL (RTMP · RTSP · HLS)</option>
+          <option value="file">로컬 파일</option>
+        </select></div>
+      <div class="field"><label>주소 또는 파일 경로</label>
+        <input id="as-path" placeholder="https://www.youtube.com/watch?v=… · rtmp://… · D:\영상.mp4"></div>
+      <div class="msg" id="as-msg"></div>
+      <div class="inline">
+        <button class="btn primary" id="as-go">추가</button>
+        <button class="btn" id="as-cancel">취소</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 클립 재생 / 채널 확대 -->
 <div id="modal" hidden>
   <div class="modal-box">
     <div class="modal-head">
       <b id="modal-title">클립</b>
       <button class="x" id="modal-close">×</button>
+    </div>
+    <div id="zoom-stage" hidden>
+      <div class="zoom-wrap">
+        <div class="zmeters">
+          <div class="zm"><span>L</span><div class="zm-track"><i id="zml"></i></div></div>
+          <div class="zm"><span>R</span><div class="zm-track"><i id="zmr"></i></div></div>
+        </div>
+        <canvas id="zoom-canvas" width="1280" height="720"></canvas>
+      </div>
+      <div class="zaudio">
+        <button class="btn primary az" id="audio-toggle" aria-pressed="false">소리 켜기</button>
+        <label class="vol-wrap">볼륨
+          <input type="range" id="audio-vol" min="0" max="100" value="80" aria-label="오디오 볼륨">
+          <b id="audio-vol-tx">80%</b>
+        </label>
+        <span class="audio-state" id="audio-state">소리 꺼짐</span>
+      </div>
     </div>
     <video id="modal-video" controls playsinline hidden></video>
     <img id="modal-img" alt="" hidden>

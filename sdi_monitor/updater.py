@@ -28,6 +28,8 @@ import json
 import os
 import re
 import shlex
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -37,7 +39,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .config import RUNTIME_DIR, VERSION
+from .config import STORAGE, VERSION
 
 REPO = "ju78young/Master-Control-Room"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -168,10 +170,52 @@ def _as_kind(asset: dict, kind: str) -> dict:
     return out
 
 
+def ssl_context():
+    """HTTPS 요청에 쓸 SSL 컨텍스트 — 번들(macOS .app·윈도우 exe)에서도 인증서를 찾게.
+
+    PyInstaller로 묶으면 파이썬이 시스템 인증서 경로를 잃어
+    `SSL: CERTIFICATE_VERIFY_FAILED`가 난다. certifi의 인증서 파일을 직접 넘겨
+    해결하고, certifi가 없는 환경(개발·시험)에서는 기본 컨텍스트로 물러난다.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:                                        # noqa: BLE001 — certifi 없음
+        try:
+            return ssl.create_default_context()
+        except Exception:                                    # noqa: BLE001 — SSL 자체가 없음
+            return None
+
+
+def _open(req: urllib.request.Request, timeout: float, opener=None):
+    """모든 HTTPS 요청의 단일 통로 — certifi 컨텍스트를 반드시 태운다(시험은 opener 주입)."""
+    if opener is not None:
+        return opener(req, timeout=timeout)
+    url = str(getattr(req, "full_url", req))
+    ctx = ssl_context() if url.lower().startswith("https://") else None
+    if ctx is not None:
+        return urllib.request.urlopen(req, timeout=timeout, context=ctx)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _net_error(exc: Exception) -> str:
+    """연결 실패 사유를 화면에 보여 줄 한 줄로 — 인증서·시간 초과를 구분한다."""
+    reason = getattr(exc, "reason", exc)
+    text = str(reason or exc)
+    if isinstance(reason, ssl.SSLError) or "CERTIFICATE_VERIFY_FAILED" in text:
+        return ("GitHub 보안 인증서 확인에 실패했습니다(SSL). 앱에 포함한 certifi 인증서로 "
+                "다시 시도했지만 실패했습니다 — 사내 프록시·방화벽 인증서를 확인하세요.")
+    if isinstance(reason, (socket.timeout, TimeoutError)) or "timed out" in text.lower():
+        return "GitHub 응답이 없습니다(시간 초과). 네트워크 연결을 확인한 뒤 다시 시도하세요."
+    if isinstance(reason, socket.gaierror):
+        return "GitHub 주소를 찾지 못했습니다(DNS). 네트워크 연결을 확인하세요."
+    return f"GitHub에 연결하지 못했습니다: {text}"
+
+
 def _get_json(url: str, timeout: float, opener=None) -> dict:
     req = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
-    with (opener or urllib.request.urlopen)(req, timeout=timeout) as r:
+    with _open(req, timeout, opener) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
@@ -193,10 +237,14 @@ def check(current: str | None = None, timeout: float = 8.0, system: str | None =
         payload = _get_json(API_LATEST, timeout, opener)
     except urllib.error.HTTPError as e:
         out["error"] = ("아직 등록된 릴리즈가 없습니다." if e.code == 404
-                        else f"GitHub 응답 오류({e.code}) — 잠시 뒤 다시 확인하세요.")
+                        else ("GitHub 요청 한도를 넘었습니다(403) — 잠시 뒤 다시 확인하세요."
+                              if e.code == 403
+                              else f"GitHub 응답 오류({e.code}) — 잠시 뒤 다시 확인하세요."))
         return out
     except Exception as e:                                   # noqa: BLE001 — 화면에 사유만 보여 준다
-        out["error"] = f"GitHub에 연결하지 못했습니다: {e}"
+        out["error"] = _net_error(e)
+        out["error_kind"] = ("ssl" if "인증서" in out["error"] else
+                             "timeout" if "시간 초과" in out["error"] else "network")
         return out
 
     info = normalize_release(payload)
@@ -277,7 +325,7 @@ def download_asset(asset: dict, dest_dir=None, progress=None, should_stop=None,
     req = urllib.request.Request(asset["url"], headers={"User-Agent": USER_AGENT})
     got = total = 0
     try:
-        with (opener or urllib.request.urlopen)(req, timeout=timeout) as r, open(part, "wb") as f:
+        with _open(req, timeout, opener) as r, open(part, "wb") as f:
             total = int(r.headers.get("Content-Length") or asset.get("size") or 0)
             while True:
                 if should_stop and should_stop():
@@ -349,7 +397,7 @@ def verify_download(path, asset: dict, assets=None, timeout: float = 10.0) -> tu
 
 def _get_text(url: str, timeout: float) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 
@@ -386,7 +434,7 @@ def windows_install_script(kind: str, installer: Path | str, app_dir: Path | str
                            log_path: Path | str | None = None,
                            zip_path: Path | str | None = None) -> str:
     """Windows 설치 스크립트(PowerShell) — 앱이 끝난 뒤 설치/교체하고 다시 실행한다."""
-    log = Path(log_path or (RUNTIME_DIR / "update.log"))
+    log = Path(log_path or (STORAGE.runtime / "update.log"))
     setup = str(installer) if kind == "installer" else ""
     zpath = str(zip_path or (installer if kind == "portable" else ""))
     return f"""# SDI Monitor 자동 업데이트 — v{version}
@@ -447,7 +495,7 @@ def macos_install_script(dmg: Path | str, app: Path | str, pid: int, version: st
                          log_path: Path | str | None = None,
                          mount_root: str = "/tmp") -> str:
     """macOS 설치 스크립트(bash) — DMG를 붙여 .app을 교체하고 꼬리표 제거·재서명 후 다시 연다."""
-    log = Path(log_path or (RUNTIME_DIR / "update.log"))
+    log = Path(log_path or (STORAGE.runtime / "update.log"))
     q = shlex.quote
     safe_ver = re.sub(r"[^0-9A-Za-z._-]", "_", version)
     return f"""#!/bin/bash
@@ -610,7 +658,7 @@ class UpdateManager:
 
     def __init__(self, runtime_dir=None, current: str | None = None,
                  system: str | None = None):
-        self.dir = Path(runtime_dir or (RUNTIME_DIR / "updates"))
+        self.dir = Path(runtime_dir or STORAGE.updates)
         self.current = current or CURRENT
         self.system = system
         self.lock = threading.Lock()

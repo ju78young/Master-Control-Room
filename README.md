@@ -14,6 +14,16 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
+> **v1.0.5** — ① 채널을 클릭하면 **크게 보는 확대 화면**에서 그 채널의 **실시간 소리**를
+> PC 스피커로 바로 들을 수 있습니다(소리 켜기/끄기 + 볼륨). ② **계통도**를 다시 그려
+> 네모칸 안에는 영상과 양옆 **세로 L/R 레벨 미터**만, 칸 위에는 채널명, 칸 아래에는
+> 설명·상태를 두고, **에러는 장애일 때만 칸 중앙**에 뜨게 했습니다. ③ SDI 8채널은 그대로
+> 두고 **유튜브·RTMP·RTSP·HLS·로컬 파일을 CH9~CH16 보조 소스**로 붙이고 지울 수 있습니다.
+> ④ 맥 `.app`에서 **업데이트 확인이 “GitHub에 연결하지 못했습니다”**로 실패하던 SSL 인증서
+> 문제를 certifi로 고쳤습니다. ⑤ 설정에 **저장 폴더(클립·스냅샷·이력) 경로 표시·변경·폴더
+> 열기**를 넣었습니다. ⑥ 브라우저 탭이 아니라 **독립 앱 창**(pywebview)으로 뜨고, 창을 닫으면
+> 서버·수신 스레드까지 정리해 **바로 다시 실행**됩니다. 자세한 내용은 `RELEASE_NOTES_v1.0.5.md`.
+
 > **v1.0.4** — 화면 위쪽에 **버전 표시(v1.0.4)** 와 **[업데이트 확인]** 버튼을 넣었습니다.
 > GitHub 릴리즈의 새 버전을 찾아 릴리즈 노트·내려받기 진행률을 보여 주고, Windows(설치형·
 > 포터블)와 macOS(.app)에서 앱이 스스로 설치·교체한 뒤 다시 열립니다. 내려받은 파일은
@@ -34,7 +44,11 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 ![계통도](docs/pc_diagram.png)
 
-채널명·배지는 설정에서 직접 수정하고, 타일을 클릭하면 확대됩니다.
+![채널 확대 + 실시간 오디오](docs/zoom_audio_v105.png)
+
+채널명·배지는 설정에서 직접 수정하고, 타일을 클릭하면 **확대 화면**에서 그 채널의 소리까지
+들을 수 있습니다([소리 켜기] + 볼륨). 계통도 네모칸 안에는 영상과 양옆 세로 L/R 미터가,
+칸 위에는 채널명, 칸 아래에는 설명·상태가 있고, 장애일 때만 칸 중앙에 에러 배지가 뜹니다.
 
 > 기본 채널명(CH1~CH8)은 예시입니다. 설정 → 채널에서 실제 감시 지점 이름으로 바꾸세요.
 
@@ -46,9 +60,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.4.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.0.4-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.4-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.5.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.0.5-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.5-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
@@ -77,7 +91,7 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 
 ### 앱에서 자동 업데이트 (v1.0.4~)
 
-화면 오른쪽 위 **v1.0.4** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
+화면 오른쪽 위 **v1.0.5** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
 
 ![업데이트 창 — 새 버전·릴리즈 노트·내려받기](docs/update_v104.png)
 
@@ -313,12 +327,13 @@ tail -f /tmp/sdi_monitor.log     # 로그
 | 파일 | 내용 |
 |---|---|
 | `runtime/settings.json` | 텔레그램, 임계값, 클립 길이, 화면 보기, FFmpeg 경로 |
-| `runtime/channels.json` | 채널 제목·부제, 소스 경로, 입력 모드(파일/DeckLink)·장치·포맷 |
+| `runtime/channels.json` | 채널 제목·부제, 소스 경로, 입력 모드(파일/DeckLink)·장치·포맷, 보조 소스(CH9~) |
 
 두 파일은 실행 중에도 화면에서 수정할 수 있고, 삭제하면 기본값으로 돌아갑니다.
 설치형·번들로 실행할 때는 번들 대신 사용자 폴더(`%USERPROFILE%\SDI_Monitor_Data`,
 macOS `~/SDI_Monitor_Data`)를 씁니다. 경로는 실행 창에 표시되고 `SDI_MONITOR_RUNTIME`
-환경변수로 바꿀 수 있습니다.
+환경변수로 바꿀 수 있고, 화면 **설정 → 저장 폴더**에서도 바꿀 수 있습니다(쓰기 확인 후
+바로 적용·위치 기억, [폴더 열기] 제공).
 
 ## 배포 빌드
 
@@ -338,6 +353,7 @@ python3 -m pytest tests/test_engine_e2e.py -q      # 8채널 E2E: 장애→판�
 python3 -m pytest tests/test_regressions.py -q     # v1.0.1 결함 재발 방지 (약 7초)
 python3 -m pytest tests/test_v103.py -q            # v1.0.3 입력·파싱·이력 시험 (약 15초)
 python3 -m pytest tests/test_v104.py -q            # v1.0.4 업데이트(버전·자산·해시·스크립트·API)
+python3 -m pytest tests/test_v105.py -q            # v1.0.5 확대·오디오·보조 소스·SSL·저장 폴더·창 수명
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 
@@ -357,6 +373,8 @@ sdi_monitor/
   analysis.py     블랙·프리즈·무음·클리핑·라우드니스 판정
   verdict.py      상·하류 대조 규칙(원인 구간·1차 조치)
   channel.py      채널 수신(파일/DeckLink)·강제 장애·분석
+  audio.py        확대 화면 실시간 오디오(48kHz PCM 구독·전송)
+  desktop.py      독립 앱 창(pywebview)과 종료 정리
   decklink.py     DeckLink 장치 검색·NUT 파이프 수신
   engine.py       장애 확정·증거·알림·리포트
   recorder.py     링 버퍼·클립·스냅샷·그래프

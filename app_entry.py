@@ -9,4 +9,7 @@ PyInstaller가 그 파일을 최상위 스크립트로 분석하면 실행 시 i
 from sdi_monitor.__main__ import main
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()      # 묶은 실행 파일에서 pywebview·스레드 안전
     raise SystemExit(main())

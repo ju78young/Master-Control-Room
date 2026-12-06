@@ -62,6 +62,26 @@ def _qr() -> str:
     return getattr(qrcode, "__version__", "ok")
 
 
+def _certifi() -> str:
+    """GitHub HTTPS 인증서 묶음 — 없으면 맥 .app에서 업데이트 확인이 SSL로 실패한다."""
+    import certifi
+
+    path = Path(certifi.where())
+    if not path.exists():
+        raise FileNotFoundError(f"certifi 인증서가 없습니다: {path}")
+    return str(path)
+
+
+def _webview() -> str:
+    """독립 앱 창 라이브러리 — 없으면 브라우저로 열린다(치명 아님)."""
+    try:
+        import webview  # type: ignore
+
+        return "pywebview " + str(getattr(webview, "__version__", "ok"))
+    except Exception:
+        return "없음 — 브라우저로 엽니다"
+
+
 def run_self_check(config: Config | None = None) -> int:
     checks = [
         ("python", lambda: sys.version.split()[0]),
@@ -74,6 +94,8 @@ def run_self_check(config: Config | None = None) -> int:
         ("fastapi·uvicorn", _web),
         ("matplotlib", _plot),
         ("qrcode", _qr),
+        ("certifi(HTTPS)", _certifi),
+        ("앱 창(pywebview)", _webview),
         ("채널 정의", lambda: f"{len((config or Config()).channels())}채널"),
     ]
     failed = 0

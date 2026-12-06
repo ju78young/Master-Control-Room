@@ -41,14 +41,28 @@ hiddenimports = [
     "websockets.server",
     "qrcode.image.pil",
     "yt_dlp",
+    # GitHub HTTPS — 번들에서 시스템 인증서를 못 찾는 문제(SSL: CERTIFICATE_VERIFY_FAILED) 방지
+    "certifi",
 ]
 
 # PyAV는 휠 안에 FFmpeg 공유 라이브러리를 함께 들고 있어 바이너리까지 모아야 한다.
-for _pkg in ("av",):
+# certifi는 cacert.pem(데이터 파일)을 번들에 넣어야 .app/.exe에서 GitHub HTTPS가 된다.
+for _pkg in ("av", "certifi"):
     _d, _b, _h = collect_all(_pkg)
     datas += _d
     binaries += _b
     hiddenimports += _h
+
+# pywebview — 독립 앱 창. 설치돼 있지 않은 환경(시험·CI 분석)에서는 조용히 건너뛴다.
+try:
+    _d, _b, _h = collect_all("webview")
+    datas += _d
+    binaries += _b
+    hiddenimports += _h
+    hiddenimports += ["webview.platforms.winforms", "webview.platforms.edgechromium",
+                      "webview.platforms.cocoa"]
+except Exception as _exc:  # noqa: BLE001
+    print(f"[spec] pywebview를 모으지 못했습니다(브라우저 폴백으로 빌드): {_exc}")
 
 a = Analysis(  # noqa: F821
     [str(ROOT / "app_entry.py")],

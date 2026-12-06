@@ -85,3 +85,31 @@ def open_in_browser(url: str) -> None:
         webbrowser.open(url)
     except Exception:
         pass
+
+
+def hide_console() -> None:
+    """윈도우에서 앱 창을 띄울 때 검은 콘솔 창을 숨긴다(자동 점검 출력은 그대로 쓴다)."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()   # type: ignore[attr-defined]
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)       # type: ignore[attr-defined]
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def show_console() -> None:
+    """콘솔을 다시 보이게(앱 창 열기가 실패해 브라우저로 물러날 때)."""
+    if not sys.platform.startswith("win"):
+        return
+    try:
+        import ctypes
+
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()   # type: ignore[attr-defined]
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 5)       # type: ignore[attr-defined]
+    except Exception:                                        # noqa: BLE001
+        pass

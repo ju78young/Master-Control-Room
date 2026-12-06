@@ -4,34 +4,57 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-const CH_COUNT = 8;
 const FAULT_LABEL = { black: '블랙', freeze: '프리즈', nosignal: '무신호', mute: '무음', subtitle: '자막 정지', clip: '클리핑' };
 
 const S = {
   data: null, settings: null, local: true, readOnly: false,
   view: 'multiview', drawer: null, pending: {}, dl: null, bulkMsg: { text: '', ok: true },
 };
+const STORE = { current: '', meta: '', note: '' };
 const canvases = {};   // ch -> [canvas...]
 const cells = {};      // ch -> element
 const nodes = {};      // ch -> element
 const timelines = {};  // ch -> [60 segments]
 
-/* ---------------- 셀·계통도 노드 구성 ---------------- */
-function buildCells() {
-  const grid = $('#multiview');
+/* ---------------- 셀·계통도 노드 구성 (기본 8채널 + 보조 소스) ---------------- */
+const BASE_COUNT = 8;
+let chanSig = '';
+
+function nodeInner() {
+  return `
+    <div class="node-top">
+      <span class="badge"></span>
+      <span class="title"></span>
+      <span class="role"></span>
+    </div>
+    <div class="node-box">
+      <div class="vm left" title="L 채널 레벨"><div class="vm-track"><i></i></div><span>L</span></div>
+      <canvas class="node-canvas" width="640" height="360"></canvas>
+      <div class="vm right" title="R 채널 레벨"><div class="vm-track"><i></i></div><span>R</span></div>
+      <div class="node-err" hidden></div>
+    </div>
+    <div class="node-bot"><span class="node-sub"></span><span class="node-state"></span></div>`;
+}
+
+function buildCells(chs) {
+  const grid = $('#grid-main');
+  const strip = $('#multiview-extra');
   grid.innerHTML = '';
-  for (let ch = 1; ch <= CH_COUNT; ch++) {
+  strip.innerHTML = '';
+  for (const ch of chs) {
+    const extra = ch.ch > BASE_COUNT;
     const el = document.createElement('div');
-    el.className = 'cell';
-    el.id = 'cell-' + ch;
+    el.className = 'cell' + (extra ? ' extra' : '');
+    el.id = 'cell-' + ch.ch;
     el.innerHTML = `
       <div class="cv">
         <canvas width="640" height="360"></canvas>
         <div class="cell-head">
-          <span class="badge">CH${ch}</span>
+          <span class="badge">CH${ch.ch}</span>
           <span class="title"></span>
           <span class="in-st"></span>
           <span class="role"></span>
+          ${extra ? '<button class="cell-del" data-del="' + ch.ch + '" title="이 보조 소스 지우기" aria-label="삭제">×</button>' : ''}
         </div>
         <div class="wm" hidden></div>
         <div class="cell-foot">
@@ -53,38 +76,64 @@ function buildCells() {
         <div class="i-issue"></div>
         <div class="i-tl"><span class="tl-label">최근 60초</span><div class="tl"></div></div>
       </div>`;
-    grid.appendChild(el);
-    cells[ch] = el;
-    canvases[ch] = [el.querySelector('canvas')];
+    (extra ? strip : grid).appendChild(el);
+    cells[ch.ch] = el;
+    canvases[ch.ch] = [el.querySelector('canvas')];
     const tl = $('.tl', el);
-    timelines[ch] = [];
+    timelines[ch.ch] = [];
     for (let i = 0; i < 60; i++) {
       const b = document.createElement('i');
       tl.appendChild(b);
-      timelines[ch].push(b);
+      timelines[ch.ch].push(b);
     }
-    el.addEventListener('click', () => openLive(ch));
+    el.addEventListener('click', e => {
+      if (e.target.closest('[data-del]')) return;
+      openLive(ch.ch);
+    });
+    const del = $('.cell-del', el);
+    if (del) del.addEventListener('click', e => {
+      e.stopPropagation();
+      removeExtraChannel(ch.ch, ch.badge);
+    });
   }
+  strip.hidden = chs.length <= BASE_COUNT;
 }
 
-function buildNodes() {
-  for (let ch = 1; ch <= CH_COUNT; ch++) {
-    const el = document.getElementById('node-' + ch);
-    if (!el) continue;
-    el.innerHTML = `
-      <div class="node-head"><span class="badge">CH${ch}</span><span class="title"></span><span class="role"></span></div>
-      <div class="node-body">
-        <div class="node-txt">
-          <div class="node-sub"></div>
-          <div class="node-cause" hidden></div>
-        </div>
-        <canvas class="node-canvas" width="640" height="360"></canvas>
-      </div>
-      <div class="node-foot"><span class="tc">--:--:--:--</span><span class="aud">-</span></div>`;
-    nodes[ch] = el;
-    canvases[ch].push(el.querySelector('canvas'));
-    el.addEventListener('click', () => openLive(ch));
+function buildNodes(chs) {
+  const box = $('#diagram-extra');
+  box.innerHTML = '';
+  for (const ch of chs) {
+    let el;
+    if (ch.ch <= BASE_COUNT) {
+      el = document.getElementById('node-' + ch.ch);
+      if (!el) continue;
+      el.innerHTML = nodeInner();
+    } else {
+      el = document.createElement('div');
+      el.className = 'node extra-node';
+      el.id = 'node-' + ch.ch;
+      el.dataset.ch = ch.ch;
+      el.innerHTML = nodeInner();
+      box.appendChild(el);
+    }
+    nodes[ch.ch] = el;
+    (canvases[ch.ch] = canvases[ch.ch] || []).push(el.querySelector('canvas'));
+    el.addEventListener('click', () => openLive(ch.ch));
   }
+  const extras = chs.filter(c => c.ch > BASE_COUNT);
+  box.hidden = extras.length === 0;
+  box.classList.toggle('many', extras.length > 4);
+}
+
+function ensureBoards(chs) {
+  const sig = chs.map(c => `${c.ch}:${c.title}`).join('|');
+  if (sig === chanSig) return;
+  if (Z.ch) closeModal();          // 채널 구성이 바뀌면 확대 화면은 닫는다
+  chanSig = sig;
+  for (const k of Object.keys(canvases)) delete canvases[k];
+  buildCells(chs);
+  buildNodes(chs);
+  drawLinks._sig = '';
 }
 
 /* ---------------- 렌더 ---------------- */
@@ -117,12 +166,15 @@ function render() {
   $('#b-time').textContent = (d.server_time || '').slice(11, 19);
   if (d.version) $('#app-ver').textContent = 'v' + d.version;
 
+  ensureBoards(d.channels);
+  updateBrand();
   for (const ch of d.channels) {
     renderCell(ch);
     renderNode(ch);
   }
   renderBanner(d.latest_incident);
   if (S.drawer === 'history') renderHistory();
+  renderZoom();
   drawLinks();
 }
 
@@ -191,25 +243,64 @@ function renderNode(ch) {
   const nd = nodes[ch.ch];
   if (!nd) return;
   const p = primaryIssue(ch);
-  nd.className = 'node ' + ch.status + (ch.ch === 3 ? ' sp' : '');
+  nd.className = 'node ' + ch.status + (ch.ch === 3 ? ' sp' : '')
+    + (ch.ch > BASE_COUNT ? ' extra-node' : '');
   nd.style.setProperty('--st', ST_COLOR[ch.status]);
   $('.badge', nd).textContent = ch.badge;
-  $('.title', nd).textContent = ch.title;
+  const ttl = $('.title', nd);
+  ttl.textContent = ch.title;
+  ttl.title = ch.title;
   const role = $('.role', nd);
   role.textContent = ch.role;
-  role.className = 'role' + (ch.role === '예비' ? ' spare' : '');
-  $('.node-sub', nd).textContent = ch.sub;
-  $('.tc', nd).textContent = ch.timecode;
+  role.className = 'role' + (ch.role === '예비' ? ' spare' : '') + (ch.role === '보조' ? ' aux' : '');
+
+  // 네모칸 안: 영상 양옆 세로 레벨 미터(L·R)만
   const a = (ch.metrics || {}).audio || {};
-  $('.aud', nd).textContent = ch.audio_available
-    ? (a.lufs != null ? a.lufs + ' LUFS' : (a.l_db ?? '') + ' dB')
-    : (ch.metrics?.luma != null ? '휘도 ' + Math.round(ch.metrics.luma) : '');
-  const cause = $('.node-cause', nd);
+  $('.vm.left i', nd).style.height = (ch.audio_available ? pct(a.l_db) : 0) + '%';
+  $('.vm.right i', nd).style.height = (ch.audio_available ? pct(a.r_db) : 0) + '%';
+  // 에러는 평소 비워 두고, 장애일 때만 네모칸 중앙에
+  const err = $('.node-err', nd);
   if (p) {
-    cause.hidden = false;
-    cause.className = 'node-cause' + (p.grade === 2 ? ' warn' : '');
-    cause.textContent = `${p.label} ${Number(p.sec).toFixed(1)}초` + (causeFor(ch.ch) ? ` · ${causeFor(ch.ch)}` : '');
-  } else cause.hidden = true;
+    err.hidden = false;
+    err.className = 'node-err' + (p.grade === 1 ? '' : ' amber');
+    err.textContent = (ch.forced && ch.forced.length ? '[시험] ' : '')
+      + p.label + ' ' + Number(p.sec).toFixed(1) + '초';
+  } else {
+    err.hidden = true;
+  }
+  // 네모칸 밖 아래: 설명 + 상태 요약
+  $('.node-sub', nd).textContent = ch.sub;
+  const st = $('.node-state', nd);
+  const head = p ? `${p.label} ${Number(p.sec).toFixed(1)}초`
+    : (ch.status === 'warn' ? '주의' : '정상');
+  st.textContent = `${head} · ${(ch.timecode || '').slice(0, 8)}`
+    + (ch.source ? ` · ${ch.source}` : ' · 소스 없음');
+  st.className = 'node-state ' + ch.status;
+  nd.title = `${ch.badge} ${ch.title}\n${ch.node}\n${ch.sub}\n소스: ${ch.source || '-'}`;
+}
+
+function renderZoom() {
+  if (!Z.ch) return;
+  const ch = (S.data?.channels || []).find(c => c.ch === Z.ch);
+  if (!ch) return;
+  $('#modal-title').textContent = `${ch.badge} ${ch.title} — 확대 · 실시간`;
+  const a = (ch.metrics || {}).audio || {};
+  $('#zml').style.height = (ch.audio_available ? pct(a.l_db) : 0) + '%';
+  $('#zmr').style.height = (ch.audio_available ? pct(a.r_db) : 0) + '%';
+  $('#audio-toggle').disabled = !ch.audio_available && !Z.on;
+  if (!Z.on) {
+    setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
+  }
+  const p = primaryIssue(ch);
+  const aud = ch.audio_available
+    ? (a.lufs != null ? `${a.lufs} LUFS` : `${a.l_db ?? '-'} dB`)
+    : '소리 없음';
+  $('#modal-meta').innerHTML =
+    `${ch.node} · ${ch.sub}<br>` +
+    `${p ? `<b style="color:#ff9a9b">${p.label} ${Number(p.sec).toFixed(1)}초</b> · ${causeFor(ch.ch) || ''}`
+        : '정상'}` +
+    `<br>소스 ${escapeAttr(ch.source || '소스 없음')} · TC ${ch.timecode} · 오디오 ${aud}` +
+    `<br><span style="color:#6f8192">클릭한 채널을 크게 보며, [소리 켜기]로 이 채널의 소리를 PC 스피커로 바로 듣습니다.</span>`;
 }
 
 function renderBanner(inc) {
@@ -245,19 +336,22 @@ function anchor(el, side, host, frac) {
   if (side === 'b') return { x: p.x + p.w * f, y: p.y + p.h };
   return { x: p.x + p.w * f, y: p.y };
 }
-function curve(a, b, vertical) {
-  if (vertical) {
-    const dy = Math.max(14, (b.y - a.y) * 0.5);
-    return `M${a.x},${a.y} C${a.x},${a.y + dy} ${b.x},${b.y - dy} ${b.x},${b.y}`;
-  }
-  const dx = Math.max(12, (b.x - a.x) * 0.45);
-  return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
+/* 주 계통은 직선, 높이가 다른 곳만 둥근 꺾임 — 선이 카드에 묻히지 않게 정리한다. */
+function linkPath(a, b, vertical) {
+  if (vertical) return `M${a.x},${a.y} L${b.x},${b.y}`;
+  const dy = b.y - a.y;
+  if (Math.abs(dy) < 1.5) return `M${a.x},${a.y} L${b.x},${b.y}`;
+  const mx = a.x + Math.max(22, (b.x - a.x) * 0.5);
+  const sgn = dy > 0 ? 1 : -1;
+  const r = Math.max(4, Math.min(10, Math.abs(dy) / 2, b.x - mx - 2, mx - a.x - 2));
+  return `M${a.x},${a.y} L${mx - r},${a.y} Q${mx},${a.y} ${mx},${a.y + sgn * r}` +
+         ` L${mx},${b.y - sgn * r} Q${mx},${b.y} ${mx + r},${b.y} L${b.x},${b.y}`;
 }
 const EDGES = [
-  { a: 1, b: 2, dir: 'h', kind: 'main', label: 'MAIN', ly: -16 },
-  { a: 2, b: 3, dir: 'v', kind: 'spare', label: '예비', lx: -9 },
+  { a: 1, b: 2, dir: 'h', kind: 'main', label: 'MAIN', ly: -14 },
+  { a: 2, b: 3, dir: 'v', kind: 'spare', label: '예비', lx: 12 },
   { a: 2, b: 4, dir: 'h', kind: 'main' },
-  { a: 3, b: 5, dir: 'h', kind: 'spare', label: 'SUB', ly: -15 },
+  { a: 3, b: 5, dir: 'h', kind: 'spare' },
   { a: 4, b: 6, dir: 'h', kind: 'main' },
   { a: 5, b: 7, dir: 'h', kind: 'spare' },
   { a: 6, b: 8, dir: 'h', kind: 'main', y2: 0.32 },
@@ -302,14 +396,15 @@ function drawLinks() {
   for (const e of EDGES) {
     const ea = nodes[e.a], eb = nodes[e.b];
     if (!ea || !eb) continue;
+    const boxOf = el => el.querySelector('.node-box') || el;
     const level = [st(e.a), st(e.b)].includes('fault') ? 'fault'
       : [st(e.a), st(e.b)].includes('warn') ? 'warn' : 'ok';
-    const a = anchor(ea, e.dir === 'h' ? 'r' : 'b', svg);
-    const b = anchor(eb, e.dir === 'h' ? 'l' : 't', svg, e.y2);
+    const a = anchor(boxOf(ea), e.dir === 'h' ? 'r' : 'b', svg);
+    const b = anchor(boxOf(eb), e.dir === 'h' ? 'l' : 't', svg, e.y2);
     const s = LINK_STYLE[level];
     const color = level === 'ok' ? (e.kind === 'spare' ? s.spare : s.main) : s.main;
     const marker = level === 'ok' && e.kind === 'spare' ? 'ar-spare' : s.marker;
-    const d = curve(a, b, e.dir === 'v');
+    const d = linkPath(a, b, e.dir === 'v');
     const fx = level === 'fault' ? ' filter="url(#glow)"' : '';
     // 바탕선 — 굵고 밝게. 장애 구간은 빨간 빛을 둘러 강조한다.
     parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="${s.w}" ${fx}
@@ -378,8 +473,12 @@ function setView(v) {
   $('#diagram').hidden = v !== 'diagram';
   $('#tag-multiview').hidden = v !== 'multiview';
   $('#tag-diagram').hidden = v !== 'diagram';
+  const n = (S.data?.channels || []).length;
+  const extra = Math.max(0, n - BASE_COUNT);
   $('#brand-title').textContent = v === 'diagram'
-    ? '주조정실 SDI 입출력 계통도' : '주조정실 SDI 8채널 멀티뷰어';
+    ? '주조정실 SDI 입출력 계통도'
+    : (extra ? `주조정실 SDI 8채널 + 보조 ${extra} 멀티뷰어` : '주조정실 SDI 8채널 멀티뷰어');
+  $('#tag-multiview').textContent = extra ? `2×4 + 보조 ${extra} · 실시간` : '2×4 · 실시간';
   $$('#view-tabs .tab').forEach(b => {
     const on = b.dataset.view === v;
     b.classList.toggle('on', on);
@@ -388,6 +487,19 @@ function setView(v) {
   if (v === 'diagram') requestAnimationFrame(() => setTimeout(drawLinks, 30));
   // 보기 선택은 이 기기에서만 유지한다(새로고침해도 그대로, 다른 PC 화면은 그대로).
   try { localStorage.setItem('sdi.view', v); } catch (e) { }
+}
+
+function updateBrand() {
+  const n = (S.data?.channels || []).length;
+  const extra = Math.max(0, n - BASE_COUNT);
+  if (S.view === 'diagram') {
+    $('#brand-title').textContent = '주조정실 SDI 입출력 계통도';
+    return;
+  }
+  $('#brand-title').textContent = extra
+    ? `주조정실 SDI 8채널 + 보조 ${extra} 멀티뷰어`
+    : '주조정실 SDI 8채널 멀티뷰어';
+  $('#tag-multiview').textContent = extra ? `2×4 + 보조 ${extra} · 실시간` : '2×4 · 실시간';
 }
 
 /* ---------------- 드로어 ---------------- */
@@ -456,6 +568,7 @@ function renderChannelPanel() {
           <div class="inline" style="margin-top:4px">
             <button class="btn small" data-src="${ch.ch}">소스 지정</button>
             <button class="btn small" data-reset="${ch.ch}">제목 초기화</button>
+            ${ch.ch > BASE_COUNT ? `<button class="btn small danger" data-del-ch="${ch.ch}" data-badge="${ch.badge}">보조 소스 삭제</button>` : ''}
           </div>
         </div>
       </div>`).join('')}
@@ -484,6 +597,8 @@ function renderChannelPanel() {
     await fetch(`/api/channels/${b.dataset.reset}/reset`, { method: 'POST' });
     fetchState();
   });
+  $$('#panel-channels [data-del-ch]').forEach(b => b.onclick = () =>
+    removeExtraChannel(+b.dataset.delCh, b.dataset.badge));
   const go = $('#map-go');
   if (go) go.onclick = async () => {
     const folder = $('#map-folder').value.trim();
@@ -553,6 +668,19 @@ function renderSettings() {
       <button class="btn small" id="tg-t3">테스트 클립</button></div>
     <div class="msg" id="tg-result"></div>
 
+    <h4 style="margin-top:18px">저장 폴더 — 녹화 클립·스냅샷·이력</h4>
+    <div class="store">
+      <div class="kv" id="st-now">${escapeAttr(STORE.current || '')}</div>
+      <div class="kv" id="st-meta">${escapeAttr(STORE.meta || '')}</div>
+    </div>
+    <div class="field" style="margin-top:6px">
+      <label>저장 폴더 경로</label>
+      <div class="inline"><input id="st-path" value="${escapeAttr(STORE.current || '')}" placeholder="예: D:\\SDI_기록 · /Volumes/외장/SDI_기록">
+        <button class="btn small" id="st-save">변경</button>
+        <button class="btn small" id="st-open">폴더 열기</button></div>
+      <div class="msg" id="st-msg">${escapeAttr(STORE.note || '')}</div>
+    </div>
+
     <h4 style="margin-top:18px">사내망 접속</h4>
     <div class="qrbox"><img id="qr-img" src="/qr.png" alt="접속 QR">
       <div><div class="kv">${s.web_url || ''}</div>
@@ -608,6 +736,38 @@ function renderSettings() {
   $('#tg-t3').onclick = () => test('video');
   $('#open-report').onclick = () => window.open('/api/report', '_blank');
   $('#open-input').onclick = () => switchPanel('input');
+  $('#st-save').onclick = async () => {
+    const path = $('#st-path').value.trim();
+    const m = $('#st-msg');
+    if (!path) { m.className = 'msg err'; m.textContent = '저장 폴더 경로를 입력하세요.'; return; }
+    m.className = 'msg'; m.textContent = '폴더를 확인하고 바꾸는 중…';
+    try {
+      const r = await fetch('/api/storage', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { m.className = 'msg err'; m.textContent = j.detail || '바꾸지 못했습니다.'; return; }
+      m.className = 'msg ok';
+      m.textContent = j.message || '저장 폴더를 바꿨습니다.';
+      await loadSettings();
+      renderSettings();
+    } catch (e) {
+      m.className = 'msg err'; m.textContent = '요청 실패 — 서버 연결을 확인하세요.';
+    }
+  };
+  $('#st-open').onclick = async () => {
+    const m = $('#st-msg');
+    try {
+      const r = await fetch('/api/storage/open', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: $('#st-path').value.trim() || STORE.current }),
+      });
+      const j = await r.json().catch(() => ({}));
+      m.className = 'msg' + (j.ok ? '' : ' err');
+      m.textContent = j.ok ? '탐색기에서 폴더를 열었습니다.' : (j.message || '폴더를 열지 못했습니다.');
+    } catch (e) { m.className = 'msg err'; m.textContent = '요청 실패'; }
+  };
 }
 
 function escapeAttr(s) {
@@ -628,7 +788,7 @@ function pendingOf(ch) {
   const cur = (S.data?.channels || []).find(c => c.ch === ch) || {};
   const p = (S.pending && S.pending[ch]) || {};
   return {
-    kind: p.kind || cur.kind || 'sample',
+    kind: p.kind || cur.kind || (ch > BASE_COUNT ? 'url' : 'sample'),
     path: p.path !== undefined ? p.path : (cur.kind === 'file' ? (cur.source_full || '') : ''),
     url: p.url !== undefined ? p.url : (cur.kind === 'url' ? (cur.origin || cur.source_full || '') : ''),
     device: p.device !== undefined ? p.device : (cur.device || ''),
@@ -719,22 +879,25 @@ function renderInputPanel() {
   const dl = S.dl || {};
   const ready = boardReady();
   const rows = S.data.channels.map(ch => {
+    const extra = ch.ch > BASE_COUNT;
     const pend = pendingOf(ch.ch);
     const st = ch.input_state || {};
     const stCls = IN_STATE_CLASS[st.state] || 'wait';
     const cur = ch.kind === 'decklink'
       ? (ch.device || '장치 미지정')
       : (ch.source_full || ch.source || '소스 없음');
-    const kindOpts = KIND_ORDER.map(k => {
+    const kinds = extra ? ['url', 'file'] : KIND_ORDER;
+    const kindOpts = kinds.map(k => {
       const off = k === 'decklink' && !ready;
       return `<option value="${k}" ${pend.kind === k ? 'selected' : ''} ${off ? 'disabled' : ''}>` +
         `${KIND_LABEL[k]}${off ? ' (보드 미감지)' : ''}</option>`;
     }).join('');
-    return `<div class="in-row" data-row="${ch.ch}">
+    return `<div class="in-row${extra ? ' extra-row' : ''}" data-row="${ch.ch}">
       <div class="in-h">
         <span class="bd">${ch.badge}</span><b>${escapeAttr(ch.title)}</b>
         <span class="kb">${KIND_LABEL[ch.kind] || ch.kind}</span>
         <span class="ist ${stCls}" title="${escapeAttr(st.detail || '')}">${st.text || '-'}</span>
+        ${extra ? `<button class="btn small danger" data-del-ch="${ch.ch}" data-badge="${ch.badge}" title="이 보조 소스 지우기">삭제</button>` : ''}
       </div>
       <div class="in-ctl">
         <select data-in-kind="${ch.ch}" aria-label="${ch.badge} 입력 종류">${kindOpts}</select>
@@ -750,6 +913,10 @@ function renderInputPanel() {
 
   const warn = (S.data.channels || []).length ? portWarnings(S.data.channels) : '';
   p.innerHTML = `<h4>입력 선택 — 채널마다 종류를 고르고 [적용]</h4>
+    <div class="bulk" style="margin-top:0">
+      <button class="btn small primary" id="in-add-extra">+ 보조 소스 추가 (CH9~)</button>
+      <span class="msg" style="flex:1 1 auto">SDI 8채널은 그대로 두고 유튜브·RTMP·RTSP·HLS·로컬 파일을 덧붙입니다.</span>
+    </div>
     <p class="note">입력 종류는 <b>테스트 영상 · 로컬 파일 · 유튜브·스트림 URL · SDI 보드</b> 네 가지입니다.
       종류를 고르면 그에 맞는 칸만 나오고, <b>[적용]을 눌러야 실제로 바뀝니다</b>(고르기만 하면 그대로).
       ${ready ? '' : '<b>SDI 보드는 지금 감지되지 않아 선택할 수 없습니다</b>(코드는 그대로 두고 비활성만).'}</p>
@@ -784,6 +951,10 @@ function renderInputPanel() {
       <code>-draw_bars 0</code>은 ffmpeg이 신호 없음에 컬러바를 만들지 않게 하는 설정이지만,
       케이블이 빠졌을 때 실제로 무신호로 잡히는지는 <b>실장비에서 미검증</b>입니다.</p>`;
 
+  const addExtraBtn = $('#in-add-extra');
+  if (addExtraBtn) addExtraBtn.onclick = openAddSource;
+  $$('#panel-input [data-del-ch]').forEach(b => b.onclick = () =>
+    removeExtraChannel(+b.dataset.delCh, b.dataset.badge));
   $('#in-scan').onclick = async () => {
     const path = $('#in-ffmpeg').value.trim();
     await fetch('/api/settings', {
@@ -917,7 +1088,7 @@ async function bulkBoard() {
 
 async function bulkPending() {
   // 화면에서 채널별로 고른 내용을 그대로 모아 한 번에 적용한다.
-  const specs = S.data.channels.map(c => {
+  const specs = S.data.channels.filter(c => c.ch <= BASE_COUNT).map(c => {
     const p = pendingOf(c.ch);
     const spec = { ch: c.ch, kind: p.kind };
     if (p.kind === 'file') spec.path = p.path;
@@ -971,10 +1142,123 @@ async function quickSource() {
   await refreshState();
 }
 
-/* ---------------- 모달 ---------------- */
+/* ---------------- 모달: 클립 재생 / 채널 확대 + 실시간 오디오 ----------------
+   확대 모달의 영상은 기존 /ws/video 흐름을 그대로 받아 canvas에 그린다(연결 추가 없음).
+   소리는 /ws/audio/{ch}로 48kHz·16bit·스테레오 PCM을 받아 AudioBuffer로 이어 붙인다. */
+const Z = {
+  ch: null, on: false, ws: null, ctx: null, gain: null,
+  next: 0, rate: 48000, vol: 0.8, bytes: 0,
+};
+
+function addCanvas(ch, cv) {
+  const list = canvases[ch] = canvases[ch] || [];
+  if (cv && !list.includes(cv)) list.push(cv);
+}
+function removeCanvas(ch, cv) {
+  const list = canvases[ch];
+  if (!list) return;
+  const i = list.indexOf(cv);
+  if (i >= 0) list.splice(i, 1);
+}
+function setAudioState(text, cls) {
+  const el = $('#audio-state');
+  if (!el || el.textContent === text && !cls) return;
+  el.textContent = text;
+  el.className = 'audio-state' + (cls ? ' ' + cls : '');
+}
+function audioUI() {
+  const b = $('#audio-toggle');
+  if (!b) return;
+  b.textContent = Z.on ? '소리 끄기' : '소리 켜기';
+  b.classList.toggle('on', Z.on);
+  b.setAttribute('aria-pressed', Z.on ? 'true' : 'false');
+  b.disabled = !Z.ch;
+}
+async function audioStart() {
+  if (!Z.ch) return;
+  audioStop(true);
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { setAudioState('이 브라우저는 소리 재생을 지원하지 않습니다', 'err'); return; }
+  try { Z.ctx = new AC({ sampleRate: 48000 }); } catch (e) { Z.ctx = new AC(); }
+  try { if (Z.ctx.state === 'suspended') await Z.ctx.resume(); } catch (e) { }
+  Z.rate = Z.ctx.sampleRate || 48000;
+  Z.gain = Z.ctx.createGain();
+  Z.gain.gain.value = Z.vol;
+  Z.gain.connect(Z.ctx.destination);
+  Z.next = 0; Z.bytes = 0; Z.on = true;
+  audioUI();
+  setAudioState('연결 중…');
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws/audio/${Z.ch}`);
+  ws.binaryType = 'arraybuffer';
+  Z.ws = ws;
+  ws.onmessage = ev => {
+    if (typeof ev.data === 'string') {
+      try {
+        const j = JSON.parse(ev.data);
+        if (j.type === 'error') setAudioState(j.message || '이 채널의 소리를 받을 수 없습니다', 'err');
+      } catch (e) { }
+      return;
+    }
+    playPCM(ev.data);
+  };
+  ws.onopen = () => { if (Z.on) setAudioState('재생 중'); };
+  ws.onclose = () => { if (Z.on) setAudioState('오디오 연결이 끊겼습니다 — 다시 켜 보세요', 'err'); };
+  ws.onerror = () => { };
+  window.__sdiAudioState = () => ({ ch: Z.ch, on: Z.on, bytes: Z.bytes, rate: Z.rate,
+                                    ctx: Z.ctx ? Z.ctx.state : '' });
+}
+function audioStop(silent) {
+  if (Z.ws) { try { Z.ws.onclose = null; Z.ws.close(); } catch (e) { } Z.ws = null; }
+  if (Z.ctx) { try { Z.ctx.close(); } catch (e) { } Z.ctx = null; }
+  Z.gain = null; Z.next = 0; Z.on = false;
+  audioUI();
+  if (!silent && Z.ch) setAudioState('소리 꺼짐 — [소리 켜기]');
+}
+function resample(x, from, to) {
+  if (from === to) return x;
+  const n = Math.max(1, Math.round(x.length * to / from));
+  const out = new Float32Array(n);
+  const step = from / to;
+  for (let i = 0; i < n; i++) {
+    const pos = i * step, i0 = Math.floor(pos), i1 = Math.min(x.length - 1, i0 + 1);
+    const f = pos - i0;
+    out[i] = x[i0] * (1 - f) + x[i1] * f;
+  }
+  return out;
+}
+function playPCM(buf) {
+  if (!Z.ctx || !Z.gain || !buf) return;
+  const i16 = new Int16Array(buf);
+  const n = i16.length >> 1;
+  if (!n) return;
+  let l = new Float32Array(n), r = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    l[i] = i16[2 * i] / 32768;
+    r[i] = i16[2 * i + 1] / 32768;
+  }
+  if (Z.rate !== 48000) { l = resample(l, 48000, Z.rate); r = resample(r, 48000, Z.rate); }
+  const ab = Z.ctx.createBuffer(2, l.length, Z.rate);
+  ab.copyToChannel(l, 0);
+  ab.copyToChannel(r, 1);
+  const src = Z.ctx.createBufferSource();
+  src.buffer = ab;
+  src.connect(Z.gain);
+  const now = Z.ctx.currentTime;
+  if (Z.next < now + 0.02 || Z.next > now + 0.7) Z.next = now + 0.06;   // 밀리면 따라잡는다
+  src.start(Z.next);
+  Z.next += ab.duration;
+  Z.bytes += buf.byteLength || 0;
+  setAudioState(`재생 중 · ${Math.round(Z.rate / 100) / 10}kHz`);
+}
+
 function openClip(inc) {
+  audioStop(true);
+  if (Z.ch) removeCanvas(Z.ch, $('#zoom-canvas'));
+  Z.ch = null;
   const m = $('#modal');
   m.hidden = false;
+  $('#zoom-stage').hidden = true;
   $('#modal-title').textContent = `${inc.badge} ${inc.title} — ${inc.label} ${inc.duration_sec}초`;
   const v = $('#modal-video'), img = $('#modal-img');
   img.hidden = true;
@@ -986,21 +1270,88 @@ function openClip(inc) {
      상·하류: ${inc.verdict.chain}<br>1차 조치: ${inc.verdict.action}<br>
      ${inc.media.graph ? `<a style="color:#7ec9f0" href="${inc.media.graph}" target="_blank" rel="noopener">라우드니스 그래프 열기</a>` : ''}`;
 }
-function openLive(ch) {
+function openLive(chNo) {
+  const ch = (S.data?.channels || []).find(c => c.ch === chNo);
+  if (!ch) return;
   const m = $('#modal');
   m.hidden = false;
-  $('#modal-title').textContent = `${ch.badge} ${ch.title} — 실시간`;
-  const v = $('#modal-video'), img = $('#modal-img');
-  v.hidden = true; v.removeAttribute('src');
-  img.hidden = false;
-  img.src = `/stream/${ch.ch}.mjpg?t=${Date.now()}`;
-  $('#modal-meta').innerHTML = `${ch.node} · ${ch.sub}<br>${ch.status === 'ok' ? '정상' : (issueText(ch) || '주의')}
-    ${ch.status === 'ok' ? '' : `<br>${causeFor(ch.ch)}`}<br>소스 ${ch.source} · TC ${ch.timecode}`;
+  $('#zoom-stage').hidden = false;
+  const v = $('#modal-video');
+  v.hidden = true; v.pause(); v.removeAttribute('src');
+  const img = $('#modal-img');
+  img.hidden = true; img.removeAttribute('src');
+  Z.ch = chNo;
+  addCanvas(chNo, $('#zoom-canvas'));
+  audioStop(true);
+  audioUI();
+  renderZoom();
+  setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
 }
 function closeModal() {
+  audioStop(true);
+  if (Z.ch) removeCanvas(Z.ch, $('#zoom-canvas'));
+  Z.ch = null;
   $('#modal').hidden = true;
+  $('#zoom-stage').hidden = true;
   const v = $('#modal-video'); v.pause(); v.removeAttribute('src');
   $('#modal-img').removeAttribute('src');
+}
+
+/* ---------------- 보조 소스(CH9~) 추가·삭제 ---------------- */
+function openAddSource() {
+  $('#addsrc').hidden = false;
+  $('#as-msg').className = 'msg';
+  $('#as-msg').textContent = '';
+  setTimeout(() => { try { $('#as-title').focus(); } catch (e) { } }, 30);
+}
+function closeAddSource() { $('#addsrc').hidden = true; }
+
+async function submitAddSource() {
+  const title = $('#as-title').value.trim();
+  const kind = $('#as-kind').value;
+  const path = $('#as-path').value.trim();
+  const msg = $('#as-msg');
+  if (!path) { msg.className = 'msg err'; msg.textContent = '주소나 파일 경로를 입력하세요.'; return; }
+  msg.className = 'msg'; msg.textContent = '추가하는 중… (유튜브 주소는 몇 초 걸립니다)';
+  $('#as-go').disabled = true;
+  try {
+    const r = await fetch('/api/channels/extras', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, kind, path }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      msg.className = 'msg err';
+      msg.textContent = j.detail || '추가하지 못했습니다.';
+      return;
+    }
+    msg.className = 'msg ok';
+    msg.textContent = `${j.channel?.badge || 'CH'} ${j.channel?.title || ''} 추가됨` + (j.note ? ` · ${j.note}` : '');
+    $('#as-title').value = ''; $('#as-path').value = '';
+    await refreshState();
+    setTimeout(closeAddSource, 900);
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = '요청 실패 — 서버 연결을 확인하세요.';
+  } finally {
+    $('#as-go').disabled = false;
+  }
+}
+
+async function removeExtraChannel(ch, badge) {
+  if (!confirm(`${badge} 보조 소스를 지울까요? 감시·녹화에서 빠집니다.`)) return;
+  try {
+    const r = await fetch(`/api/channels/${ch}`, { method: 'DELETE' });
+    if (!r.ok) {
+      alert((await r.json().catch(() => ({}))).detail || '지우지 못했습니다.');
+      return;
+    }
+    await refreshState();
+    if (S.drawer === 'input') renderInputPanel();
+    if (S.drawer === 'channels') renderChannelPanel();
+  } catch (e) {
+    alert('요청 실패 — 서버 연결을 확인하세요.');
+  }
 }
 
 /* ---------------- 업데이트 (v1.0.4) ----------------
@@ -1182,6 +1533,11 @@ async function loadSettings() {
     const j = await (await fetch('/api/settings', { cache: 'no-store' })).json();
     S.settings = j.settings; S.local = j.local;
     S.readOnly = !j.local || new URLSearchParams(location.search).get('view') === 'remote';
+    const st = j.storage || {};
+    STORE.current = st.current || '';
+    STORE.meta = `클립 ${st.clips_count ?? 0}개 · 남은 공간 ${st.free_text || '-'}`
+      + (st.pointer ? ` · 위치 기억 파일: ${st.pointer}` : '');
+    STORE.note = '경로를 바꾸면 바로 적용됩니다(다음 저장부터 새 폴더). 위치는 기억되어 다음 실행에도 유지됩니다.';
     applyRole();
   } catch (e) { }
 }
@@ -1189,6 +1545,8 @@ function applyRole() {
   $('#ro-pill').hidden = !S.readOnly;
   $('#btn-fault').hidden = S.readOnly;
   $('#btn-settings').hidden = S.readOnly;
+  const add = $('#btn-add-source');
+  if (add) add.hidden = S.readOnly;
 }
 
 function clock() {
@@ -1198,8 +1556,6 @@ function clock() {
 }
 
 async function boot() {
-  buildCells();
-  buildNodes();
   clock(); setInterval(clock, 1000);
   await loadSettings();
   await fetchState();
@@ -1213,6 +1569,24 @@ async function boot() {
   $('#btn-fault').onclick = () => openDrawer('fault');
   $('#btn-history').onclick = () => openDrawer('history');
   $('#btn-settings').onclick = () => openDrawer('settings');
+  $('#btn-add-source').onclick = openAddSource;
+  $('#addsrc-close').onclick = closeAddSource;
+  $('#as-cancel').onclick = closeAddSource;
+  $('#as-go').onclick = submitAddSource;
+  $('#addsrc').onclick = e => { if (e.target.id === 'addsrc') closeAddSource(); };
+  $('#audio-toggle').onclick = () => { if (Z.on) audioStop(false); else audioStart(); };
+  const vol = $('#audio-vol');
+  try {
+    const savedVol = localStorage.getItem('sdi.vol');
+    if (savedVol != null) { vol.value = savedVol; Z.vol = Number(savedVol) / 100; }
+  } catch (e) { }
+  $('#audio-vol-tx').textContent = vol.value + '%';
+  vol.oninput = () => {
+    Z.vol = Number(vol.value) / 100;
+    $('#audio-vol-tx').textContent = vol.value + '%';
+    if (Z.gain) Z.gain.gain.value = Z.vol;
+    try { localStorage.setItem('sdi.vol', vol.value); } catch (e) { }
+  };
   $('#drawer-close').onclick = closeDrawer;
   $('#scrim').onclick = closeDrawer;
   $('#modal-close').onclick = closeModal;
@@ -1238,7 +1612,7 @@ async function boot() {
   };
   $$('.dtab').forEach(b => b.onclick = () => switchPanel(b.dataset.panel));
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); }
+    if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (e.key === '1') setView('multiview');
     if (e.key === '2') setView('diagram');

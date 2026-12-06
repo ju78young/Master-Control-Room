@@ -15,6 +15,7 @@ import numpy as np
 
 from .analysis import AudioAnalyzer, FrameAnalyzer, Rules, evaluate, status_of
 from . import sources
+from .audio import AudioHub
 from .recorder import FrameRing
 
 FAULT_KINDS = {
@@ -82,6 +83,8 @@ class ChannelWorker(threading.Thread):
         self._hold: Optional[np.ndarray] = None
         self._sub_patch: Optional[np.ndarray] = None
         self._sub_box: Optional[tuple[int, int, int, int]] = None
+        # 확대 화면의 실시간 오디오 — 구독자가 붙었을 때만 PCM을 만든다.
+        self.audio_hub = AudioHub()
         self._stop_evt = threading.Event()   # Thread._stop()와 이름이 겹치면 join()이 깨진다
         # 소스 전환 — 영상·오디오 스레드가 각자의 신호를 보고 따로 새 입력을 연다.
         # (하나의 Event를 영상 스레드가 먼저 지우면 오디오는 새 소스를 못 본다)
@@ -381,6 +384,7 @@ class ChannelWorker(threading.Thread):
 
     def _on_dl_audio(self, block: np.ndarray) -> None:
         self.audio_available = True
+        self.audio_hub.publish_block(block)
         self.audio_meas = self.audio_analyzer.push(block, time.time())
 
     def _process(self, frame: np.ndarray, ts: float) -> None:
@@ -455,6 +459,14 @@ class ChannelWorker(threading.Thread):
         if now - self._rx_started_at < grace:
             return {"state": "connecting", "text": "연결 중", "detail": "입력 여는 중"}
         return {"state": "stalled", "text": "끊김", "detail": "프레임 없음"}
+
+    def audio_status(self) -> dict:
+        """확대 화면·API가 보는 오디오 상태 — 형식과 구독자 수까지."""
+        return {"available": bool(self.audio_available),
+                "sample_rate": self.audio_hub.sample_rate,
+                "channels": self.audio_hub.channels,
+                "subscribers": self.audio_hub.subscriber_count(),
+                "blocks": self.audio_hub.blocks}
 
     def nosignal_seconds(self, now: Optional[float] = None) -> float:
         """프레임 미수신 경과 시간. 강제 무신호·감시 공백은 그 시점부터 잰다.
@@ -587,6 +599,8 @@ class ChannelWorker(threading.Thread):
                             gain = self._audio_gain
                             if gain != 1.0:
                                 block = np.clip(block * gain, -1.0, 1.0)
+                            # 소리는 ‘무음 주입’ 같은 강제 상태까지 반영한 값을 들려준다.
+                            self.audio_hub.publish_block(block)
                             self.audio_meas = self.audio_analyzer.push(block, time.time())
                     if self._stop_evt.is_set() or self._reload_audio.is_set():
                         break
