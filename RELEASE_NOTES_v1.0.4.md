@@ -60,8 +60,9 @@
 
 ## 4. 빌드·릴리즈
 
-- GitHub Actions가 Windows·macOS 빌드 뒤 각각 `SHA256SUMS-windows.txt`,
-  `SHA256SUMS-macos.txt`를 만들어 릴리즈에 함께 올립니다. 앱은 이 파일을 두 번째 확인 수단으로 씁니다.
+- GitHub Actions가 Windows `.exe`(설치형)·포터블 `.zip`과 macOS `.dmg`를 만들어 올립니다.
+- 릴리즈에는 `SHA256SUMS-windows.txt`·`SHA256SUMS-macos.txt`도 함께 올렸습니다(자산의 sha256
+  digest로 생성). 앱은 GitHub 자산 digest를 첫 번째, 이 파일을 두 번째 확인 수단으로 씁니다.
 
 ## 5. 시험
 

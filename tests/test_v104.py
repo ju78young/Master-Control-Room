@@ -514,7 +514,13 @@ def test_release_notes_v104_exists():
     assert "자동 업데이트" in notes and "미검증" in notes
 
 
-def test_workflow_uploads_sha256sums():
+def test_release_workflow_asset_names_match_updater():
+    """업데이터가 고르는 파일 이름이 릴리즈에 실제로 올라가는 이름과 같아야 한다."""
     wf = (BASE_DIR / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-    assert "SHA256SUMS-windows.txt" in wf and "SHA256SUMS-macos.txt" in wf
-    assert "Get-FileHash" in wf and "shasum -a 256" in wf
+    assert "SDI_Monitor-Setup-v*.exe" in wf
+    assert "SDI_Monitor-v*-windows-portable.zip" in wf
+    assert "SDI_Monitor-v*-macos-arm64.dmg" in wf
+    # 이름 규칙이 바뀌면 아래 상수도 같이 바꿔야 한다.
+    assert updater.SETUP_MARK in "sdi_monitor-setup-v1.0.5.exe"
+    assert updater.PORTABLE_MARK in "SDI_Monitor-v1.0.5-windows-portable.zip".lower()
+    assert updater.MAC_MARK in "SDI_Monitor-v1.0.5-macos-arm64.dmg".lower()
