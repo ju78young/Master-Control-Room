@@ -110,8 +110,10 @@ def test_full_pipeline(fake_tg):
         assert inc.get("graph") and (RUNTIME_DIR / inc["graph"]).exists()
 
         # 텔레그램: sendMessage + sendPhoto/sendVideo
-        deadline = time.time() + 8
-        while time.time() < deadline and len(FakeTelegram.received) < 2:
+        # 클립 저장(전 10초+후 10초)이 끝난 뒤 영상 업로드가 이어지므로 여유를 둔다.
+        deadline = time.time() + 25
+        while time.time() < deadline and not any(
+                "/sendVideo" in r["path"] for r in FakeTelegram.received):
             time.sleep(0.5)
         paths = [r["path"] for r in FakeTelegram.received]
         assert any("/sendMessage" in p for p in paths), paths
