@@ -26,13 +26,24 @@ from .server import create_app
 
 
 def _port_in_use(host: str, port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind((host, port))
-            return False
-        except OSError:
+    """포트를 이미 쓰고 있는지 — 연결이 되면(듣는 서버) 사용 중, 아니면 바인딩으로 확인.
+
+    윈도우·맥에서는 SO_REUSEADDR을 주면 127.0.0.1에 잡힌 포트도 0.0.0.0으로 다시 바인딩돼
+    '비어 있다'고 잘못 나온다. 그래서 연결 시도로 먼저 확인하고, 바인딩은 옵션 없이 한다.
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
             return True
+    except OSError:
+        pass
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((host, port))
+        return False
+    except OSError:
+        return True
+    finally:
+        s.close()
 
 
 def _free_port(host: str, port: int, tries: int = 20) -> int:
