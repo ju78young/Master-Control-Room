@@ -18,16 +18,16 @@
       <span class="tag" id="tag-diagram" hidden>입출력 계통도 · 실시간</span>
     </div>
 
-    <nav class="tabs seg" id="view-tabs" role="tablist" aria-label="보기 선택 — 2×4 멀티뷰어 또는 입출력 계통도">
+    <nav class="tabs seg" id="view-tabs" role="tablist" aria-label="보기 선택 — 실시간 멀티뷰어 또는 입출력 계통도">
       <button class="tab on" data-view="multiview" role="tab" aria-selected="true"
-              title="2×4 멀티뷰어 — 8채널 실시간 영상 (단축키 1)">
+              title="멀티뷰어 — 실시간 채널 영상 (단축키 1)">
         <svg class="tab-ic" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="2.6" y="4.2" width="8.6" height="6.4" rx="1.4"/>
           <rect x="12.8" y="4.2" width="8.6" height="6.4" rx="1.4"/>
           <rect x="2.6" y="13.4" width="8.6" height="6.4" rx="1.4"/>
           <rect x="12.8" y="13.4" width="8.6" height="6.4" rx="1.4"/>
         </svg>
-        <span class="tab-tx"><b>2×4 멀티뷰어</b><small>8채널 실시간 영상</small></span>
+        <span class="tab-tx"><b id="tab-mv-name">4×2 멀티뷰어</b><small>실시간 채널 영상</small></span>
       </button>
       <button class="tab" data-view="diagram" role="tab" aria-selected="false"
               title="입출력 계통도 — 신호 흐름 도면 (단축키 2)">
@@ -55,8 +55,8 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.6</span>
-      <button class="btn add-src" id="btn-add-source" title="SDI 8채널 밖의 유튜브·RTMP·로컬 파일을 보조 채널로 추가">+ 보조 소스</button>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.7</span>
+      <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
       <button class="btn" id="btn-history" title="장애 이력">이력</button>
@@ -66,6 +66,16 @@
 
   <main id="main">
     <section id="multiview" class="mv" aria-label="채널 멀티뷰어">
+      <div class="mv-bar">
+        <span class="mv-lab"><b>채널 격자</b><em id="mv-count">8채널 · 4×2</em></span>
+        <span class="grid-pick" id="grid-pick" role="group" aria-label="멀티뷰어 격자 선택">
+          <span class="gp-lab">격자</span>
+          <button data-grid="4x2" title="4열×2행 8칸 — 보조 소스는 아래 띠에">4×2</button>
+          <button data-grid="4x3" title="4열×3행 12칸 — 보조 소스까지 같은 크기 타일로">4×3</button>
+          <button data-grid="4x4" title="4열×4행 16칸 — 보조 소스까지 같은 크기 타일로">4×4</button>
+          <button data-grid="auto" title="채널 수에 맞춤 — 8개 이하 4×2 · 9~12개 4×3 · 13~16개 4×4">자동</button>
+        </span>
+      </div>
       <div class="grid" id="grid-main"></div>
       <div class="mv-extra" id="multiview-extra" hidden></div>
     </section>
@@ -78,6 +88,11 @@
           <div class="lane lane-aux" id="lane-aux" hidden></div>
         </div>
         <svg id="links"></svg>
+        <div class="dg-hint" id="dg-hint" hidden>
+          <b>화살표 연결</b>
+          <span>출발 채널 → 도착 채널을 순서대로 클릭하세요</span>
+          <em>ESC 또는 [취소]로 그만두기</em>
+        </div>
         <div class="node" id="node-1" data-ch="1"></div>
         <div class="node" id="node-2" data-ch="2"></div>
         <div class="node sp" id="node-3" data-ch="3"></div>
@@ -89,16 +104,17 @@
       </div>
       <div class="dg-foot">
         <button class="btn" id="btn-edit-diagram"
-                title="네모칸을 끌어 옮기고 모서리로 크기를 바꿉니다 · 채널 두 개를 차례로 눌러 화살표를 잇습니다">계통도 편집</button>
+                title="네모칸을 끌어 옮기고 모서리로 크기를 바꿉니다 · [+ 화살표 연결]로 신호 흐름을 잇습니다">계통도 편집</button>
         <button class="btn" id="btn-diagram-reset"
                 title="옮긴 위치·크기와 직접 이은 화살표를 지우고 기본 2열 계통도로 되돌립니다">기본값 복원</button>
-        <span class="dgb-edit" id="dgb-kind" role="group" aria-label="새 화살표 종류">
-          <button data-kind="main" class="on">주 MAIN</button>
-          <button data-kind="spare">예비 SUB</button>
-        </span>
-        <button class="btn small dgb-edit" id="dgb-flip" disabled title="선택한 화살표를 주 ↔ 예비로 바꿉니다">주↔예비</button>
-        <button class="btn small danger dgb-edit" id="dgb-del" disabled title="선택한 화살표를 지웁니다">화살표 삭제</button>
-        <button class="btn small dgb-edit" id="dgb-clear" disabled title="선택을 풉니다">선택 해제</button>
+        <button class="btn dgb-edit dgb-link" id="dgb-link"
+                title="출발 채널과 도착 채널을 차례로 클릭해 화살표를 그립니다 (기본 실선 · ESC 취소)">+ 화살표 연결</button>
+        <button class="btn dgb-edit" id="dgb-flip" disabled
+                title="선택한 화살표를 실선 ↔ 점선으로 바꿉니다">실선 ↔ 점선</button>
+        <button class="btn danger dgb-edit" id="dgb-del" disabled
+                title="선택한 화살표를 지웁니다">화살표 삭제</button>
+        <button class="btn dgb-edit" id="dgb-cancel" disabled
+                title="화살표 연결·선택을 취소합니다 (ESC)">취소</button>
         <span class="dg-msg" id="dg-msg">편집을 누르면 네모칸을 옮기고 크기를 바꿀 수 있습니다</span>
         <div class="legend" aria-hidden="true">
           <span class="lg ok"><i></i>정상 흐름</span>

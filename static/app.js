@@ -9,6 +9,7 @@ const FAULT_LABEL = { black: '블랙', freeze: '프리즈', nosignal: '무신호
 const S = {
   data: null, settings: null, local: true, readOnly: false,
   view: 'multiview', drawer: null, pending: {}, dl: null, bulkMsg: { text: '', ok: true },
+  grid: 'auto',
 };
 const STORE = { current: '', meta: '', note: '' };
 const canvases = {};   // ch -> [canvas...]
@@ -19,6 +20,47 @@ const timelines = {};  // ch -> [60 segments]
 /* ---------------- 셀·계통도 노드 구성 (기본 8채널 + 보조 소스) ---------------- */
 const BASE_COUNT = 8;
 let chanSig = '';
+
+/* ---------------- 멀티뷰어 격자 (v1.0.7) --------------
+   4×2(기본, 보조 소스는 아래 띠) · 4×3(12칸) · 4×4(16칸) · 자동(채널 수에 맞춤).
+   4×3·4×4에서는 보조 소스(CH9~CH16)도 CH1~CH8과 같은 크기의 타일로 들어간다. */
+const GRID_MODES = ['4x2', '4x3', '4x4', 'auto'];
+
+function gridPlan(count) {
+  const mode = GRID_MODES.includes(S.grid) ? S.grid : 'auto';
+  if (mode === '4x2') return { mode, cols: 4, rows: 2, strip: true };
+  if (mode === '4x3') return { mode, cols: 4, rows: count <= 12 ? 3 : 4, strip: false };
+  if (mode === '4x4') return { mode, cols: 4, rows: 4, strip: false };
+  return { mode: 'auto', cols: 4, rows: count <= 8 ? 2 : count <= 12 ? 3 : 4,
+           strip: count <= BASE_COUNT };
+}
+
+function applyGridPlan(count) {
+  const plan = gridPlan(count);
+  const g = $('#grid-main');
+  if (g) {
+    g.style.setProperty('--cols', plan.cols);
+    g.style.setProperty('--rows', plan.rows);
+    g.dataset.rows = plan.rows;
+  }
+  const em = $('#mv-count');
+  if (em) {
+    const stripTx = (plan.strip && count > BASE_COUNT) ? ' + 보조 띠' : '';
+    em.textContent = `${count}채널 · ${plan.cols}×${plan.rows}${stripTx}`;
+  }
+  const tab = $('#tab-mv-name');
+  if (tab) tab.textContent = `${plan.cols}×${plan.rows} 멀티뷰어`;
+  $$('#grid-pick button').forEach(b => b.classList.toggle('on', b.dataset.grid === plan.mode));
+  return plan;
+}
+
+function setGridMode(mode) {
+  if (!GRID_MODES.includes(mode) || mode === S.grid) return;
+  S.grid = mode;
+  try { localStorage.setItem('sdi.grid', mode); } catch (e) { }
+  chanSig = '';                    // 다음 render에서 타일을 다시 만든다
+  render();
+}
 
 function nodeInner() {
   return `
@@ -40,10 +82,12 @@ function nodeInner() {
 function buildCells(chs) {
   const grid = $('#grid-main');
   const strip = $('#multiview-extra');
+  const plan = applyGridPlan(chs.length);
   grid.innerHTML = '';
   strip.innerHTML = '';
   for (const ch of chs) {
     const extra = ch.ch > BASE_COUNT;
+    const toStrip = extra && plan.strip;
     const el = document.createElement('div');
     el.className = 'cell' + (extra ? ' extra' : '');
     el.id = 'cell-' + ch.ch;
@@ -77,7 +121,7 @@ function buildCells(chs) {
         <div class="i-issue"></div>
         <div class="i-tl"><span class="tl-label">최근 60초</span><div class="tl"></div></div>
       </div>`;
-    (extra ? strip : grid).appendChild(el);
+    (toStrip ? strip : grid).appendChild(el);
     cells[ch.ch] = el;
     canvases[ch.ch] = [el.querySelector('canvas')];
     const tl = $('.tl', el);
@@ -97,7 +141,7 @@ function buildCells(chs) {
       removeExtraChannel(ch.ch, ch.badge);
     });
   }
-  strip.hidden = chs.length <= BASE_COUNT;
+  strip.hidden = !(plan.strip && chs.length > BASE_COUNT);
 }
 
 function buildNodes(chs) {
@@ -127,7 +171,7 @@ function buildNodes(chs) {
 }
 
 function ensureBoards(chs) {
-  const sig = chs.map(c => `${c.ch}:${c.title}`).join('|');
+  const sig = S.grid + '|' + chs.map(c => `${c.ch}:${c.title}`).join('|');
   if (sig === chanSig) return;
   if (Z.ch) closeModal();          // 채널 구성이 바뀌면 확대 화면은 닫는다
   chanSig = sig;
@@ -334,14 +378,14 @@ function renderBanner(inc) {
    편집 모드: 네모칸 끌어 옮기기 · 오른쪽 아래 손잡이로 크기 조절 · 채널 두 개를 차례로
    눌러 화살표 잇기 · 화살표를 눌러 주/예비 전환·삭제. */
 const DG = {
-  editing: false, nodes: {}, edges: [], defaults: null, custom: false, ready: false,
-  selNode: 0, selEdge: -1, kind: 'main', saveTimer: 0, raf: 0,
+  editing: false, connect: false, nodes: {}, edges: [], defaults: null, custom: false, ready: false,
+  selNode: 0, selEdge: -1, saveTimer: 0, raf: 0,
   limits: { min: { w: 0.06, h: 0.08 }, max: { w: 0.60, h: 0.96 }, grid: 0.005 },
 };
 let DGDRAG = null;
 
 const dgBadge = ch => (S.data?.channels || []).find(c => c.ch === ch)?.badge || 'CH' + ch;
-const dgKindTx = k => (k === 'spare' ? '예비' : '주');
+const dgKindTx = k => (k === 'spare' ? '점선' : '실선');
 
 function dgHost() { return $('#dg-canvas'); }
 
@@ -451,10 +495,14 @@ function drawLinks(force) {
     if (e.label) {
       const mx = (ends.a.x + ends.b.x) / 2;
       const my = (ends.a.y + ends.b.y) / 2;
-      const col = level === 'fault' ? '#ff6b6b'
-        : (e.kind === 'spare' ? '#7ee8f5' : '#5cf7b6');
-      parts.push(label(mx, ends.vertical ? my + 4 : my - 8, e.label, col,
-                       ends.vertical ? 'middle' : 'middle'));
+      // 두 칸 사이 간격이 좁으면 글자가 칸을 덮으므로 그리지 않는다(선 종류로 구분).
+      const gap = ends.vertical ? Math.abs(ends.b.y - ends.a.y) : Math.abs(ends.b.x - ends.a.x);
+      const need = String(e.label).length * lfs * 0.68 + 8;
+      if (gap >= need) {
+        const col = level === 'fault' ? '#ff6b6b'
+          : (e.kind === 'spare' ? '#7ee8f5' : '#5cf7b6');
+        parts.push(label(mx, ends.vertical ? my + 4 : my - 8, e.label, col, 'middle'));
+      }
     }
     // 편집 모드에서만 화살표를 누를 수 있게 넓은 투명 선을 덧댄다.
     if (DG.editing) {
@@ -560,14 +608,36 @@ function setDiagramEditing(on) {
   }
   DG.editing = !!on;
   DG.selNode = 0; DG.selEdge = -1;
+  dgConnect(false, true);
   $('#diagram').classList.toggle('editing', DG.editing);
   updateDiagramBar();
   refreshSel();
   drawLinks(true);
   if (DG.editing) {
-    setDgMsg('네모칸을 끌어 옮기고 오른쪽 아래 모서리로 크기를 바꿉니다 · 채널 두 개를 차례로 눌러 화살표를 잇습니다');
+    setDgMsg('네모칸을 끌어 옮기고 오른쪽 아래 모서리로 크기를 바꿉니다 · 화살표는 [+ 화살표 연결]로 잇습니다');
   } else {
     setDgMsg('편집을 끝냈습니다 — 바꾼 배치는 저장되어 있습니다');
+  }
+}
+
+/* 화살표 연결 모드 — [+ 화살표 연결]을 누르면 켜지고, 채널 두 개를 차례로 클릭하면
+   기본 실선 화살표가 그려진다. ESC·[취소]로 그만둔다. */
+function dgConnect(on, quiet) {
+  DG.connect = !!on;
+  DG.selNode = 0;
+  if (DG.connect) DG.selEdge = -1;
+  const dia = $('#diagram');
+  if (dia) dia.classList.toggle('connecting', DG.connect);
+  const hint = $('#dg-hint');
+  if (hint) hint.hidden = !DG.connect;
+  updateDiagramBar();
+  refreshSel();
+  drawLinks(true);
+  if (quiet) return;
+  if (DG.connect) {
+    setDgMsg('출발 채널을 클릭하세요 → 도착 채널을 클릭하면 화살표가 그려집니다 (ESC 취소)');
+  } else {
+    setDgMsg('화살표 연결을 그만뒀습니다');
   }
 }
 
@@ -579,12 +649,16 @@ function updateDiagramBar() {
   }
   const r = $('#btn-diagram-reset');
   if (r) r.classList.toggle('dim', !DG.custom && !DG.editing);
-  $$('#dgb-kind button').forEach(x => x.classList.toggle('on', x.dataset.kind === DG.kind));
+  const link = $('#dgb-link');
+  if (link) {
+    link.classList.toggle('on', DG.connect);
+    link.textContent = DG.connect ? '연결 중 — ESC 취소' : '+ 화살표 연결';
+  }
   const hasEdge = DG.selEdge >= 0 && DG.selEdge < DG.edges.length;
-  const fl = $('#dgb-flip'), de = $('#dgb-del'), cl = $('#dgb-clear');
+  const fl = $('#dgb-flip'), de = $('#dgb-del'), ca = $('#dgb-cancel');
   if (fl) fl.disabled = !hasEdge;
   if (de) de.disabled = !hasEdge;
-  if (cl) cl.disabled = !DG.selNode && !hasEdge;
+  if (ca) ca.disabled = !DG.connect && !DG.selNode && !hasEdge;
 }
 
 function refreshSel() {
@@ -593,19 +667,37 @@ function refreshSel() {
     if (el) el.classList.toggle('sel', DG.editing && Number(key) === DG.selNode);
   }
   const e = DG.selEdge >= 0 ? DG.edges[DG.selEdge] : null;
-  if (DG.selNode) {
-    setDgMsg(`${dgBadge(DG.selNode)} 선택 — 이어 줄 도착 채널을 누르세요 (${dgKindTx(DG.kind)})`);
+  if (DG.connect && DG.selNode) {
+    setDgMsg(`출발 ${dgBadge(DG.selNode)} — 이제 도착 채널을 클릭하세요 (ESC 취소)`);
+  } else if (DG.connect) {
+    setDgMsg('출발 채널을 클릭하세요 → 도착 채널을 클릭하면 화살표가 그려집니다 (ESC 취소)');
+  } else if (DG.selNode) {
+    setDgMsg(`${dgBadge(DG.selNode)} 선택 — 화살표로 이으려면 [+ 화살표 연결]을 누르세요`);
   } else if (e) {
-    setDgMsg(`화살표 ${dgBadge(e.a)} → ${dgBadge(e.b)} · ${dgKindTx(e.kind)}`);
+    setDgMsg(`화살표 ${dgBadge(e.a)} → ${dgBadge(e.b)} 선택 · ${dgKindTx(e.kind)} — 아래 [실선 ↔ 점선]·[화살표 삭제]`);
   }
   updateDiagramBar();
 }
 
 function selectNode(ch) {
   if (!DG.editing) return;
-  if (DG.selNode === ch) { DG.selNode = 0; DG.selEdge = -1; refreshSel(); return; }
+  if (!DG.connect) {                    // 연결 모드가 아니면 고르기만 — 헷갈리지 않게
+    DG.selNode = DG.selNode === ch ? 0 : ch;
+    DG.selEdge = -1;
+    refreshSel();
+    drawLinks(true);
+    return;
+  }
+  if (DG.selNode === ch) { DG.selNode = 0; refreshSel(); return; }
   if (!DG.selNode) { DG.selNode = ch; DG.selEdge = -1; refreshSel(); return; }
-  addEdge(DG.selNode, ch);
+  const from = DG.selNode;
+  addEdge(from, ch);                     // 기본 실선
+  dgConnect(false, true);                // 한 개 이으면 연결 모드를 끝낸다
+  $('#diagram').classList.remove('connecting');
+  const hint = $('#dg-hint');
+  if (hint) hint.hidden = true;
+  updateDiagramBar();
+  setDgMsg(`화살표 ${dgBadge(from)} → ${dgBadge(ch)} 연결됨 (실선) · 바꾸려면 [실선 ↔ 점선], 지우려면 [화살표 삭제]`);
 }
 
 function addEdge(a, b) {
@@ -613,16 +705,15 @@ function addEdge(a, b) {
   const dup = DG.edges.find(e => (e.a === a && e.b === b) || (e.a === b && e.b === a));
   if (dup) {
     DG.selNode = 0; DG.selEdge = DG.edges.indexOf(dup);
-    refreshSel();
+    refreshSel(); drawLinks(true);
     setDgMsg(`이미 연결된 화살표입니다 — ${dgBadge(dup.a)} → ${dgBadge(dup.b)}`);
     return;
   }
-  DG.edges.push({ a, b, kind: DG.kind, label: '' });
+  DG.edges.push({ a, b, kind: 'main', label: '' });
   DG.selNode = 0;
   DG.selEdge = DG.edges.length - 1;
   refreshSel();
   drawLinks(true);
-  setDgMsg(`화살표 추가 ${dgBadge(a)} → ${dgBadge(b)} (${dgKindTx(DG.kind)})`);
   saveDiagramSoon();
 }
 
@@ -630,12 +721,13 @@ function flipEdge() {
   const e = DG.edges[DG.selEdge];
   if (!e) return;
   e.kind = e.kind === 'spare' ? 'main' : 'spare';
-  if (e.label === '' || e.label === 'MAIN' || e.label === '예비') {
-    e.label = e.kind === 'main' ? 'MAIN' : '예비';
+  if (['MAIN', '예비', '실선', '점선'].includes(e.label)) {
+    e.label = e.kind === 'main' ? '실선' : '점선';
   }
   refreshSel();
   drawLinks(true);
   saveDiagramSoon();
+  setDgMsg(`화살표 ${dgBadge(e.a)} → ${dgBadge(e.b)} — ${dgKindTx(e.kind)}으로 바꿨습니다`);
 }
 
 function deleteEdge() {
@@ -652,6 +744,13 @@ function clearSelection() {
   DG.selNode = 0; DG.selEdge = -1;
   refreshSel(); drawLinks(true);
   setDgMsg('선택을 풀었습니다');
+}
+
+/* [취소] — 연결 중이면 연결을, 아니면 선택을 푼다. */
+function cancelPick() {
+  if (DG.connect) { dgConnect(false); return; }
+  if (DGDRAG) dgUp();
+  clearSelection();
 }
 
 /* ---------------- 끌어 옮기기·크기 조절 ---------------- */
@@ -774,10 +873,12 @@ function setView(v) {
   $('#tag-diagram').hidden = v !== 'diagram';
   const n = (S.data?.channels || []).length;
   const extra = Math.max(0, n - BASE_COUNT);
+  const plan = gridPlan(n);
   $('#brand-title').textContent = v === 'diagram'
     ? '주조정실 SDI 입출력 계통도'
     : (extra ? `주조정실 SDI 8채널 + 보조 ${extra} 멀티뷰어` : '주조정실 SDI 8채널 멀티뷰어');
-  $('#tag-multiview').textContent = extra ? `2×4 + 보조 ${extra} · 실시간` : '2×4 · 실시간';
+  $('#tag-multiview').textContent = `${plan.cols}×${plan.rows}`
+    + (extra ? ` + 보조 ${extra} · 실시간` : ' · 실시간');
   $$('#view-tabs .tab').forEach(b => {
     const on = b.dataset.view === v;
     b.classList.toggle('on', on);
@@ -798,7 +899,9 @@ function updateBrand() {
   $('#brand-title').textContent = extra
     ? `주조정실 SDI 8채널 + 보조 ${extra} 멀티뷰어`
     : '주조정실 SDI 8채널 멀티뷰어';
-  $('#tag-multiview').textContent = extra ? `2×4 + 보조 ${extra} · 실시간` : '2×4 · 실시간';
+  const plan = gridPlan(n);
+  $('#tag-multiview').textContent = `${plan.cols}×${plan.rows}`
+    + (extra ? ` + 보조 ${extra} · 실시간` : ' · 실시간');
 }
 
 /* ---------------- 드로어 ---------------- */
@@ -1860,6 +1963,10 @@ function clock() {
 
 async function boot() {
   clock(); setInterval(clock, 1000);
+  try {
+    const g = localStorage.getItem('sdi.grid');
+    if (GRID_MODES.includes(g)) S.grid = g;          // 격자 선택은 이 기기에 기억
+  } catch (e) { }
   await loadSettings();
   await loadDiagram();               // 저장된 배치·화살표를 먼저 받아 첫 화면부터 같은 도면
   await fetchState();
@@ -1874,18 +1981,16 @@ async function boot() {
   $('#btn-history').onclick = () => openDrawer('history');
   $('#btn-settings').onclick = () => openDrawer('settings');
   $('#btn-add-source').onclick = openAddSource;
+  $('#grid-pick').onclick = e => {
+    const b = e.target.closest('button[data-grid]');
+    if (b && b.dataset.grid) setGridMode(b.dataset.grid);
+  };
   $('#btn-edit-diagram').onclick = () => setDiagramEditing(!DG.editing);
   $('#btn-diagram-reset').onclick = resetDiagram;
-  $('#dgb-kind').onclick = e => {
-    const b = e.target.closest('button[data-kind]');
-    if (!b) return;
-    DG.kind = b.dataset.kind;
-    updateDiagramBar();
-    if (DG.selNode) refreshSel();
-  };
+  $('#dgb-link').onclick = () => dgConnect(!DG.connect);
   $('#dgb-flip').onclick = flipEdge;
   $('#dgb-del').onclick = deleteEdge;
-  $('#dgb-clear').onclick = clearSelection;
+  $('#dgb-cancel').onclick = cancelPick;
   $('#links').addEventListener('click', e => {
     const hit = e.target.closest('[data-edge]');
     if (!hit || !DG.editing) return;
@@ -1939,8 +2044,8 @@ async function boot() {
   };
   $$('.dtab').forEach(b => b.onclick = () => switchPanel(b.dataset.panel));
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && DG.editing && (DG.selNode || DG.selEdge >= 0)) {
-      clearSelection(); return;
+    if (e.key === 'Escape' && DG.editing && (DG.connect || DG.selNode || DG.selEdge >= 0)) {
+      cancelPick(); return;
     }
     if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;

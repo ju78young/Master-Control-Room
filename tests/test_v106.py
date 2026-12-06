@@ -51,13 +51,16 @@ def _inside(n: dict) -> bool:
 
 
 # ---------------------------------------------------------------- 0) 버전·문서·화면
-def test_version_is_1_0_6():
-    assert VERSION == "1.0.6"
-    assert 'VERSION = "1.0.6"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
-    assert '"1.0.6"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
+def test_version_is_current():
+    """버전은 한 곳(config.py)만 고치면 설치·정보 파일·릴리즈 노트가 따라온다."""
+    assert VERSION.count(".") == 2
+    assert f'VERSION = "{VERSION}"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
+    assert f'"{VERSION}"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
     info = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
-    assert "filevers=(1, 0, 6, 0)" in info and "'FileVersion', '1.0.6'" in info
-    assert (BASE_DIR / "RELEASE_NOTES_v1.0.6.md").exists()
+    major, minor, patch = (int(x) for x in VERSION.split("."))
+    assert f"filevers=({major}, {minor}, {patch}, 0)" in info
+    assert f"'FileVersion', '{VERSION}'" in info
+    assert (BASE_DIR / f"RELEASE_NOTES_v{VERSION}.md").exists()
 
 
 def test_release_notes_cover_edit_size_and_save():
@@ -78,12 +81,14 @@ def test_readme_lists_v106_assets():
 def test_screen_has_edit_controls_and_js_api_calls():
     html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     for needle in ('id="btn-edit-diagram"', 'id="btn-diagram-reset"', 'id="dg-canvas"',
-                   'id="dgb-kind"', 'id="dgb-flip"', 'id="dgb-del"', 'id="dg-msg"'):
+                   'id="dgb-link"', 'id="dgb-flip"', 'id="dgb-del"', 'id="dgb-cancel"',
+                   'id="dg-msg"', 'id="dg-hint"'):
         assert needle in html, needle
     js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")
     for needle in ("/api/diagram", "loadDiagram", "saveDiagram", "resetDiagram",
                    "node-resize", "orthoPath", "dgDown", "dgMove", "dgUp",
-                   "setDiagramEditing", "selectNode", "addEdge", "deleteEdge", "flipEdge"):
+                   "setDiagramEditing", "selectNode", "addEdge", "deleteEdge", "flipEdge",
+                   "dgConnect"):
         assert needle in js, needle
 
 

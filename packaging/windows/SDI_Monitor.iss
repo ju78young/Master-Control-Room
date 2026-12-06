@@ -4,7 +4,7 @@
 
 #define MyAppName "SDI 주조정실 출력 감시"
 #define MyAppShort "SDI Monitor"
-#define MyAppVersion "1.0.6"
+#define MyAppVersion "1.0.7"
 #define MyAppExe "SDI_Monitor.exe"
 #define MyAppPublisher "울산방송 기술국"
 
@@ -17,6 +17,10 @@ AppPublisher={#MyAppPublisher}
 DefaultDirName={autopf}\{#MyAppShort}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
+; 자동 업데이트 때 이 설치기가 다른 프로그램을 닫거나 다시 띄우지 않는다.
+; (앱은 스크립트가 PID로 기다렸다가 이미 스스로 끝난 뒤에 설치된다)
+CloseApplications=no
+RestartApplications=no
 OutputDir=..\..\dist
 OutputBaseFilename=SDI_Monitor-Setup-v{#MyAppVersion}
 Compression=lzma2/max

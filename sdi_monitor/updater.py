@@ -291,9 +291,15 @@ def parse_sha256sums(text: str) -> dict[str, str]:
 
 
 def download_dir() -> Path:
-    """내려받을 폴더 — 설치 폴더 밖. 임시 폴더 → 홈 순서로 쓸 수 있는 곳."""
-    cands = [Path(tempfile.gettempdir()) / "SDI_Monitor-update",
-             Path.home() / "SDI_Monitor-update"]
+    """내려받을 폴더 — 설치 폴더와 시스템 임시 폴더(%TEMP%) 밖의, 지워지지 않는 곳.
+
+    %TEMP%는 정리 프로그램·재부팅·저장소 센서로 중간에 비워질 수 있고, 일부 백신이
+    실행을 막는다. 업데이터를 다시 받지 않아도 되도록 데이터 폴더(updates)를 먼저 쓰고,
+    그곳이 읽기 전용일 때만 홈, 마지막으로 임시 폴더로 내려간다.
+    """
+    cands = [STORAGE.updates,
+             Path.home() / "SDI_Monitor-update",
+             Path(tempfile.gettempdir()) / "SDI_Monitor-update"]
     for cand in cands:
         try:
             cand.mkdir(parents=True, exist_ok=True)
@@ -303,7 +309,7 @@ def download_dir() -> Path:
             return cand
         except OSError:
             continue
-    return cands[0]
+    return cands[-1]
 
 
 def _safe_name(name: str) -> str:
@@ -432,11 +438,17 @@ def _ps_quote(value) -> str:
 def windows_install_script(kind: str, installer: Path | str, app_dir: Path | str,
                            exe: Path | str, pid: int, version: str,
                            log_path: Path | str | None = None,
-                           zip_path: Path | str | None = None) -> str:
-    """Windows 설치 스크립트(PowerShell) — 앱이 끝난 뒤 설치/교체하고 다시 실행한다."""
+                           zip_path: Path | str | None = None,
+                           work_dir: Path | str | None = None) -> str:
+    """Windows 설치 스크립트(PowerShell) — 앱이 끝난 뒤 설치/교체하고 다시 실행한다.
+
+    앱 **자신의 PID 하나**만 기다린다. 다른 프로그램이나 설치기 자체를 이름으로 찾아
+    닫거나 강제 종료하는 코드는 없다.
+    """
     log = Path(log_path or (STORAGE.runtime / "update.log"))
     setup = str(installer) if kind == "installer" else ""
     zpath = str(zip_path or (installer if kind == "portable" else ""))
+    work = str(work_dir or download_dir())
     return f"""# SDI Monitor 자동 업데이트 — v{version}
 # 앱이 스스로를 덮어쓰지 않도록, 앱이 끝난 뒤에 이 스크립트가 설치·교체하고 다시 엽니다.
 $ErrorActionPreference = 'Continue'
@@ -462,12 +474,17 @@ $exe = {_ps_quote(exe)}
 
 if ($setup -and (Test-Path -LiteralPath $setup)) {{
   Write-Log '설치형: 조용히 설치합니다 (UAC 창이 뜨면 허용을 눌러 주세요)'
+  # 앱 닫기·재시작 옵션 없이 조용히 설치한다 — 설치기가 다른 프로그램을 건드리지 않게.
+  # 앱은 위에서 이미 스스로 끝났다.
   $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList `
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS'
+    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
   Write-Log ("설치 프로그램 종료 코드: {{0}}" -f $p.ExitCode)
 }}
 elseif ($zip -and (Test-Path -LiteralPath $zip)) {{
-  $tmp = Join-Path $env:TEMP ('sdi_update_' + [guid]::NewGuid().ToString('N'))
+  # 압축 풀기도 %TEMP%가 아니라 업데이트 폴더에서 — 정리 프로그램에 지워지지 않게.
+  $work = {_ps_quote(work)}
+  New-Item -ItemType Directory -Force -Path $work | Out-Null
+  $tmp = Join-Path $work ('sdi_update_' + [guid]::NewGuid().ToString('N'))
   Write-Log "포터블: 압축을 풉니다 — $tmp"
   Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
   $src = Join-Path $tmp 'SDI_Monitor'
