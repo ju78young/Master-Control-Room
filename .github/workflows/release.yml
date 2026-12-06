@@ -97,6 +97,18 @@ jobs:
           & $iscc "packaging\windows\SDI_Monitor.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup 실패" }
           Get-ChildItem dist | Format-Table Name, Length
+      - name: SHA-256 목록(SHA256SUMS-windows.txt)
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path sdi_monitor/config.py -Pattern 'VERSION = "([^"]+)"').Matches.Groups[1].Value
+          $files = Get-ChildItem dist -File | Where-Object { $_.Name -like "SDI_Monitor-*v$ver*" -and $_.Name -notlike "*.txt" }
+          if (-not $files) { throw "해시를 만들 빌드 파일이 없습니다" }
+          $lines = $files | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $lines | Set-Content -Encoding ascii "dist/SHA256SUMS-windows.txt"
+          Get-Content "dist/SHA256SUMS-windows.txt"
       - name: 릴리즈 업로드
         shell: bash
         env:
@@ -105,7 +117,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -la dist
-          for f in dist/SDI_Monitor-Setup-v*.exe dist/SDI_Monitor-v*-windows-portable.zip; do
+          for f in dist/SDI_Monitor-Setup-v*.exe dist/SDI_Monitor-v*-windows-portable.zip dist/SHA256SUMS-windows.txt; do
             echo "업로드: $f"
             gh release upload "$TAG" "$f" --clobber
           done
@@ -151,12 +163,16 @@ jobs:
           DMG="dist/SDI_Monitor-v${VER}-macos-arm64.dmg"
           rm -f "$DMG"
           hdiutil create -volname "SDI Monitor" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          shasum -a 256 "$DMG" | awk '{print $1"  "$2}' | sed "s|dist/||" > dist/SHA256SUMS-macos.txt
+          cat dist/SHA256SUMS-macos.txt
           ls -la dist
       - name: 릴리즈 업로드
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" dist/SDI_Monitor-v*-macos-arm64.dmg --clobber
+        run: |
+          gh release upload "$TAG" dist/SDI_Monitor-v*-macos-arm64.dmg --clobber
+          gh release upload "$TAG" dist/SHA256SUMS-macos.txt --clobber
       - uses: actions/upload-artifact@v4
         with:
           name: macos-build

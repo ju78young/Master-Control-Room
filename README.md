@@ -14,6 +14,14 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
+> **v1.0.4** — 화면 위쪽에 **버전 표시(v1.0.4)** 와 **[업데이트 확인]** 버튼을 넣었습니다.
+> GitHub 릴리즈의 새 버전을 찾아 릴리즈 노트·내려받기 진행률을 보여 주고, Windows(설치형·
+> 포터블)와 macOS(.app)에서 앱이 스스로 설치·교체한 뒤 다시 열립니다. 내려받은 파일은
+> SHA-256(없으면 크기)으로 확인하고, macOS는 교체 뒤 `xattr -cr`·`codesign`을 자동으로 다시
+> 해 격리 속성 문제를 없앱니다. 처음 설치 안내는 아래
+> [맥에서 처음 열 때](#맥에서-처음-열-때--손상되었기-때문에-열-수-없습니다)에 있습니다.
+> 자세한 내용은 `RELEASE_NOTES_v1.0.4.md`.
+
 > **v1.0.3** — 입력 선택 화면을 채널별 **입력 종류 한 곳**(테스트 영상 / 로컬 파일 /
 > 유튜브·스트림 URL / SDI 보드)으로 바꿨습니다. 종류에 맞는 칸만 보이고 **[적용]을 눌러야**
 > 반영됩니다. SDI 보드가 감지되지 않으면 그 선택지와 **전체 SDI 보드** 버튼이 비활성됩니다.
@@ -38,14 +46,58 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.3.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.0.3-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.3-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.4.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.0.4-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.4-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
-- macOS는 서명·공증이 없는 배포라 처음 열 때 **우클릭 → 열기**로 한 번 허용해야 합니다.
+- macOS는 서명·공증이 없는 배포라 **처음 한 번은 터미널에서 격리 속성을 풀어야** 합니다.
+  아래 [맥에서 처음 열 때](#맥에서-처음-열-때--손상되었기-때문에-열-수-없습니다)를 그대로 따라 하세요.
 - 설치 확인: `SDI_Monitor.exe --self-check` (자원·라이브러리·데이터 폴더를 점검)
+
+### 맥에서 처음 열 때 — “손상되었기 때문에 열 수 없습니다”
+
+Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.dmg` 안의 앱에는 macOS가
+격리 속성(quarantine)을 붙입니다. **처음 한 번만** 아래를 하면 됩니다.
+
+1. `.dmg`를 열고 **SDI Monitor**를 **응용 프로그램(Applications)** 폴더로 끌어다 놓습니다.
+2. 터미널(Spotlight → “터미널”)을 열고 아래 한 줄을 붙여넣고 Enter:
+
+   ```bash
+   xattr -cr "/Applications/SDI Monitor.app" && codesign --force --deep --sign - "/Applications/SDI Monitor.app"
+   ```
+3. 이후에는 **앱 안의 [업데이트 확인]** 으로 새 버전을 받으면, 앱이 교체 뒤 `xattr`·`codesign`을
+   자동으로 다시 하므로 터미널을 열 필요가 없습니다.
+
+- 앱을 `응용 프로그램` 폴더가 아닌 다른 곳에 두었다면 위 경로만 그 위치로 바꿉니다.
+- 이 명령은 앱에 붙은 격리 표시를 지우고 **로컬(ad-hoc) 서명**을 다시 넣는 것입니다. 다른 파일에는
+  영향을 주지 않습니다.
+- 같은 안내가 앱 안 **업데이트** 창의 “맥(macOS)에서 처음 열 때”에도 접어 두었습니다(명령 복사 버튼 포함).
+
+### 앱에서 자동 업데이트 (v1.0.4~)
+
+화면 오른쪽 위 **v1.0.4** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
+
+![업데이트 창 — 새 버전·릴리즈 노트·내려받기](docs/update_v104.png)
+
+| 단계 | 화면 | 실제 동작 |
+|---|---|---|
+| 1 | **업데이트 확인** | GitHub `ju78young/Master-Control-Room` 최신 릴리즈를 조회해 현재 버전과 비교합니다. |
+| 2 | **내려받기** | OS에 맞는 파일을 임시 폴더에 받고 진행률(%)을 보여 줍니다. SHA-256(또는 크기)을 대조합니다. |
+| 3 | **적용하고 재시작** | 앱이 닫힌 **뒤에** 백그라운드 스크립트가 설치·교체하고 새 버전을 다시 엽니다. |
+
+- **Windows 설치형**: `Setup-v*.exe`를 `/VERYSILENT /CLOSEAPPLICATIONS`로 설치합니다. 화면에
+  **사용자 계정 컨트롤(UAC)** 창이 뜨면 **예**를 눌러 주세요.
+- **Windows 포터블**: `portable.zip`을 풀어 설치 폴더에 덮어쓰고, 설정·클립이 든
+  `SDI_Monitor_Data`는 건드리지 않습니다.
+- **macOS**: `.dmg`를 `hdiutil attach -nobrowse -readonly`로 붙여 `.app`을 `ditto`로 교체합니다.
+  실패하면 백업으로 되돌리고, 성공하면 `xattr -cr` → `codesign --force --deep --sign -` →
+  `hdiutil detach` → `open` 순서로 마무리합니다.
+- 인터넷이 막힌 사내망에서는 “GitHub에 연결하지 못했습니다”라고만 표시하고 감시는 그대로 계속합니다.
+  그때는 릴리즈 페이지에서 파일을 직접 받아 설치하세요.
+- 소스에서 실행 중(`python -m sdi_monitor`)이면 자동 적용은 하지 않고 릴리즈 페이지만 안내합니다.
+- 업데이트 로그: `runtime/update.log` (설치형·앱은 `~/SDI_Monitor_Data/update.log`).
 
 ### 소스에서 실행
 
@@ -285,6 +337,7 @@ python3 -m pytest -q                               # 단위·API·회귀 시험 
 python3 -m pytest tests/test_engine_e2e.py -q      # 8채널 E2E: 장애→판정→클립→텔레그램 (약 25초)
 python3 -m pytest tests/test_regressions.py -q     # v1.0.1 결함 재발 방지 (약 7초)
 python3 -m pytest tests/test_v103.py -q            # v1.0.3 입력·파싱·이력 시험 (약 15초)
+python3 -m pytest tests/test_v104.py -q            # v1.0.4 업데이트(버전·자산·해시·스크립트·API)
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 
@@ -308,6 +361,7 @@ sdi_monitor/
   engine.py       장애 확정·증거·알림·리포트
   recorder.py     링 버퍼·클립·스냅샷·그래프
   notifier.py     텔레그램
+  updater.py      인앱 업데이트(릴리즈 조회·내려받기·SHA-256·설치 스크립트)
   server.py       FastAPI·WebSocket·MJPEG
   sysenv.py       Windows/macOS 차이(FFmpeg·폰트·프로세스)
 static/           PC·모바일 웹 화면

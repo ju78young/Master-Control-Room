@@ -115,6 +115,7 @@ function render() {
   $('#live-dot').style.background = d.summary.fault > 0 ? 'var(--fault)'
     : (d.summary.warn > 0 ? 'var(--warn)' : 'var(--ok)');
   $('#b-time').textContent = (d.server_time || '').slice(11, 19);
+  if (d.version) $('#app-ver').textContent = 'v' + d.version;
 
   for (const ch of d.channels) {
     renderCell(ch);
@@ -1002,6 +1003,179 @@ function closeModal() {
   $('#modal-img').removeAttribute('src');
 }
 
+/* ---------------- 업데이트 (v1.0.4) ----------------
+   서버가 GitHub 릴리즈를 조회하고(/api/update/check), 내려받기 진행률을 알려 주면
+   (/api/update/status) 화면이 그대로 보여 준다. 적용은 조정실 PC(로컬)에서만 된다. */
+const U = { info: null, status: null, timer: null, checking: false };
+
+function updMsg(text, cls) {
+  const el = $('#upd-state');
+  el.className = 'upd-state' + (cls ? ' ' + cls : '');
+  el.textContent = text;
+}
+
+function stopUpdPoll() {
+  if (U.timer) clearInterval(U.timer);
+  U.timer = null;
+}
+
+function startUpdPoll() {
+  stopUpdPoll();
+  U.timer = setInterval(refreshUpdateStatus, 800);
+}
+
+function updKindLabel(ctx) {
+  const names = { installer: '윈도우 설치형', portable: '윈도우 포터블', bundle: 'macOS 앱', source: '소스 실행' };
+  const name = names[ctx?.kind] || ctx?.kind || '';
+  return name + (ctx?.supported ? ' · 자동 적용 가능' : ' · 자동 적용 불가');
+}
+
+async function openUpdate() {
+  $('#upd').hidden = false;
+  $('#upd-cur').textContent = 'v' + (S.data?.version || '');
+  $('#upd-notes').hidden = true;
+  $('#upd-notes').textContent = '';
+  $('#upd-bar').hidden = true;
+  $('#upd-apply').hidden = true;
+  $('#upd-apply').disabled = false;
+  $('#upd-download').disabled = false;
+  $('#upd-ro').hidden = !S.readOnly;
+  try {
+    const j = await (await fetch('/api/update/info', { cache: 'no-store' })).json();
+    $('#upd-kind').textContent = updKindLabel(j.context);
+    if (j.context && !j.context.supported && j.context.reason) {
+      $('#upd-sub').textContent = j.context.reason;
+    }
+  } catch (e) { }
+  await refreshUpdateStatus();
+  if (!U.status || ['idle', 'error', 'checking'].includes(U.status.state)) checkUpdate();
+  else renderUpdateStatus(U.status);
+}
+
+function closeUpdate() {
+  $('#upd').hidden = true;
+  stopUpdPoll();
+}
+
+async function checkUpdate() {
+  if (U.checking) return;
+  U.checking = true;
+  $('#upd-check').disabled = true;
+  updMsg('최신 버전을 확인하는 중…');
+  try {
+    const j = await (await fetch('/api/update/check', { cache: 'no-store' })).json();
+    U.info = j;
+    renderUpdateInfo(j);
+  } catch (e) {
+    updMsg('확인하지 못했습니다 — 서버 연결을 확인하세요.', 'err');
+  } finally {
+    U.checking = false;
+    $('#upd-check').disabled = false;
+  }
+}
+
+function renderUpdateInfo(j) {
+  $('#upd-cur').textContent = 'v' + (j.current || '');
+  if (!j.ok) {
+    updMsg(j.error || '최신 버전을 확인하지 못했습니다.', 'err');
+    return;
+  }
+  $('#upd-latest').textContent = 'v' + j.latest;
+  $('#upd-date').textContent = (j.published || '').slice(0, 10);
+  if (j.page) $('#upd-release').href = j.page;
+  const notes = $('#upd-notes');
+  if (j.notes) { notes.hidden = false; notes.textContent = j.notes; }
+  if (j.has_update) {
+    const a = j.asset || {};
+    const size = a.size ? ` · ${(a.size / 1048576).toFixed(1)}MB` : '';
+    updMsg(`새 버전 v${j.latest} 이 있습니다.` + (a.name ? `\n받을 파일: ${a.name} (${j.install_kind === 'portable' ? '포터블' : (j.install_kind === 'bundle' ? 'macOS' : '설치형')}${size})` : ''), 'ok');
+    $('#upd-download').hidden = !a.url;
+  } else {
+    updMsg(`최신 버전입니다 (v${j.current}).`);
+    $('#upd-download').hidden = true;
+  }
+}
+
+async function downloadUpdate() {
+  $('#upd-download').disabled = true;
+  try {
+    const j = await (await fetch('/api/update/download', { method: 'POST' })).json();
+    if (!j.ok) {
+      updMsg(j.error || '내려받기를 시작하지 못했습니다.', 'err');
+      $('#upd-download').disabled = false;
+      return;
+    }
+    $('#upd-bar').hidden = false;
+    $('#upd-progress').style.width = '0%';
+    $('#upd-pct').textContent = '0%';
+    $('#upd-apply').hidden = true;
+    updMsg('내려받는 중…');
+    startUpdPoll();
+  } catch (e) {
+    updMsg('내려받기를 시작하지 못했습니다 — 서버 연결을 확인하세요.', 'err');
+    $('#upd-download').disabled = false;
+  }
+}
+
+async function refreshUpdateStatus() {
+  try {
+    const j = await (await fetch('/api/update/status', { cache: 'no-store' })).json();
+    U.status = j;
+    renderUpdateStatus(j);
+  } catch (e) { }
+}
+
+function renderUpdateStatus(j) {
+  const bar = $('#upd-bar'), fill = $('#upd-progress'), pct = $('#upd-pct');
+  if (!j) return;
+  if (j.state === 'downloading') {
+    bar.hidden = false;
+    const p = Math.max(0, Math.min(100, j.progress || 0));
+    fill.style.width = p + '%';
+    pct.textContent = `${p.toFixed(0)}%` + (j.total ? ` · ${j.received_text}/${j.total_text}` : '');
+    updMsg(j.message || '내려받는 중…');
+    $('#upd-download').hidden = false;
+    $('#upd-download').disabled = true;
+    startUpdPoll();
+  } else if (j.state === 'ready') {
+    stopUpdPoll();
+    bar.hidden = false; fill.style.width = '100%';
+    pct.textContent = '100% · ' + (j.verified || '확인');
+    updMsg(j.message || '내려받기 완료 — [적용하고 재시작]을 누르세요.', 'ok');
+    $('#upd-download').hidden = true;
+    $('#upd-download').disabled = false;
+    $('#upd-apply').hidden = false;
+  } else if (j.state === 'applying') {
+    stopUpdPoll();
+    updMsg(j.message || '앱을 닫고 새 버전으로 다시 엽니다…', 'ok');
+    $('#upd-apply').disabled = true;
+  } else if (j.state === 'error') {
+    stopUpdPoll();
+    bar.hidden = true;
+    updMsg(j.error || j.message || '오류가 발생했습니다.', 'err');
+    $('#upd-download').disabled = false;
+    $('#upd-download').hidden = false;
+  }
+}
+
+async function applyUpdate() {
+  if (S.readOnly) { updMsg('적용은 조정실 PC에서만 할 수 있습니다.', 'err'); return; }
+  if (!confirm('앱을 닫고 새 버전으로 다시 엽니다. 지금 적용할까요?')) return;
+  $('#upd-apply').disabled = true;
+  try {
+    const j = await (await fetch('/api/update/apply', { method: 'POST' })).json();
+    if (!j.ok) {
+      updMsg(j.error || '적용하지 못했습니다.', 'err');
+      $('#upd-apply').disabled = false;
+      return;
+    }
+    updMsg(j.message || '적용 중… 잠시 뒤 앱이 다시 열립니다.', 'ok');
+  } catch (e) {
+    updMsg('적용하지 못했습니다 — 서버 연결을 확인하세요.', 'err');
+    $('#upd-apply').disabled = false;
+  }
+}
+
 /* ---------------- 설정 로드 ---------------- */
 async function loadSettings() {
   try {
@@ -1043,9 +1217,28 @@ async function boot() {
   $('#scrim').onclick = closeDrawer;
   $('#modal-close').onclick = closeModal;
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+  $('#btn-update').onclick = openUpdate;
+  $('#upd-close').onclick = closeUpdate;
+  $('#upd').onclick = e => { if (e.target.id === 'upd') closeUpdate(); };
+  $('#upd-check').onclick = checkUpdate;
+  $('#upd-download').onclick = downloadUpdate;
+  $('#upd-apply').onclick = applyUpdate;
+  $('#upd-copy').onclick = async () => {
+    const btn = $('#upd-copy'), text = $('#upd-cmd').textContent;
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = '복사됨';
+    } catch (e) {
+      const r = document.createRange();
+      r.selectNodeContents($('#upd-cmd'));
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      btn.textContent = '선택됨 — Ctrl/⌘+C';
+    }
+    setTimeout(() => { btn.textContent = '명령 복사'; }, 1800);
+  };
   $$('.dtab').forEach(b => b.onclick = () => switchPanel(b.dataset.panel));
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeModal(); closeDrawer(); }
+    if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (e.key === '1') setView('multiview');
     if (e.key === '2') setView('diagram');

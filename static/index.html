@@ -54,6 +54,8 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.4</span>
+      <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
       <button class="btn" id="btn-history" title="장애 이력">이력</button>
       <button class="btn" id="btn-settings" title="설정">설정</button>
@@ -114,6 +116,59 @@
   </div>
 </aside>
 <div id="scrim" hidden></div>
+
+<!-- 업데이트 -->
+<div id="upd" hidden>
+  <div class="upd-box">
+    <div class="modal-head">
+      <b>업데이트</b>
+      <span class="upd-sub" id="upd-sub">GitHub 릴리즈에서 새 버전을 확인합니다</span>
+      <button class="x" id="upd-close" aria-label="닫기">×</button>
+    </div>
+    <div class="upd-body">
+      <div class="upd-vers">
+        <div class="upd-ver"><span>지금</span><b id="upd-cur">v-</b><small id="upd-kind"></small></div>
+        <div class="upd-arrow">→</div>
+        <div class="upd-ver new"><span>최신</span><b id="upd-latest">—</b><small id="upd-date"></small></div>
+      </div>
+      <div class="upd-state" id="upd-state">[업데이트 확인]을 누르면 GitHub 릴리즈를 조회합니다.</div>
+      <div class="upd-bar" id="upd-bar" hidden><i id="upd-progress"></i><em id="upd-pct"></em></div>
+      <pre class="upd-notes" id="upd-notes" hidden></pre>
+      <div class="upd-actions">
+        <button class="btn" id="upd-check">업데이트 확인</button>
+        <button class="btn primary" id="upd-download" hidden>내려받기</button>
+        <button class="btn primary" id="upd-apply" hidden>적용하고 재시작</button>
+        <a class="btn" id="upd-release" href="https://github.com/ju78young/Master-Control-Room/releases/latest"
+           target="_blank" rel="noopener">릴리즈 페이지</a>
+        <span class="upd-ro" id="upd-ro" hidden>적용은 조정실 PC에서만 할 수 있습니다</span>
+      </div>
+
+      <details class="upd-help" id="upd-help-mac">
+        <summary>맥(macOS)에서 처음 열 때 — “손상되었기 때문에 열 수 없습니다”</summary>
+        <div class="upd-help-body">
+          <p>서명·공증이 없는 사내 배포라 처음 받은 앱에는 격리 속성이 붙습니다. 아래 한 번만 하면 됩니다.</p>
+          <ol>
+            <li><code>.dmg</code>를 열어 <b>SDI Monitor</b>를 <b>응용 프로그램(Applications)</b> 폴더로 복사</li>
+            <li>터미널을 열고 아래 두 줄을 붙여넣기</li>
+            <li>이후 업데이트부터는 이 화면의 <b>업데이트 확인 → 내려받기 → 적용하고 재시작</b>으로 터미널 없이 됩니다</li>
+          </ol>
+          <pre id="upd-cmd">xattr -cr "/Applications/SDI Monitor.app" && codesign --force --deep --sign - "/Applications/SDI Monitor.app"</pre>
+          <button class="btn small" id="upd-copy">명령 복사</button>
+          <p class="upd-note">앱을 <b>응용 프로그램</b> 폴더가 아닌 곳에 두었다면 경로만 그 위치로 바꿔 주세요.</p>
+        </div>
+      </details>
+      <details class="upd-help">
+        <summary>윈도우 — 설치형·포터블</summary>
+        <div class="upd-help-body">
+          <p><b>설치형</b>은 내려받은 <code>Setup</code> 파일을 조용히 실행합니다. 화면에 <b>사용자 계정 컨트롤(UAC)</b> 창이 뜨면 <b>예</b>를 눌러 주세요.</p>
+          <p><b>포터블</b>(압축을 풀어 쓰는 방식)은 설치 폴더의 파일만 바꾸고, 설정·클립이 든 <code>SDI_Monitor_Data</code>는 그대로 둡니다.</p>
+          <p class="upd-note">적용 중에는 앱이 잠시 닫히고 새 버전으로 다시 열립니다 — 녹화·감시는 새 버전이 뜬 뒤 이어집니다.</p>
+        </div>
+      </details>
+      <div class="upd-log" id="upd-log" hidden></div>
+    </div>
+  </div>
+</div>
 
 <!-- 클립/채널 확대 -->
 <div id="modal" hidden>

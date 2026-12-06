@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 import re
 import struct
+import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,6 +26,7 @@ from .config import (APP_TITLE, CHANNELS, CLIP_DIR, GRAPH_DIR, INPUT_KINDS, RUNT
                      SAMPLES_DIR, SNAP_DIR, STATIC_DIR, VERSION, Config)
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
+from .updater import PAGE_LATEST, UpdateManager
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -36,6 +40,21 @@ def _is_local(request: Request | WebSocket) -> bool:
 
 
 _OWN_IPS = set(all_ips()) | {lan_ip()}
+
+
+def _restart_after_update(engine, delay: float = 1.5) -> None:
+    """업데이트 스크립트를 띄운 뒤 앱을 끝낸다 — 스크립트가 앱 종료를 기다렸다가 교체한다."""
+    time.sleep(delay)
+    try:
+        engine.stop()
+    except Exception:                                        # noqa: BLE001 — 종료는 끝까지
+        pass
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:                                        # noqa: BLE001
+        pass
+    os._exit(0)
 
 
 def create_app(config: Optional[Config] = None) -> FastAPI:
@@ -54,6 +73,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                   docs_url="/api/docs", redoc_url=None)
     app.state.engine = engine
     app.state.config = config
+    updates = UpdateManager(RUNTIME_DIR / "updates")
+    app.state.updates = updates
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -304,6 +325,37 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "applied": res["applied"], "errors": res["errors"],
                 "summary": res["summary"], "warnings": res["warnings"],
                 "warning_text": res.get("warning_text", "")}
+
+    # ---------- 업데이트 ----------
+    @app.get("/api/update/check")
+    def update_check(timeout: float = 8.0) -> dict:
+        """GitHub 최신 릴리즈 조회 — 새 버전·릴리즈 노트·받을 파일."""
+        return updates.check(timeout=max(2.0, min(20.0, float(timeout))))
+
+    @app.get("/api/update/status")
+    def update_status() -> dict:
+        return updates.snapshot()
+
+    @app.get("/api/update/info")
+    def update_info() -> dict:
+        """화면이 여는 즉시 보여 줄 값 — 현재 버전·설치 형태."""
+        snap = updates.snapshot()
+        return {"ok": True, "current": VERSION, "page": PAGE_LATEST,
+                "context": snap["context"], "state": snap["state"]}
+
+    @app.post("/api/update/download")
+    def update_download(request: Request) -> dict:
+        require_control(request)
+        return updates.start_download()
+
+    @app.post("/api/update/apply")
+    def update_apply(request: Request, dry: int = 0) -> dict:
+        """내려받은 파일로 설치·재실행 — 조정실 PC(로컬 화면)에서만."""
+        require_control(request)
+        res = updates.apply(dry_run=bool(dry))
+        if res.get("ok") and not dry:
+            threading.Thread(target=_restart_after_update, args=(engine,), daemon=True).start()
+        return res
 
     # ---------- 텔레그램 ----------
     @app.get("/api/telegram/updates")
