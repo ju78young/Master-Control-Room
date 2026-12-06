@@ -161,6 +161,56 @@ def main() -> int:
             check("윈도우 안내(설치형·포터블·UAC)", "사용자 계정 컨트롤" in win_text
                   and "SDI_Monitor_Data" in win_text)
 
+            # ---- 내려받기 진행률 → 완료 → 적용 (응답을 가로채 화면 동작만 본다)
+            page.route("**/api/update/download*", lambda route: route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps({"ok": True, "state": "downloading"})))
+            state = {"n": 0}
+
+            def status_route(route):
+                state["n"] += 1
+                if state["n"] <= 2:
+                    body = {"state": "downloading", "progress": 42.0, "received": 42_000_000,
+                            "total": 100_991_533, "received_text": "40.1MB", "total_text": "96.3MB",
+                            "message": "내려받는 중 — SDI_Monitor-v1.0.5-macos-arm64.dmg",
+                            "error": "", "verified": "", "context": {"kind": "bundle", "supported": True}}
+                else:
+                    body = {"state": "ready", "progress": 100.0, "received": 100_991_533,
+                            "total": 100_991_533, "received_text": "96.3MB", "total_text": "96.3MB",
+                            "message": "내려받기 완료 — SHA-256 확인 (릴리즈 해시). [적용하고 재시작]을 누르세요.",
+                            "error": "", "verified": "SHA-256 확인 (릴리즈 해시)",
+                            "context": {"kind": "bundle", "supported": True}}
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+
+            page.route("**/api/update/status*", status_route)
+            page.route("**/api/update/apply*", lambda route: route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps({"ok": True, "state": "applying",
+                                 "message": "잠시 뒤 앱이 닫히고 새 버전으로 다시 열립니다."})))
+            page.on("dialog", lambda d: d.accept())
+
+            page.click("#upd-download")
+            page.wait_for_function(
+                "() => (document.querySelector('#upd-pct')?.textContent || '').includes('42')",
+                timeout=8000)
+            check("내려받기 진행률 표시", "42%" in page.inner_text("#upd-pct")
+                  and "40.1MB/96.3MB" in page.inner_text("#upd-pct"), page.inner_text("#upd-pct"))
+
+            page.wait_for_function(
+                "() => document.querySelector('#upd-apply') && !document.querySelector('#upd-apply').hidden",
+                timeout=8000)
+            check("내려받기 완료 → 적용 버튼 표시", page.is_visible("#upd-apply"))
+            check("완료 상태 문구(진행률 100%)", "100%" in page.inner_text("#upd-pct")
+                  and "SHA-256 확인" in page.inner_text("#upd-pct"), page.inner_text("#upd-pct"))
+            page.screenshot(path=str(OUT / "v104_update_ready.png"))
+
+            page.click("#upd-apply")
+            page.wait_for_function(
+                "() => (document.querySelector('#upd-state')?.textContent || '').includes('다시 열립니다')",
+                timeout=8000)
+            check("적용 누르면 재시작 안내", "다시 열립니다" in page.inner_text("#upd-state"),
+                  page.inner_text("#upd-state"))
+
             check("스크립트 오류 없음", not errors, "; ".join(errors)[:200])
             browser.close()
     finally:
