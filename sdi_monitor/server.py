@@ -26,6 +26,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import (APP_TITLE, INPUT_KINDS, MAX_CHANNELS, SAMPLES_DIR, STATIC_DIR, STORAGE,
                      VERSION, Config, open_folder, pointer_path, set_data_dir)
+from . import diagram
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
 from .updater import PAGE_LATEST, UpdateManager
@@ -270,6 +271,40 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             c = config.channel(ch)
             engine._apply_input(ch, c)
         return {"ok": True, "mapped": {str(k): Path(v).name for k, v in mapped.items()}}
+
+    # ---------- 계통도 배치·화살표 (v1.0.6) ----------
+    def _ch_numbers() -> list[int]:
+        return [c["ch"] for c in config.channels()]
+
+    @app.get("/api/diagram")
+    def diagram_get() -> dict:
+        """저장된 계통도 + 기본 배치 — 노드 위치·크기, 화살표(주/예비), 저장 여부."""
+        chs = _ch_numbers()
+        return {"ok": True, "diagram": diagram.load(chs), "default": diagram.default(chs),
+                "limits": diagram.limits(), "channels": chs, "version": VERSION}
+
+    @app.put("/api/diagram")
+    def diagram_put(request: Request, body: dict) -> dict:
+        """화면에서 옮긴 노드 위치·크기와 화살표를 저장한다."""
+        require_control(request)
+        chs = _ch_numbers()
+        body = body or {}
+        nodes = body.get("nodes")
+        if nodes is not None and not isinstance(nodes, dict):
+            raise HTTPException(400, "nodes는 객체여야 합니다")
+        edges = body.get("edges")
+        if edges is not None and not isinstance(edges, list):
+            raise HTTPException(400, "edges는 배열이어야 합니다")
+        return {"ok": True, "diagram": diagram.save(nodes, edges, chs)}
+
+    @app.delete("/api/diagram")
+    def diagram_reset(request: Request) -> dict:
+        """저장된 배치를 지우고 기본 2열 계통도로 되돌린다."""
+        require_control(request)
+        chs = _ch_numbers()
+        diagram.reset()
+        return {"ok": True, "diagram": diagram.load(chs), "default": diagram.default(chs),
+                "limits": diagram.limits(), "channels": chs}
 
     # ---------- 보조 소스 (CH9~CH16) ----------
     @app.post("/api/channels/extras")

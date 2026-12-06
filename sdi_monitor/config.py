@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.0.5"
+VERSION = "1.0.6"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
@@ -179,7 +179,7 @@ def set_data_dir(path: str) -> dict:
     old = STORAGE.root
     copied: list[str] = []
     if target != old.resolve():
-        for name in ("settings.json", "channels.json"):
+        for name in ("settings.json", "channels.json", "diagram.json"):
             src, dst = old / name, target / name
             if src.exists() and not dst.exists():
                 try:

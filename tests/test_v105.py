@@ -59,13 +59,14 @@ def _free_port() -> int:
 
 
 # ---------------------------------------------------------------- 0) 버전·문서
-def test_version_is_1_0_5():
-    assert VERSION == "1.0.5"
-    assert 'VERSION = "1.0.5"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
-    assert '"1.0.5"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
+def test_version_matches_bundle_metadata():
+    assert VERSION.count(".") == 2
+    assert f'VERSION = "{VERSION}"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
+    assert f'"{VERSION}"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
     info = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
-    assert "filevers=(1, 0, 5, 0)" in info and "'FileVersion', '1.0.5'" in info
-    assert (BASE_DIR / "RELEASE_NOTES_v1.0.5.md").exists()
+    ver4 = "(" + ", ".join(VERSION.split(".") + ["0"]) + ")"
+    assert f"filevers={ver4}" in info and f"'FileVersion', '{VERSION}'" in info
+    assert (BASE_DIR / f"RELEASE_NOTES_v{VERSION}.md").exists()
 
 
 def test_release_notes_cover_all_six_items():
@@ -92,7 +93,8 @@ def test_requirements_and_spec_include_certifi_and_pywebview():
 def test_index_has_zoom_audio_and_extra_source_controls():
     html = (BASE_DIR / "static" / "index.html").read_text(encoding="utf-8")
     for needle in ('id="zoom-canvas"', 'id="audio-toggle"', 'id="audio-vol"',
-                   'id="btn-add-source"', 'id="addsrc"', 'id="diagram-extra"'):
+                   'id="btn-add-source"', 'id="addsrc"', 'id="dg-canvas"',
+                   'id="btn-edit-diagram"', 'id="btn-diagram-reset"'):
         assert needle in html, needle
     # 칸 위 이름·칸 아래 요약은 JS가 그린다 — 구조 확인
     js = (BASE_DIR / "static" / "app.js").read_text(encoding="utf-8")

@@ -4,7 +4,7 @@
 
 #define MyAppName "SDI 주조정실 출력 감시"
 #define MyAppShort "SDI Monitor"
-#define MyAppVersion "1.0.5"
+#define MyAppVersion "1.0.6"
 #define MyAppExe "SDI_Monitor.exe"
 #define MyAppPublisher "울산방송 기술국"
 

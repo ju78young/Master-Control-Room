@@ -105,8 +105,97 @@ def first_break(bad: set[int]) -> tuple[int, tuple[int, ...]]:
     return -1, ()
 
 
-def judge(trigger: int, label: str, states: dict[int, str]) -> Verdict:
-    """trigger 채널의 이상을 8채널 상태와 대조해 원인 구간·1차 조치를 낸다."""
+# 기본 계통도 화살표 — diagram.DEFAULT_EDGES와 같은 연결(시험으로 대조한다).
+DEFAULT_PAIRS: tuple[tuple[int, int], ...] = (
+    (1, 2), (2, 3), (2, 4), (3, 5), (4, 6), (5, 7), (6, 8), (7, 8),
+)
+
+
+def _parents(edges) -> dict[int, set[int]]:
+    """도착 채널 → 출발 채널들(사용자가 편집한 화살표)."""
+    out: dict[int, set[int]] = {}
+    for e in edges or ():
+        try:
+            a, b = int(e["a"]), int(e["b"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if a != b:
+            out.setdefault(b, set()).add(a)
+    return out
+
+
+def ancestors(ch: int, parents: dict[int, set[int]]) -> set[int]:
+    """상류 전체 — 화살표를 거슬러 올라가며 만나는 채널."""
+    seen: set[int] = set()
+    stack = list(parents.get(ch, ()))
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur == ch:
+            continue
+        seen.add(cur)
+        stack.extend(parents.get(cur, ()))
+    return seen
+
+
+def _depth(ch: int, parents: dict[int, set[int]], memo: dict[int, int] | None = None,
+           visiting: set[int] | None = None) -> int:
+    """상류에서 몇 단계 떨어졌는가 — 고리가 있으면 그 자리에서 끊는다."""
+    memo = memo if memo is not None else {}
+    if ch in memo:
+        return memo[ch]
+    visiting = visiting or set()
+    if ch in visiting:
+        return 0
+    visiting.add(ch)
+    ups = parents.get(ch) or ()
+    d = 0 if not ups else 1 + max(_depth(p, parents, memo, visiting) for p in ups)
+    visiting.discard(ch)
+    memo[ch] = d
+    return d
+
+
+def judge_graph(trigger: int, label: str, states: dict[int, str], edges) -> Verdict:
+    """사용자가 편집한 계통도 화살표로 원인 구간을 찾는다.
+
+    이상 채널 중 **상류에 이상이 없는 첫 채널**(=신호가 처음 끊긴 지점)을 원인으로 본다.
+    상류의 정상 여부를 화살표로 판단하므로, 화살표를 새로 이으면 그 연결이 판정에 바로
+    반영된다. 기본 화살표 그대로면 judge()가 기존 STAGES 판정을 쓴다(이 함수는 부르지 않음).
+    """
+    bad = {ch for ch, s in states.items() if s != "ok"}
+    if not bad:
+        return Verdict("이상 없음", "전 채널 정상", "정상 감시 유지",
+                       chain_text(states), "정상")
+    parents = _parents(edges)
+    memo: dict[int, int] = {}
+    roots = [ch for ch in bad if not (ancestors(ch, parents) & bad)]
+    if not roots:                       # 고리만 남은 경우 — 번호 순서로 물러난다
+        roots = sorted(bad)
+    roots.sort(key=lambda c: (_depth(c, parents, memo), c))
+    root = roots[0]
+    others = sorted(bad - {root})
+
+    if root in DEFAULT_ACTION:
+        cause, note, action = DEFAULT_ACTION[root]
+        rule = f"계통도 연결 기준 — 상류 정상 다음 {_ranges([root])}부터 이상"
+    else:
+        cause = f"CH{root} 입력 구간"
+        note = "보조 소스 입력 이상 — 상류에 연결된 채널은 정상"
+        action = "보조 소스 주소·회선·파일과 입력 상태 확인"
+        rule = f"계통도 연결 기준 — {_ranges([root])} 입력 단독"
+    if others:
+        note = f"복수 지점 이상({_ranges(sorted(bad))}) — {note}"
+    if len(roots) > 1:
+        note = f"{note} · 상류가 끊긴 곳 {_ranges(roots)}"
+    return Verdict(cause, note, action, chain_text(states), rule)
+
+
+def judge(trigger: int, label: str, states: dict[int, str], edges=None) -> Verdict:
+    """trigger 채널의 이상을 8채널 상태와 대조해 원인 구간·1차 조치를 낸다.
+
+    edges를 주면(사용자가 편집한 계통도) 그 연결로 상류를 따진다. 없으면 계획서 계통 순서.
+    """
+    if edges:
+        return judge_graph(trigger, label, states, edges)
     bad = {ch for ch, s in states.items() if s != "ok"}
     if not bad:
         return Verdict("이상 없음", "전 채널 정상", "정상 감시 유지",

@@ -55,7 +55,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.5</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.6</span>
       <button class="btn add-src" id="btn-add-source" title="SDI 8채널 밖의 유튜브·RTMP·로컬 파일을 보조 채널로 추가">+ 보조 소스</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
@@ -71,12 +71,13 @@
     </section>
 
     <section id="diagram" class="diagram" hidden>
-      <div class="dg-lanes" aria-hidden="true">
-        <div class="lane lane-main"></div>
-        <div class="lane lane-spare"></div>
-      </div>
-      <svg id="links"></svg>
-      <div class="dg-grid">
+      <div class="dg-canvas" id="dg-canvas">
+        <div class="dg-lanes" aria-hidden="true">
+          <div class="lane lane-main"></div>
+          <div class="lane lane-spare"></div>
+          <div class="lane lane-aux" id="lane-aux" hidden></div>
+        </div>
+        <svg id="links"></svg>
         <div class="node" id="node-1" data-ch="1"></div>
         <div class="node" id="node-2" data-ch="2"></div>
         <div class="node sp" id="node-3" data-ch="3"></div>
@@ -87,7 +88,18 @@
         <div class="node wide" id="node-8" data-ch="8"></div>
       </div>
       <div class="dg-foot">
-        <div class="dg-extra" id="diagram-extra" hidden></div>
+        <button class="btn" id="btn-edit-diagram"
+                title="네모칸을 끌어 옮기고 모서리로 크기를 바꿉니다 · 채널 두 개를 차례로 눌러 화살표를 잇습니다">계통도 편집</button>
+        <button class="btn" id="btn-diagram-reset"
+                title="옮긴 위치·크기와 직접 이은 화살표를 지우고 기본 2열 계통도로 되돌립니다">기본값 복원</button>
+        <span class="dgb-edit" id="dgb-kind" role="group" aria-label="새 화살표 종류">
+          <button data-kind="main" class="on">주 MAIN</button>
+          <button data-kind="spare">예비 SUB</button>
+        </span>
+        <button class="btn small dgb-edit" id="dgb-flip" disabled title="선택한 화살표를 주 ↔ 예비로 바꿉니다">주↔예비</button>
+        <button class="btn small danger dgb-edit" id="dgb-del" disabled title="선택한 화살표를 지웁니다">화살표 삭제</button>
+        <button class="btn small dgb-edit" id="dgb-clear" disabled title="선택을 풉니다">선택 해제</button>
+        <span class="dg-msg" id="dg-msg">편집을 누르면 네모칸을 옮기고 크기를 바꿀 수 있습니다</span>
         <div class="legend" aria-hidden="true">
           <span class="lg ok"><i></i>정상 흐름</span>
           <span class="lg warn"><i></i>주의</span>

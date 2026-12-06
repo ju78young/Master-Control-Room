@@ -56,6 +56,8 @@ b{font-weight:700}
 .btn:hover{background:#152130;border-color:#33465a;color:#fff}
 .btn.danger{border-color:#5a2024;color:#ffb3b4;background:#180c0e}
 .btn.small{padding:3px 8px;font-size:10px}
+.btn:disabled{opacity:.45;cursor:default}
+.btn:disabled:hover{background:#0d141b;border-color:var(--line2);color:#c6d3df}
 .ro-pill{font-size:10px;color:#ffd27a;border:1px solid #4a3a14;background:#1a1408;border-radius:10px;padding:2px 8px}
 
 /* ---------- 멀티뷰어 ---------- */
@@ -131,48 +133,31 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .cell.fault .badge{animation:blink 1s steps(2,start) infinite}
 @keyframes blink{50%{opacity:.25}}
 
-/* ---------- 계통도 ----------
-   네모칸(영상+좌우 세로 레벨 미터) / 칸 위: 채널명 / 칸 아래: 설명·상태 /
-   장애일 때만 칸 중앙에 에러 배지. 주 계통은 곧은 선, 높이가 다른 곳만 둥글게 꺾는다. */
+/* ---------- 계통도 (v1.0.6 — 자유 배치·편집) ----------
+   노드(네모칸)는 캔버스 안에서 비율 좌표(left/top/width/height %)로 놓인다.
+   편집 모드에서 끌어 옮기고, 오른쪽 아래 손잡이로 크기를 바꾼다.
+   칸 안은 영상 + 좌우 세로 레벨 미터, 칸 위는 이름, 칸 아래는 설명·상태,
+   장애일 때만 칸 중앙에 에러 배지. */
 .diagram{flex:1;min-height:0;position:relative;display:flex;flex-direction:column;
-  justify-content:center;padding:8px 10px 6px;gap:6px}
-.dg-lanes{position:absolute;inset:8px 10px 6px;pointer-events:none;z-index:0}
+  padding:6px 8px 4px;gap:4px}
+.dg-canvas{position:relative;flex:1 1 auto;min-height:0}
+.dg-lanes{position:absolute;inset:0;pointer-events:none;z-index:0}
 .diagram .lane{position:absolute;left:2px;right:2px;border-radius:8px}
 .lane-main{top:0;height:calc(50% - 4px);background:linear-gradient(90deg,#0d1b17cc,#0a141b00 58%);
   border-top:1px solid #143328}
 .lane-spare{bottom:0;height:calc(50% - 4px);background:linear-gradient(90deg,#191307b3,#0a141b00 58%);
   border-bottom:1px solid #302509}
-.dg-grid{flex:0 0 auto;min-height:0;position:relative;z-index:2;display:grid;
-  grid-template-columns:
-    minmax(0,1fr) 46px minmax(0,1fr) 46px minmax(0,1fr) 46px minmax(0,1.12fr) 46px minmax(0,1.06fr);
-  grid-template-rows:auto auto;
-  align-content:center;
-  gap:18px 0}
-#node-1{grid-area:1/1/2/2}
-#node-2{grid-area:1/3/2/4}
-#node-3{grid-area:2/3/3/4}
-#node-4{grid-area:1/5/2/6}
-#node-5{grid-area:2/5/3/6}
-#node-6{grid-area:1/7/2/8}
-#node-7{grid-area:2/7/3/8}
-#node-8{grid-area:1/9/3/10}
-#links{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}
-.legend{position:static;margin-left:auto;flex:0 0 auto;z-index:3;display:flex;gap:12px;align-items:center;
-  font-size:10px;color:#93a5b4;background:#070b0fdd;border:1px solid #1b2833;border-radius:20px;
-  padding:3px 11px;pointer-events:none}
-.legend .lg{display:flex;align-items:center;gap:5px;font-weight:700}
-.legend i{display:inline-block;width:16px;height:3px;border-radius:2px}
-.legend .ok i{background:#2ff0a3;box-shadow:0 0 8px #2ff0a3aa}
-.legend .warn i{background:#ffc53d}
-.legend .fault i{background:#ff3b3b;box-shadow:0 0 8px #ff3b3baa}
-@keyframes flowDash{to{stroke-dashoffset:-36}}
-.link-pulse{animation:flowDash .9s linear infinite}
-@media (prefers-reduced-motion:reduce){.link-pulse{animation:none}}
+/* 보조 소스 입력 띠 — 저장된 기본 배치의 아래 28% 자리 */
+.lane-aux{top:70.5%;height:calc(29.5% - 1px);background:linear-gradient(90deg,#0b1a24cc,#0a141b00 52%);
+  border-top:1px solid #172b38}
+#links{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;overflow:visible}
+#links .edge-hit{pointer-events:none}
+.diagram.editing #links .edge-hit{pointer-events:stroke;cursor:pointer}
 
-/* 노드 = 칸 위 이름 + 네모칸 + 칸 아래 요약 */
-.node{position:relative;display:flex;flex-direction:column;justify-content:center;gap:3px;
-  min-height:0;max-height:100%;overflow:hidden;background:none;border:none;padding:0;
-  z-index:2;cursor:pointer}
+/* 노드 = 칸 위 이름 + 네모칸 + 칸 아래 요약 — 캔버스 안 절대 위치 */
+.node{position:absolute;display:flex;flex-direction:column;justify-content:center;gap:3px;
+  min-width:0;min-height:0;background:none;border:none;padding:0;z-index:2;cursor:pointer;
+  touch-action:none}
 .node-top{display:flex;align-items:center;gap:6px;font-size:11.5px;min-width:0;padding:0 2px;
   line-height:1.25}
 .node-top .title{font-weight:800;color:#eaf4ff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -180,11 +165,9 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   margin-left:auto;flex:0 0 auto}
 .node-top .role.spare{background:#d8b26a}
 .node-top .role.aux{background:#7fa9e6}
-.node-box{position:relative;display:flex;align-items:stretch;gap:4px;flex:0 0 auto;
-  height:clamp(92px,20vh,196px);max-height:100%;
-  background:linear-gradient(180deg,#0a1017,#070b0f);border:1px solid #23303c;border-radius:5px;
-  padding:5px;box-shadow:0 3px 12px #0006}
-#node-8 .node-box{height:clamp(104px,24vh,232px)}
+.node-box{position:relative;display:flex;align-items:stretch;gap:4px;flex:1 1 auto;
+  min-height:0;background:linear-gradient(180deg,#0a1017,#070b0f);border:1px solid #23303c;
+  border-radius:5px;padding:5px;box-shadow:0 3px 12px #0006;overflow:hidden}
 .node.warn .node-box{border-color:#6a5518}
 .node.fault .node-box{border-color:#9a2b2f;box-shadow:0 0 0 1px #9a2b2f66,0 0 18px #ff4d4f26 inset}
 .node.sp .node-box{border-style:dashed;background:#0b0906}
@@ -214,14 +197,46 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .node-err.amber{background:rgba(122,90,10,.94);border-color:#ffc53d;color:#fff6d8}
 .node.fault .badge{animation:blink 1s steps(2,start) infinite}
 
-/* 보조 소스(CH9~) 띠 — 주 계통도와 섞지 않고 아래에 따로 */
-.dg-foot{flex:0 0 auto;display:flex;align-items:center;gap:12px;padding-top:5px;
-  border-top:1px solid #17222c;min-height:24px}
-.dg-extra{flex:1 1 auto;display:flex;align-items:stretch;gap:8px;overflow-x:auto;padding:0}
-.dg-extra .extra-node{flex:0 0 196px;height:132px;justify-content:center}
-.dg-extra .extra-node .node-box{height:86px}
-.dg-extra .extra-node .node-bot .node-sub{display:none}
-.dg-extra .extra-node .node-bot .node-state{max-width:100%}
+/* 편집 모드 — 테두리·손잡이·선택 */
+.diagram.editing .node{cursor:grab;user-select:none}
+.diagram.editing .node.drag{cursor:grabbing}
+.diagram.editing .node::after{content:'';position:absolute;inset:-3px;border:1px dashed #33576a;
+  border-radius:7px;pointer-events:none}
+.diagram.editing .node.sel::after{border:2px solid #5fe0ff;
+  box-shadow:0 0 0 1px #5fe0ff55,0 0 20px #5fe0ff33}
+.diagram.editing .node.drag::after{border-color:#5fe0ff}
+.node-resize{display:none;position:absolute;right:-5px;bottom:-5px;width:15px;height:15px;
+  border-radius:3px;background:#0b1620;border:1px solid #5fe0ff;box-shadow:0 0 7px #5fe0ff66;
+  cursor:nwse-resize;z-index:6}
+.diagram.editing .node-resize{display:block}
+
+/* 아래 편집 막대 — 편집·기본값 복원·선택 정보·범례 */
+.dg-foot{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding-top:4px;
+  border-top:1px solid #17222c;min-height:30px;z-index:3}
+.dg-foot .dgb-edit{display:none}
+.diagram.editing .dg-foot .dgb-edit{display:inline-flex;align-items:center}
+#btn-edit-diagram.on{border-color:#2f89a8;background:#0d2531;color:#eafaff;
+  box-shadow:0 0 0 1px #2f89a855}
+#btn-diagram-reset.dim{opacity:.55}
+.dg-msg{flex:1 1 auto;min-width:0;font-size:10px;color:#7f8f9d;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;padding:0 4px}
+.dg-msg.bad{color:#ff9a9b}
+.dg-msg.saved{color:#6fe0a8}
+#dgb-kind{gap:2px;border:1px solid var(--line2);border-radius:6px;padding:2px;background:#05080b}
+#dgb-kind button{font-size:10px;padding:2px 7px;border-radius:4px;color:#93a5b4}
+#dgb-kind button.on{background:#123040;color:#eafaff;box-shadow:inset 0 0 0 1px #2f89a8}
+.legend{position:static;margin-left:auto;flex:0 0 auto;z-index:3;display:flex;gap:12px;align-items:center;
+  font-size:10px;color:#93a5b4;background:#070b0fdd;border:1px solid #1b2833;border-radius:20px;
+  padding:3px 11px;pointer-events:none}
+.legend .lg{display:flex;align-items:center;gap:5px;font-weight:700}
+.legend i{display:inline-block;width:16px;height:3px;border-radius:2px}
+.legend .ok i{background:#2ff0a3;box-shadow:0 0 8px #2ff0a3aa}
+.legend .warn i{background:#ffc53d}
+.legend .fault i{background:#ff3b3b;box-shadow:0 0 8px #ff3b3baa}
+@keyframes flowDash{to{stroke-dashoffset:-36}}
+.link-pulse{animation:flowDash .9s linear infinite}
+@media (prefers-reduced-motion:reduce){.link-pulse{animation:none}}
+
 /* ---------- 하단 배너 ---------- */
 .banner{
   flex:0 0 auto;display:flex;align-items:center;gap:12px;padding:7px 14px;min-height:50px;
@@ -337,12 +352,7 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 
 /* ---------- 태블릿/스몰노트북 ---------- */
 @media (max-width:1100px){
-  .dg-grid{grid-template-columns:
-    minmax(0,1fr) 26px minmax(0,1fr) 26px minmax(0,1fr) 26px minmax(0,1.1fr) 26px minmax(0,1fr);
-    gap:14px 0}
   .diagram{padding:6px 6px 4px}
-  .node-box{height:clamp(70px,15vh,128px)}
-  #node-8 .node-box{height:clamp(78px,16vh,140px)}
   .node-top{font-size:10.5px}
   .node-bot{font-size:8.5px}
   .brand b{font-size:12px}
@@ -398,19 +408,17 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   .b-time{display:none}
   .btn.small{padding:2px 6px;font-size:9px}
   .diagram{padding:4px}
-  .dg-grid{gap:8px 0;grid-template-columns:
-      minmax(0,1fr) 16px minmax(0,1fr) 16px minmax(0,1fr) 16px minmax(0,1.1fr) 16px minmax(0,1fr)}
   .node-top{font-size:9px;gap:4px}
   .node-top .role{display:none}
-  .node-box{height:clamp(56px,15vh,96px);padding:3px;gap:2px}
-  #node-8 .node-box{height:clamp(60px,16vh,110px)}
+  .node-box{padding:3px;gap:2px}
   .vm{width:8px}
   .vm .vm-track{width:5px}
   .vm span{display:none}
   .node-bot{font-size:8px}
   .node-bot .node-state{font-size:7.5px}
-  .dg-extra .extra-node{flex-basis:150px;height:104px}
-  .dg-extra .extra-node .node-box{height:64px}
+  .dg-msg{display:none}
+  .dg-foot{gap:4px;min-height:26px}
+  .btn.small{padding:2px 5px}
   .drawer{width:100%}
 }
 /* ---------- 모바일: 2열/1열 ---------- */
@@ -437,16 +445,15 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   .banner{position:sticky;bottom:0;font-size:11px;min-height:56px}
   .diagram{display:block;padding:4px;flex:0 0 auto}
   .dg-lanes{display:none}
-  .dg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;
-    grid-auto-rows:auto;align-content:start;gap:8px}
-  .dg-grid>.node{grid-area:auto!important;align-self:stretch;height:auto}
+  .dg-canvas{display:flex;flex-direction:column;gap:8px;flex:0 0 auto}
+  .dg-canvas>.node{position:static;left:auto!important;top:auto!important;
+    width:auto!important;height:auto!important;align-self:stretch}
   #links{display:none}
-  .node-box{height:auto;aspect-ratio:16/9}
+  .node-box{height:auto;aspect-ratio:16/9;flex:0 0 auto}
   .node-canvas{height:100%}
   .node-bot{font-size:9px}
-  .dg-extra{flex-wrap:wrap;overflow:visible}
-  .dg-extra .extra-node{flex:1 1 46%;height:auto}
-  .dg-extra .extra-node .node-box{height:auto;aspect-ratio:16/9}
+  .dg-foot .legend{display:none}
+  .dg-foot{flex-wrap:wrap}
   .drawer{width:100%;max-width:100%}
 }
 @media (max-width:380px){

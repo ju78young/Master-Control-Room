@@ -33,7 +33,8 @@ function nodeInner() {
       <div class="vm right" title="R 채널 레벨"><div class="vm-track"><i></i></div><span>R</span></div>
       <div class="node-err" hidden></div>
     </div>
-    <div class="node-bot"><span class="node-sub"></span><span class="node-state"></span></div>`;
+    <div class="node-bot"><span class="node-sub"></span><span class="node-state"></span></div>
+    <div class="node-resize" title="끌어서 크기 조절" aria-hidden="true"></div>`;
 }
 
 function buildCells(chs) {
@@ -100,29 +101,29 @@ function buildCells(chs) {
 }
 
 function buildNodes(chs) {
-  const box = $('#diagram-extra');
-  box.innerHTML = '';
+  // 보조 소스도 주 계통도와 같은 캔버스에 놓는다 — 편집 모드에서 자유롭게 옮기고 잇는다.
+  const host = $('#dg-canvas');
+  const keep = new Set(chs.map(c => c.ch));
   for (const ch of chs) {
-    let el;
-    if (ch.ch <= BASE_COUNT) {
-      el = document.getElementById('node-' + ch.ch);
-      if (!el) continue;
-      el.innerHTML = nodeInner();
-    } else {
+    let el = document.getElementById('node-' + ch.ch);
+    if (!el) {
       el = document.createElement('div');
-      el.className = 'node extra-node';
       el.id = 'node-' + ch.ch;
-      el.dataset.ch = ch.ch;
-      el.innerHTML = nodeInner();
-      box.appendChild(el);
+      host.appendChild(el);
     }
+    el.className = 'node' + (ch.ch === 3 ? ' sp' : '') + (ch.ch > BASE_COUNT ? ' extra-node' : '');
+    el.dataset.ch = ch.ch;
+    el.innerHTML = nodeInner();
     nodes[ch.ch] = el;
     (canvases[ch.ch] = canvases[ch.ch] || []).push(el.querySelector('canvas'));
-    el.addEventListener('click', () => openLive(ch.ch));
+    if (!el._wired) { el._wired = true; wireNode(el, ch.ch); }
   }
-  const extras = chs.filter(c => c.ch > BASE_COUNT);
-  box.hidden = extras.length === 0;
-  box.classList.toggle('many', extras.length > 4);
+  for (const key of Object.keys(nodes)) {
+    if (!keep.has(Number(key))) { nodes[key].remove(); delete nodes[key]; }
+  }
+  const aux = $('#lane-aux');
+  if (aux) aux.hidden = chs.length <= BASE_COUNT;   // 보조 소스가 있을 때만 입력 띠 배경
+  layoutNodes();
 }
 
 function ensureBoards(chs) {
@@ -244,7 +245,9 @@ function renderNode(ch) {
   if (!nd) return;
   const p = primaryIssue(ch);
   nd.className = 'node ' + ch.status + (ch.ch === 3 ? ' sp' : '')
-    + (ch.ch > BASE_COUNT ? ' extra-node' : '');
+    + (ch.ch > BASE_COUNT ? ' extra-node' : '')
+    + (DG.editing && DG.selNode === ch.ch ? ' sel' : '')
+    + (DGDRAG && DGDRAG.ch === ch.ch ? ' drag' : '');
   nd.style.setProperty('--st', ST_COLOR[ch.status]);
   $('.badge', nd).textContent = ch.badge;
   const ttl = $('.title', nd);
@@ -325,38 +328,65 @@ function renderBanner(inc) {
   else btn.hidden = true;
 }
 
-/* ---------------- 계통도 연결선 ---------------- */
-function anchor(el, side, host, frac) {
-  const r = el.getBoundingClientRect();
-  const h = host.getBoundingClientRect();
-  const p = { x: r.left - h.left, y: r.top - h.top, w: r.width, h: r.height };
-  const f = frac == null ? 0.5 : frac;
-  if (side === 'r') return { x: p.x + p.w, y: p.y + p.h * f };
-  if (side === 'l') return { x: p.x, y: p.y + p.h * f };
-  if (side === 'b') return { x: p.x + p.w * f, y: p.y + p.h };
-  return { x: p.x + p.w * f, y: p.y };
+/* ---------------- 계통도 배치·연결·편집 (v1.0.6) ----------------
+   노드 위치(x·y)와 크기(w·h)는 캔버스 대비 비율(0~1)로 /api/diagram에 저장한다 —
+   창 크기·해상도가 달라도 같은 배치가 나오고, 새로고침·재실행·사내망 접속에서도 유지된다.
+   편집 모드: 네모칸 끌어 옮기기 · 오른쪽 아래 손잡이로 크기 조절 · 채널 두 개를 차례로
+   눌러 화살표 잇기 · 화살표를 눌러 주/예비 전환·삭제. */
+const DG = {
+  editing: false, nodes: {}, edges: [], defaults: null, custom: false, ready: false,
+  selNode: 0, selEdge: -1, kind: 'main', saveTimer: 0, raf: 0,
+  limits: { min: { w: 0.06, h: 0.08 }, max: { w: 0.60, h: 0.96 }, grid: 0.005 },
+};
+let DGDRAG = null;
+
+const dgBadge = ch => (S.data?.channels || []).find(c => c.ch === ch)?.badge || 'CH' + ch;
+const dgKindTx = k => (k === 'spare' ? '예비' : '주');
+
+function dgHost() { return $('#dg-canvas'); }
+
+function dgRectOf(el, host) {
+  const r = el.getBoundingClientRect(), h = host.getBoundingClientRect();
+  return { x: r.left - h.left, y: r.top - h.top, w: r.width, h: r.height };
 }
-/* 주 계통은 직선, 높이가 다른 곳만 둥근 꺾임 — 선이 카드에 묻히지 않게 정리한다. */
-function linkPath(a, b, vertical) {
-  if (vertical) return `M${a.x},${a.y} L${b.x},${b.y}`;
-  const dy = b.y - a.y;
-  if (Math.abs(dy) < 1.5) return `M${a.x},${a.y} L${b.x},${b.y}`;
-  const mx = a.x + Math.max(22, (b.x - a.x) * 0.5);
-  const sgn = dy > 0 ? 1 : -1;
-  const r = Math.max(4, Math.min(10, Math.abs(dy) / 2, b.x - mx - 2, mx - a.x - 2));
-  return `M${a.x},${a.y} L${mx - r},${a.y} Q${mx},${a.y} ${mx},${a.y + sgn * r}` +
-         ` L${mx},${b.y - sgn * r} Q${mx},${b.y} ${mx + r},${b.y} L${b.x},${b.y}`;
+function dgBoxOf(el, host) {
+  return dgRectOf(el.querySelector('.node-box') || el, host);
 }
-const EDGES = [
-  { a: 1, b: 2, dir: 'h', kind: 'main', label: 'MAIN', ly: -14 },
-  { a: 2, b: 3, dir: 'v', kind: 'spare', label: '예비', lx: 12 },
-  { a: 2, b: 4, dir: 'h', kind: 'main' },
-  { a: 3, b: 5, dir: 'h', kind: 'spare' },
-  { a: 4, b: 6, dir: 'h', kind: 'main' },
-  { a: 5, b: 7, dir: 'h', kind: 'spare' },
-  { a: 6, b: 8, dir: 'h', kind: 'main', y2: 0.32 },
-  { a: 7, b: 8, dir: 'h', kind: 'main', y2: 0.68 },
-];
+
+/* 곧은 선 + 둥근 꺾임 — 노드를 어디로 옮겨도 읽히는 경로. */
+function orthoPath(a, b, vertical) {
+  if (vertical) {
+    const my = (a.y + b.y) / 2;
+    if (Math.abs(b.x - a.x) < 1.5) return `M${a.x},${a.y} L${b.x},${b.y}`;
+    const sx = b.x > a.x ? 1 : -1, sy = b.y > a.y ? 1 : -1;
+    const r = Math.max(2, Math.min(10, Math.abs(b.x - a.x) / 2,
+                                    Math.abs(my - a.y), Math.abs(b.y - my)));
+    return `M${a.x},${a.y} L${a.x},${my - sy * r} Q${a.x},${my} ${a.x + sx * r},${my}` +
+           ` L${b.x - sx * r},${my} Q${b.x},${my} ${b.x},${my + sy * r} L${b.x},${b.y}`;
+  }
+  const mx = (a.x + b.x) / 2;
+  if (Math.abs(b.y - a.y) < 1.5) return `M${a.x},${a.y} L${b.x},${b.y}`;
+  const sx = b.x > a.x ? 1 : -1, sy = b.y > a.y ? 1 : -1;
+  const r = Math.max(2, Math.min(10, Math.abs(b.y - a.y) / 2,
+                                  Math.abs(mx - a.x), Math.abs(b.x - mx)));
+  return `M${a.x},${a.y} L${mx - sx * r},${a.y} Q${mx},${a.y} ${mx},${a.y + sy * r}` +
+         ` L${mx},${b.y - sy * r} Q${mx},${b.y} ${mx + sx * r},${b.y} L${b.x},${b.y}`;
+}
+
+/* 두 네모칸의 상대 위치로 연결 면을 고른다 — 오른쪽이면 오른쪽 면 → 왼쪽 면. */
+function dgEnds(a, b) {
+  const acx = a.x + a.w / 2, acy = a.y + a.h / 2;
+  const bcx = b.x + b.w / 2, bcy = b.y + b.h / 2;
+  const dx = bcx - acx, dy = bcy - acy;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    return dx >= 0
+      ? { a: { x: a.x + a.w, y: acy }, b: { x: b.x, y: bcy }, vertical: false }
+      : { a: { x: a.x, y: acy }, b: { x: b.x + b.w, y: bcy }, vertical: false };
+  }
+  return dy >= 0
+    ? { a: { x: acx, y: a.y + a.h }, b: { x: bcx, y: b.y }, vertical: true }
+    : { a: { x: acx, y: a.y }, b: { x: bcx, y: b.y + b.h }, vertical: true };
+}
 
 /* 화살표 색 — 정상은 밝은 녹색(MAIN)·청록(예비), 주의는 노랑, 장애 구간은 굵은 빨강 */
 const LINK_STYLE = {
@@ -365,15 +395,17 @@ const LINK_STYLE = {
   fault: { main: '#ff3b3b', spare: '#ff3b3b', w: 5.4, marker: 'ar-fault' },
 };
 
-function drawLinks() {
+function drawLinks(force) {
   const svg = $('#links');
-  if (!svg || $('#diagram').hidden) return;
+  if (!svg || $('#diagram').hidden || !DG.ready) return;
   const box = svg.getBoundingClientRect();      // SVG 좌표계 기준(패딩 영향 없음)
-  if (box.width < 10) return;
+  if (box.width < 10 || box.height < 10) return;
   const st = ch => S.data?.channels?.find(c => c.ch === ch)?.status || 'ok';
-  // 상태·크기가 그대로면 다시 그리지 않는다 — 1초마다 다시 그리면 흐름 애니메이가 끊긴다.
-  const sig = EDGES.map(e => `${st(e.a)}${st(e.b)}`).join(',') + `|${Math.round(box.width)}x${Math.round(box.height)}`;
-  if (sig === drawLinks._sig) return;
+  // 상태·배치·크기가 그대로면 다시 그리지 않는다 — 1초마다 다시 그리면 흐름 애니메이션이 끊긴다.
+  const sig = [JSON.stringify(DG.edges), DG.selEdge, DG.editing ? 1 : 0,
+               Math.round(box.width) + 'x' + Math.round(box.height),
+               (S.data?.channels || []).map(c => c.ch + c.status).join(',')].join('|');
+  if (!force && sig === drawLinks._sig) return;
   drawLinks._sig = sig;
   svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
   const head = (id, fill, scale) =>
@@ -392,38 +424,304 @@ function drawLinks() {
     `<text x="${x}" y="${y}" fill="${color}" font-size="${lfs}" font-weight="800" ` +
     `letter-spacing="1" text-anchor="${anchor || 'middle'}" paint-order="stroke" ` +
     `stroke="#05080b" stroke-width="3.2" stroke-linejoin="round" ` +
-    `style="pointer-events:none">${text}</text>`;
-  for (const e of EDGES) {
+    `style="pointer-events:none">${escapeAttr(text)}</text>`;
+  const hits = [];
+  DG.edges.forEach((e, i) => {
     const ea = nodes[e.a], eb = nodes[e.b];
-    if (!ea || !eb) continue;
-    const boxOf = el => el.querySelector('.node-box') || el;
+    if (!ea || !eb) return;
+    const ends = dgEnds(dgBoxOf(ea, svg), dgBoxOf(eb, svg));
+    const d = orthoPath(ends.a, ends.b, ends.vertical);
     const level = [st(e.a), st(e.b)].includes('fault') ? 'fault'
       : [st(e.a), st(e.b)].includes('warn') ? 'warn' : 'ok';
-    const a = anchor(boxOf(ea), e.dir === 'h' ? 'r' : 'b', svg);
-    const b = anchor(boxOf(eb), e.dir === 'h' ? 'l' : 't', svg, e.y2);
     const s = LINK_STYLE[level];
     const color = level === 'ok' ? (e.kind === 'spare' ? s.spare : s.main) : s.main;
     const marker = level === 'ok' && e.kind === 'spare' ? 'ar-spare' : s.marker;
-    const d = linkPath(a, b, e.dir === 'v');
+    const sel = DG.editing && DG.selEdge === i;
     const fx = level === 'fault' ? ' filter="url(#glow)"' : '';
     // 바탕선 — 굵고 밝게. 장애 구간은 빨간 빛을 둘러 강조한다.
-    parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="${s.w}" ${fx}
+    parts.push(`<path d="${d}" fill="none" stroke="${color}" stroke-width="${sel ? s.w + 2.2 : s.w}" ${fx}
       stroke-linecap="round" ${e.kind === 'spare' ? 'stroke-dasharray="16 9"' : ''}
       marker-end="url(#${marker})"/>`);
     // 흐르는 점선 — 신호가 어느 쪽으로 가는지 한눈에 보이게 한다.
     parts.push(`<path class="link-pulse" d="${d}" fill="none" stroke="#ffffff"
       stroke-opacity="${level === 'ok' ? 0.55 : 0.35}" stroke-width="1.5"
       stroke-linecap="round" stroke-dasharray="3 30"/>`);
+    if (sel) parts.push(`<path d="${d}" fill="none" stroke="#ffffff" stroke-opacity=".85"
+      stroke-width="1.4" stroke-dasharray="6 6"/>`);
     if (e.label) {
-      const mx = (a.x + b.x) / 2 + (e.lx || 0);
-      const my = (a.y + b.y) / 2 + (e.ly || 0);
+      const mx = (ends.a.x + ends.b.x) / 2;
+      const my = (ends.a.y + ends.b.y) / 2;
       const col = level === 'fault' ? '#ff6b6b'
         : (e.kind === 'spare' ? '#7ee8f5' : '#5cf7b6');
-      parts.push(label(mx, e.dir === 'v' ? my + 4 : my, e.label, col,
-                       e.dir === 'v' ? 'end' : 'middle'));
+      parts.push(label(mx, ends.vertical ? my + 4 : my - 8, e.label, col,
+                       ends.vertical ? 'middle' : 'middle'));
     }
+    // 편집 모드에서만 화살표를 누를 수 있게 넓은 투명 선을 덧댄다.
+    if (DG.editing) {
+      hits.push(`<path class="edge-hit" data-edge="${i}" d="${d}" fill="none"
+        stroke="transparent" stroke-width="16"/>`);
+    }
+  });
+  svg.innerHTML = parts.join('') + hits.join('');
+}
+
+/* ---------------- 계통도 저장·복원 ---------------- */
+function setDgMsg(text, cls) {
+  const el = $('#dg-msg');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'dg-msg' + (cls === true || cls === 'bad' ? ' bad' : cls === 'saved' ? ' saved' : '');
+}
+
+function applyNodeRect(el, n) {
+  el.style.left = (n.x * 100).toFixed(3) + '%';
+  el.style.top = (n.y * 100).toFixed(3) + '%';
+  el.style.width = (n.w * 100).toFixed(3) + '%';
+  el.style.height = (n.h * 100).toFixed(3) + '%';
+}
+
+function layoutNodes() {
+  for (const key of Object.keys(nodes)) {
+    const el = nodes[key], n = DG.nodes[key];
+    if (el && n) applyNodeRect(el, n);
   }
-  svg.innerHTML = parts.join('');
+}
+
+async function loadDiagram(retry) {
+  try {
+    const r = await fetch('/api/diagram', { cache: 'no-store' });
+    const j = await r.json();
+    if (!j || !j.diagram) throw new Error('bad diagram');
+    DG.nodes = j.diagram.nodes || {};
+    DG.edges = j.diagram.edges || [];
+    DG.defaults = j.default || null;
+    DG.custom = !!j.diagram.custom;
+    if (j.limits && j.limits.min) DG.limits = j.limits;
+    DG.ready = true;
+    layoutNodes();
+    updateDiagramBar();
+    drawLinks(true);
+  } catch (e) {
+    if (!retry) setTimeout(() => loadDiagram(true), 1500);
+  }
+}
+
+function saveDiagramSoon() {
+  clearTimeout(DG.saveTimer);
+  DG.saveTimer = setTimeout(saveDiagram, 220);
+}
+
+async function saveDiagram() {
+  const seq = DG.saveSeq = (DG.saveSeq || 0) + 1;
+  try {
+    const r = await fetch('/api/diagram', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodes: DG.nodes, edges: DG.edges }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (seq !== DG.saveSeq) return;      // 더 새로운 저장이 있으면 이 응답은 버린다
+    if (!r.ok) { setDgMsg(j.detail || '계통도를 저장하지 못했습니다', true); return; }
+    DG.nodes = j.diagram.nodes || DG.nodes;
+    DG.edges = j.diagram.edges || DG.edges;
+    DG.custom = true;
+    layoutNodes();
+    updateDiagramBar();
+    drawLinks(true);
+    setDgMsg('저장됨 · ' + (j.diagram.updated_at || ''), 'saved');
+  } catch (e) {
+    setDgMsg('저장 실패 — 서버 연결을 확인하세요', true);
+  }
+}
+
+async function resetDiagram() {
+  if (DG.custom && !confirm('옮긴 위치·크기와 직접 이은 화살표를 지우고 기본 계통도로 되돌릴까요?')) return;
+  try {
+    const r = await fetch('/api/diagram', { method: 'DELETE' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setDgMsg(j.detail || '복원하지 못했습니다', true); return; }
+    DG.nodes = j.diagram.nodes || {};
+    DG.edges = j.diagram.edges || [];
+    DG.defaults = j.default || DG.defaults;
+    DG.custom = false;
+    DG.selNode = 0; DG.selEdge = -1;
+    layoutNodes(); refreshSel(); drawLinks(true);
+    setDgMsg('기본 2열 배치와 화살표로 복원했습니다');
+  } catch (e) {
+    setDgMsg('복원 실패 — 서버 연결을 확인하세요', true);
+  }
+}
+
+/* ---------------- 편집 모드 ---------------- */
+function setDiagramEditing(on) {
+  if (on && S.readOnly) { setDgMsg('이 화면은 읽기 전용입니다 — 조정실 PC에서 편집하세요', true); return; }
+  if (on && window.matchMedia('(max-width:560px)').matches) {
+    setDgMsg('편집은 PC·태블릿 화면에서 — 지금은 세로 목록으로 보입니다', true);
+    return;
+  }
+  DG.editing = !!on;
+  DG.selNode = 0; DG.selEdge = -1;
+  $('#diagram').classList.toggle('editing', DG.editing);
+  updateDiagramBar();
+  refreshSel();
+  drawLinks(true);
+  if (DG.editing) {
+    setDgMsg('네모칸을 끌어 옮기고 오른쪽 아래 모서리로 크기를 바꿉니다 · 채널 두 개를 차례로 눌러 화살표를 잇습니다');
+  } else {
+    setDgMsg('편집을 끝냈습니다 — 바꾼 배치는 저장되어 있습니다');
+  }
+}
+
+function updateDiagramBar() {
+  const b = $('#btn-edit-diagram');
+  if (b) {
+    b.textContent = DG.editing ? '편집 끝내기' : '계통도 편집';
+    b.classList.toggle('on', DG.editing);
+  }
+  const r = $('#btn-diagram-reset');
+  if (r) r.classList.toggle('dim', !DG.custom && !DG.editing);
+  $$('#dgb-kind button').forEach(x => x.classList.toggle('on', x.dataset.kind === DG.kind));
+  const hasEdge = DG.selEdge >= 0 && DG.selEdge < DG.edges.length;
+  const fl = $('#dgb-flip'), de = $('#dgb-del'), cl = $('#dgb-clear');
+  if (fl) fl.disabled = !hasEdge;
+  if (de) de.disabled = !hasEdge;
+  if (cl) cl.disabled = !DG.selNode && !hasEdge;
+}
+
+function refreshSel() {
+  for (const key of Object.keys(nodes)) {
+    const el = nodes[key];
+    if (el) el.classList.toggle('sel', DG.editing && Number(key) === DG.selNode);
+  }
+  const e = DG.selEdge >= 0 ? DG.edges[DG.selEdge] : null;
+  if (DG.selNode) {
+    setDgMsg(`${dgBadge(DG.selNode)} 선택 — 이어 줄 도착 채널을 누르세요 (${dgKindTx(DG.kind)})`);
+  } else if (e) {
+    setDgMsg(`화살표 ${dgBadge(e.a)} → ${dgBadge(e.b)} · ${dgKindTx(e.kind)}`);
+  }
+  updateDiagramBar();
+}
+
+function selectNode(ch) {
+  if (!DG.editing) return;
+  if (DG.selNode === ch) { DG.selNode = 0; DG.selEdge = -1; refreshSel(); return; }
+  if (!DG.selNode) { DG.selNode = ch; DG.selEdge = -1; refreshSel(); return; }
+  addEdge(DG.selNode, ch);
+}
+
+function addEdge(a, b) {
+  if (a === b) return;
+  const dup = DG.edges.find(e => (e.a === a && e.b === b) || (e.a === b && e.b === a));
+  if (dup) {
+    DG.selNode = 0; DG.selEdge = DG.edges.indexOf(dup);
+    refreshSel();
+    setDgMsg(`이미 연결된 화살표입니다 — ${dgBadge(dup.a)} → ${dgBadge(dup.b)}`);
+    return;
+  }
+  DG.edges.push({ a, b, kind: DG.kind, label: '' });
+  DG.selNode = 0;
+  DG.selEdge = DG.edges.length - 1;
+  refreshSel();
+  drawLinks(true);
+  setDgMsg(`화살표 추가 ${dgBadge(a)} → ${dgBadge(b)} (${dgKindTx(DG.kind)})`);
+  saveDiagramSoon();
+}
+
+function flipEdge() {
+  const e = DG.edges[DG.selEdge];
+  if (!e) return;
+  e.kind = e.kind === 'spare' ? 'main' : 'spare';
+  if (e.label === '' || e.label === 'MAIN' || e.label === '예비') {
+    e.label = e.kind === 'main' ? 'MAIN' : '예비';
+  }
+  refreshSel();
+  drawLinks(true);
+  saveDiagramSoon();
+}
+
+function deleteEdge() {
+  if (DG.selEdge < 0 || DG.selEdge >= DG.edges.length) return;
+  const [e] = DG.edges.splice(DG.selEdge, 1);
+  DG.selEdge = -1;
+  refreshSel();
+  drawLinks(true);
+  if (e) setDgMsg(`화살표 삭제 ${dgBadge(e.a)} → ${dgBadge(e.b)}`);
+  saveDiagramSoon();
+}
+
+function clearSelection() {
+  DG.selNode = 0; DG.selEdge = -1;
+  refreshSel(); drawLinks(true);
+  setDgMsg('선택을 풀었습니다');
+}
+
+/* ---------------- 끌어 옮기기·크기 조절 ---------------- */
+function wireNode(el, ch) {
+  el.addEventListener('pointerdown', e => dgDown(e, ch));
+  el.addEventListener('click', e => {
+    if (Date.now() - (el._draggedAt || 0) < 320) return;
+    if (DG.editing) { selectNode(ch); return; }
+    openLive(ch);
+  });
+}
+
+function dgDown(e, ch) {
+  if (!DG.editing || !DG.ready) return;
+  if (e.button != null && e.button > 0) return;
+  const el = nodes[ch], n = DG.nodes[ch], host = dgHost();
+  if (!el || !n || !host) return;
+  const hr = host.getBoundingClientRect();
+  if (hr.width < 40 || hr.height < 40) return;
+  const nr = el.getBoundingClientRect();
+  const mode = e.target.closest('.node-resize') ? 'resize' : 'move';
+  DGDRAG = {
+    ch, el, mode, pointerId: e.pointerId, w: hr.width, h: hr.height,
+    dx: (e.clientX - nr.left) / hr.width, dy: (e.clientY - nr.top) / hr.height,
+    moved: false,
+  };
+  try { el.setPointerCapture(e.pointerId); } catch (err) { }
+  el.classList.add('drag');
+  e.preventDefault();
+  e.stopPropagation();
+}
+
+function dgMove(e) {
+  if (!DGDRAG) return;
+  const d = DGDRAG, n = DG.nodes[d.ch], host = dgHost();
+  if (!n || !host) return;
+  const hr = host.getBoundingClientRect();
+  const px = (e.clientX - hr.left) / Math.max(1, hr.width);
+  const py = (e.clientY - hr.top) / Math.max(1, hr.height);
+  const grid = DG.limits.grid || 0.005;
+  const snap = v => Math.round(v / grid) * grid;
+  // 화면에서는 픽셀 기준 최소 크기(약 92×80px)도 지켜 너무 작아지지 않게 한다.
+  const minW = Math.max(DG.limits.min.w, 92 / Math.max(120, hr.width));
+  const minH = Math.max(DG.limits.min.h, 80 / Math.max(110, hr.height));
+  if (d.mode === 'move') {
+    const x = snap(px - d.dx), y = snap(py - d.dy);
+    n.x = Math.min(Math.max(0, x), Math.max(0, 1 - n.w));
+    n.y = Math.min(Math.max(0, y), Math.max(0, 1 - n.h));
+  } else {
+    const w = snap(px - n.x), h = snap(py - n.y);
+    n.w = Math.min(Math.max(minW, w), Math.min(DG.limits.max.w, 1 - n.x));
+    n.h = Math.min(Math.max(minH, h), Math.min(DG.limits.max.h, 1 - n.y));
+  }
+  d.moved = true;
+  applyNodeRect(d.el, n);
+  if (!DG.raf) DG.raf = requestAnimationFrame(() => { DG.raf = 0; drawLinks(true); });
+}
+
+function dgUp() {
+  if (!DGDRAG) return;
+  const d = DGDRAG;
+  DGDRAG = null;
+  try { d.el.releasePointerCapture(d.pointerId); } catch (err) { }
+  d.el.classList.remove('drag');
+  if (d.moved) {
+    d.el._draggedAt = Date.now();
+    drawLinks(true);
+    setDgMsg('저장 중…');
+    saveDiagramSoon();
+  }
 }
 
 /* ---------------- 영상 ---------------- */
@@ -468,6 +766,7 @@ async function fetchState() {
 
 /* ---------------- 보기 전환 ---------------- */
 function setView(v) {
+  if (v !== 'diagram' && DG.editing) setDiagramEditing(false);   // 편집은 계통도 화면에서만
   S.view = v;
   $('#multiview').hidden = v !== 'multiview';
   $('#diagram').hidden = v !== 'diagram';
@@ -484,7 +783,7 @@ function setView(v) {
     b.classList.toggle('on', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
-  if (v === 'diagram') requestAnimationFrame(() => setTimeout(drawLinks, 30));
+  if (v === 'diagram') requestAnimationFrame(() => setTimeout(() => { layoutNodes(); drawLinks(true); }, 30));
   // 보기 선택은 이 기기에서만 유지한다(새로고침해도 그대로, 다른 PC 화면은 그대로).
   try { localStorage.setItem('sdi.view', v); } catch (e) { }
 }
@@ -1329,6 +1628,7 @@ async function submitAddSource() {
     msg.textContent = `${j.channel?.badge || 'CH'} ${j.channel?.title || ''} 추가됨` + (j.note ? ` · ${j.note}` : '');
     $('#as-title').value = ''; $('#as-path').value = '';
     await refreshState();
+    await loadDiagram(true);
     setTimeout(closeAddSource, 900);
   } catch (e) {
     msg.className = 'msg err';
@@ -1347,6 +1647,7 @@ async function removeExtraChannel(ch, badge) {
       return;
     }
     await refreshState();
+    await loadDiagram(true);
     if (S.drawer === 'input') renderInputPanel();
     if (S.drawer === 'channels') renderChannelPanel();
   } catch (e) {
@@ -1547,6 +1848,8 @@ function applyRole() {
   $('#btn-settings').hidden = S.readOnly;
   const add = $('#btn-add-source');
   if (add) add.hidden = S.readOnly;
+  const ed = $('#btn-edit-diagram');
+  if (ed) ed.hidden = S.readOnly;
 }
 
 function clock() {
@@ -1558,6 +1861,7 @@ function clock() {
 async function boot() {
   clock(); setInterval(clock, 1000);
   await loadSettings();
+  await loadDiagram();               // 저장된 배치·화살표를 먼저 받아 첫 화면부터 같은 도면
   await fetchState();
   connectState();
   connectVideo();
@@ -1570,6 +1874,29 @@ async function boot() {
   $('#btn-history').onclick = () => openDrawer('history');
   $('#btn-settings').onclick = () => openDrawer('settings');
   $('#btn-add-source').onclick = openAddSource;
+  $('#btn-edit-diagram').onclick = () => setDiagramEditing(!DG.editing);
+  $('#btn-diagram-reset').onclick = resetDiagram;
+  $('#dgb-kind').onclick = e => {
+    const b = e.target.closest('button[data-kind]');
+    if (!b) return;
+    DG.kind = b.dataset.kind;
+    updateDiagramBar();
+    if (DG.selNode) refreshSel();
+  };
+  $('#dgb-flip').onclick = flipEdge;
+  $('#dgb-del').onclick = deleteEdge;
+  $('#dgb-clear').onclick = clearSelection;
+  $('#links').addEventListener('click', e => {
+    const hit = e.target.closest('[data-edge]');
+    if (!hit || !DG.editing) return;
+    DG.selEdge = Number(hit.dataset.edge);
+    DG.selNode = 0;
+    refreshSel();
+    drawLinks(true);
+  });
+  document.addEventListener('pointermove', dgMove);
+  document.addEventListener('pointerup', dgUp);
+  document.addEventListener('pointercancel', dgUp);
   $('#addsrc-close').onclick = closeAddSource;
   $('#as-cancel').onclick = closeAddSource;
   $('#as-go').onclick = submitAddSource;
@@ -1612,12 +1939,15 @@ async function boot() {
   };
   $$('.dtab').forEach(b => b.onclick = () => switchPanel(b.dataset.panel));
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && DG.editing && (DG.selNode || DG.selEdge >= 0)) {
+      clearSelection(); return;
+    }
     if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (e.key === '1') setView('multiview');
     if (e.key === '2') setView('diagram');
   });
-  window.addEventListener('resize', () => drawLinks());
+  window.addEventListener('resize', () => { if (DGDRAG) dgUp(); layoutNodes(); drawLinks(true); });
   let saved = 'multiview';
   try { saved = localStorage.getItem('sdi.view') || 'multiview'; } catch (e) { }
   setView(saved === 'diagram' ? 'diagram' : 'multiview');

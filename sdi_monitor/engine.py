@@ -16,6 +16,7 @@ from pathlib import Path
 from .analysis import ISSUE_META
 from .channel import ChannelWorker
 from .config import STORAGE, VERSION
+from .diagram import edges_for_judge
 from .netutil import lan_ip
 from .notifier import TelegramNotifier, format_incident
 from .recorder import loudness_graph, save_snapshot, warm_up, write_clip
@@ -227,6 +228,11 @@ class MonitorEngine:
         self._cleanup()
         self._log({"event": "day_roll", "from": old, "to": today})
 
+    def _judge(self, ch: int, label: str, states: dict[int, str]):
+        """계통도 화살표가 편집되어 있으면 그 연결로 상류를 따진다(v1.0.6)."""
+        chans = [c["ch"] for c in self.config.channels()]
+        return judge(ch, label, states, edges=edges_for_judge(chans))
+
     def _refresh_verdicts(self, states: dict[int, str]) -> None:
         changed = False
         with self._lock:
@@ -236,7 +242,7 @@ class MonitorEngine:
                 # 이력의 장애 원인이 지워진다.
                 if states.get(inc["ch"], "ok") == "ok":
                     continue
-                v = judge(inc["ch"], inc.get("label", ""), states)
+                v = self._judge(inc["ch"], inc.get("label", ""), states)
                 d = v.as_dict()
                 if is_normal_verdict(d):
                     continue
@@ -254,7 +260,7 @@ class MonitorEngine:
         w = self.workers[ch]
         cfg = self.config.channel(ch)
         primary = _primary(issues)
-        verdict = judge(ch, primary.get("label", ""), states)
+        verdict = self._judge(ch, primary.get("label", ""), states)
         inc_id = f"INC-{now:%Y%m%d-%H%M%S}-CH{ch}"
         inc = {
             "id": inc_id,
