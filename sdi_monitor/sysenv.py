@@ -105,6 +105,16 @@ def console_process_count() -> int:
         return 0
 
 
+def should_hide_console() -> bool:
+    """콘솔을 숨겨도 되는 상황인가 — **이 프로세스 전용 콘솔(프로세스 1개)일 때만**.
+
+    PowerShell·cmd·CI처럼 같은 콘솔에 다른 프로세스가 붙어 있으면(2개 이상) 숨기지 않는다.
+    """
+    if not sys.platform.startswith("win"):
+        return False
+    return console_process_count() == 1
+
+
 def hide_console() -> None:
     """윈도우에서 앱 창을 띄울 때 검은 콘솔 창을 숨긴다.
 
@@ -116,7 +126,7 @@ def hide_console() -> None:
     try:
         import ctypes
 
-        if console_process_count() > 1:
+        if not should_hide_console():
             return
         hwnd = ctypes.windll.kernel32.GetConsoleWindow()   # type: ignore[attr-defined]
         if hwnd:

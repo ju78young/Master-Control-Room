@@ -275,11 +275,10 @@ class SingleInstance:
         if self._handle is not None:
             try:
                 import ctypes
-                from ctypes import wintypes
 
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                kernel32.ReleaseMutex(wintypes.HANDLE(self._handle))
-                kernel32.CloseHandle(wintypes.HANDLE(self._handle))
+                kernel32.ReleaseMutex(self._handle)
+                kernel32.CloseHandle(self._handle)
             except Exception:                                # noqa: BLE001
                 pass
             self._handle = None

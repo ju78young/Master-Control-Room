@@ -451,16 +451,23 @@ def test_cleanup_runs_in_background(store, monkeypatch):
     assert seen and seen[0] == "cleanup", "정리가 시작 스레드에서 그대로 돌았습니다"
 
 
-def test_hide_console_only_hides_own_console():
-    """PowerShell·cmd에서 돌 때(콘솔 프로세스 2개 이상)는 콘솔을 숨기지 않는다."""
+def test_hide_console_only_hides_own_console(monkeypatch):
+    """PowerShell·cmd·CI에서 돌 때(콘솔 프로세스 2개 이상)는 콘솔을 숨기지 않는다."""
+    import sys as _sys
+
     from sdi_monitor import sysenv
 
     src = (BASE_DIR / "sdi_monitor" / "sysenv.py").read_text(encoding="utf-8")
     assert "GetConsoleProcessList" in src
-    assert "console_process_count() > 1" in src
-    # 이 환경(리눅스)에서는 아무 일도 하지 않고 조용히 지나간다.
-    assert sysenv.console_process_count() == 0
-    sysenv.hide_console()
+    assert "should_hide_console" in src
+
+    is_win = _sys.platform.startswith("win")
+    monkeypatch.setattr(sysenv, "console_process_count", lambda: 2)
+    assert sysenv.should_hide_console() is False          # 터미널과 함께 쓰는 콘솔
+    sysenv.hide_console()                                 # 숨기지 않고 조용히 지나간다
+    monkeypatch.setattr(sysenv, "console_process_count", lambda: 1)
+    assert sysenv.should_hide_console() is is_win        # 전용 콘솔은 윈도우에서만 숨긴다
+    monkeypatch.setattr(sysenv, "console_process_count", lambda: 2)
     sysenv.show_console()
 
 
