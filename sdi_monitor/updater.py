@@ -645,11 +645,15 @@ if ($setup -and (Test-Path -LiteralPath $setup)) {{
   try {{
     # /SILENT: 진행 창은 보이고 사용자 클릭은 필요 없다. -Verb RunAs 로 UAC 창을 띄운다.
     # 앱은 위에서 이미 스스로 끝났으므로 설치기가 다른 프로그램을 닫게 하지 않는다.
-    $p = Start-Process -FilePath $setup -Wait -PassThru -Verb RunAs -ArgumentList @(
+    # -ErrorAction Stop: UAC 거부도 catch 로 잡아 사유(1223)를 알린다.
+    $p = Start-Process -FilePath $setup -Wait -PassThru -Verb RunAs -ErrorAction Stop -ArgumentList @(
       '/SILENT', '/NORESTART', '/SUPPRESSMSGBOXES', ('/LOG=' + $setupLog))
   }} catch {{
     $code = 1
     try {{ $code = [int]$_.Exception.NativeErrorCode }} catch {{ }}
+    if (-not $code -or $code -eq 0) {{
+      try {{ $code = [int]$_.Exception.InnerException.NativeErrorCode }} catch {{ }}
+    }}
     if (-not $code -or $code -eq 0) {{ $code = 1 }}
     $reason = switch ($code) {{
 {failure_lines}

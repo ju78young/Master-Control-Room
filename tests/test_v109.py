@@ -192,6 +192,7 @@ def test_installer_script_runs_silent_with_progress_and_uac():
     assert "'/NORESTART'" in script and "'/SUPPRESSMSGBOXES'" in script
     assert "/CLOSEAPPLICATIONS" not in script          # 다른 프로그램은 건드리지 않는다
     assert "-Verb RunAs" in script                     # UAC 창을 띄운다
+    assert "-Verb RunAs -ErrorAction Stop" in script   # UAC 거부도 catch로 잡는다
     assert "('/LOG=' + $setupLog)" in script           # Inno 자체 로그도 남긴다
 
 
