@@ -40,18 +40,52 @@ SOURCE_BUNDLED = "앱 내장(묶음)"
 SOURCE_COMMON = "일반 설치 경로"
 
 
-def _runnable(path: Path) -> bool:
-    """파일이 있고 실행 비트가 서 있는지(맥 .app 안에서 풀린 파일은 비트가 빠질 수 있다)."""
+def _exec_bit(path: Path) -> bool:
     try:
-        if not path.is_file():
-            return False
-        if os.access(path, os.X_OK):
-            return True
-        # 실행 비트가 빠졌으면 살려 본다 — .app·.exe 안에서 풀린 데이터 파일에서 흔하다.
-        path.chmod(path.stat().st_mode | 0o755)
-        return os.access(path, os.X_OK)
+        return path.is_file() and os.access(path, os.X_OK)
     except OSError:
         return False
+
+
+def _runnable(path: Path) -> bool:
+    """파일이 있고 실행 비트가 서 있는지(맥 .app 안에서 풀린 파일은 비트가 빠질 수 있다)."""
+    return _exec_bit(path)
+
+
+def _cache_dir() -> Path:
+    """실행 비트가 빠진 묶음 FFmpeg를 풀어 둘 사용자 폴더(한 번만 복사)."""
+    env = os.environ.get("SDI_MONITOR_FFMPEG_CACHE")
+    base = Path(env) if env else (Path.home() / ".sdi_monitor_ffmpeg")
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return base
+
+
+def _copy_to_cache(src: Path) -> str | None:
+    """묶인 바이너리 사본을 사용자 폴더에 실행 비트를 줘서 만든다.
+
+    `.app` 안에서 chmod를 하면 ad-hoc 서명이 깨지므로, **번들 파일은 건드리지 않는다.**
+    창을 열 때 잠깐 늦어질 뿐(한 번만) 이후에는 이 사본을 그대로 쓴다.
+    """
+    if IS_WINDOWS:
+        return str(src)
+    dst = _cache_dir() / f"ffmpeg-{src.name}-{int(src.stat().st_mtime)}"
+    try:
+        if not _exec_bit(dst):
+            shutil.copyfile(src, dst)
+            dst.chmod(0o755)
+        if _exec_bit(dst):
+            return str(dst)
+    except OSError:
+        pass
+    # 최후 수단 — 사본도 안 되면(읽기 전용 홈 등) 번들 파일에 직접 비트를 준다.
+    try:
+        src.chmod(src.stat().st_mode | 0o755)
+    except OSError:
+        return None
+    return str(src) if _exec_bit(src) else None
 
 
 @lru_cache(maxsize=1)
@@ -74,7 +108,7 @@ def bundled_ffmpeg() -> str | None:
     # 시스템 ffmpeg를 돌려주는 경우(`ffmpeg` 문자열)는 PATH 후보가 이미 처리한다.
     if not path.is_file():
         return _bundled_from_dir()
-    return str(path) if _runnable(path) else _bundled_from_dir()
+    return str(path) if _exec_bit(path) else _copy_to_cache(path)
 
 
 def _bundled_from_dir() -> str | None:
@@ -90,8 +124,14 @@ def _bundled_from_dir() -> str | None:
     for p in sorted(root.iterdir()):
         if not p.is_file() or "ffmpeg" not in p.name.lower() or want not in p.name.lower():
             continue
-        if _runnable(p):
+        if _exec_bit(p):
             return str(p)
+    # 실행 비트가 빠져 있으면(맥 .app 안 데이터 파일) 사본으로 살린다.
+    for p in sorted(root.iterdir()):
+        if p.is_file() and "ffmpeg" in p.name.lower() and want in p.name.lower():
+            got = _copy_to_cache(p)
+            if got:
+                return got
     return None
 
 

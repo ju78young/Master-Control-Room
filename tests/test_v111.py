@@ -152,14 +152,19 @@ def test_bundled_ffmpeg_is_used_when_nothing_else(no_system_ffmpeg, tmp_path, mo
     assert sysenv.find_ffmpeg() == str(fake)
 
 
-def test_bundled_ffmpeg_restores_exec_bit(tmp_path, monkeypatch):
-    """`.app`·`.exe` 안에서 풀린 데이터 파일은 실행 비트가 빠질 수 있다 — chmod로 살린다."""
+def test_bundled_ffmpeg_makes_executable_copy(tmp_path, monkeypatch):
+    """맥 `.app` 안 데이터 파일은 실행 비트가 빠질 수 있다 — **번들은 건드리지 않고**
+
+    사용자 폴더에 사본을 만들어 쓴다(chmod로 서명을 깨지 않는다).
+    """
     if os.name == "nt":
         pytest.skip("윈도우는 실행 비트 개념이 다릅니다")
     data = tmp_path / "ffmpeg-data"
     data.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     data.chmod(0o644)
     assert not os.access(data, os.X_OK)
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("SDI_MONITOR_FFMPEG_CACHE", str(cache))
 
     class FakeImageIO:
         @staticmethod
@@ -168,9 +173,12 @@ def test_bundled_ffmpeg_restores_exec_bit(tmp_path, monkeypatch):
 
     monkeypatch.setitem(sys.modules, "imageio_ffmpeg", FakeImageIO)
     got = sysenv.bundled_ffmpeg()
-    assert got == str(data)
-    assert os.access(data, os.X_OK), "실행 비트가 복구되지 않았습니다"
-
+    assert got and got != str(data), got
+    assert os.access(got, os.X_OK)
+    assert data.stat().st_mode & 0o111 == 0, "번들 파일의 모드가 바뀌었습니다(서명이 깨집니다)"
+    # 다시 부르면 같은 사본을 재사용한다(매번 94MB를 복사하지 않는다).
+    sysenv.bundled_ffmpeg.cache_clear()
+    assert sysenv.bundled_ffmpeg() == got
 
 def test_bundled_ffmpeg_dir_fallback(tmp_path, monkeypatch):
     """얼린 앱에서 `importlib.resources` 조회가 실패해도 `imageio_ffmpeg/binaries`를 직접 찾는다."""
@@ -183,6 +191,7 @@ def test_bundled_ffmpeg_dir_fallback(tmp_path, monkeypatch):
     exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     exe.chmod(0o755)
     monkeypatch.setattr(sysenv, "bundle_dir", lambda: tmp_path)
+    monkeypatch.setenv("SDI_MONITOR_FFMPEG_CACHE", str(tmp_path / "cache"))
 
     class Boom:
         @staticmethod
