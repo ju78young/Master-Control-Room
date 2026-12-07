@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 from datetime import datetime
@@ -275,3 +276,199 @@ def test_browser_idle_guard_exits_only_after_last_client_left(store, monkeypatch
         time.sleep(0.05)
     assert fired, "마지막 화면이 끊긴 뒤 자동 종료하지 않았습니다"
     stop_evt.set()
+
+
+# ---------------------------------------------------------------- 4) 실패 알리기 (B)
+def test_startup_log_writes_steps_with_time(store):
+    from sdi_monitor import startup
+
+    startup.log_step("설정 로드", "/tmp/data")
+    startup.log_step("서버 시작", "http://127.0.0.1:8080")
+    text = startup.log_path().read_text(encoding="utf-8")
+    assert "설정 로드 — /tmp/data" in text
+    assert "서버 시작 — http://127.0.0.1:8080" in text
+    assert text.splitlines()[0].startswith("[20")     # [시각] 단계 — 설명
+
+
+def test_startup_log_keeps_five_rotations(store):
+    from sdi_monitor import startup
+
+    p = startup.log_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("x" * 40, encoding="utf-8")
+    for _ in range(8):
+        startup.rotate(p, max_bytes=10, keep=5)
+        p.write_text("y" * 40, encoding="utf-8")
+    assert p.exists()
+    for i in range(1, 6):
+        assert p.with_name(f"{p.name}.{i}").exists(), f"{i}번 회전 파일이 없습니다"
+    assert not p.with_name(f"{p.name}.6").exists(), "회전 파일이 5개를 넘었습니다"
+
+
+def test_error_dialog_gets_message_and_log_path(store):
+    from sdi_monitor import startup
+
+    got: list = []
+
+    def fake_dialog(title, text, buttons, default):
+        got.append((title, text, list(buttons), default))
+        return "확인"
+
+    ok = startup.show_error("서버 실패", "포트를 확인하세요", dialog=fake_dialog)
+    assert ok is True
+    title, text, buttons, _default = got[0]
+    assert "서버 실패" in title
+    assert "포트를 확인하세요" in text
+    assert str(startup.log_path()) in text            # 로그 파일 경로가 함께 안내된다
+    assert buttons == ["확인"]
+
+
+def test_ask_continue_reads_the_button(store):
+    from sdi_monitor import startup
+
+    def dialog_keep(title, text, buttons, default):
+        assert buttons == ["계속 기다리기", "종료"]
+        return "계속 기다리기"
+
+    def dialog_quit(title, text, buttons, default):
+        return "종료"
+
+    assert startup.ask_continue("늦음", "15초 안에 응답 없음", dialog=dialog_keep) is True
+    assert startup.ask_continue("늦음", "15초 안에 응답 없음", dialog=dialog_quit) is False
+
+
+def test_server_start_failure_shows_error_and_logs(store, monkeypatch):
+    """서버를 못 띄우면 오류 창을 띄우고 startup.log에 남긴 뒤 return 1."""
+    import sdi_monitor.__main__ as runner
+    from sdi_monitor import startup
+
+    dialogs: list = []
+    monkeypatch.setattr(startup, "show_error",
+                        lambda title, message, path=None, dialog=None:
+                        dialogs.append((title, message, path)) or True)
+    prev_hook = sys.excepthook
+
+    class _DeadServer:
+        started = False
+        should_exit = False
+
+    class _DeadThread:
+        def is_alive(self):
+            return False
+
+    monkeypatch.setattr(runner, "_serve",
+                        lambda app, host, port: (_DeadServer(), _DeadThread()))
+    try:
+        code = runner.main(["--no-browser", "--allow-multiple",
+                            "--port", str(_free_local_port())])
+    finally:
+        sys.excepthook = prev_hook
+    assert code == 1
+    assert dialogs and "서버를 시작하지 못했습니다" in dialogs[0][0]
+    assert "이미 실행 중" in dialogs[0][1]           # 흔한 원인을 함께 안내
+    log_text = startup.log_path().read_text(encoding="utf-8")
+    assert "서버 시작 실패" in log_text
+
+
+def test_unhandled_exception_is_logged_with_traceback(store):
+    from sdi_monitor import startup
+
+    shown: list = []
+    prev = sys.excepthook
+    startup.install_excepthooks(dialog=lambda *a, **k: shown.append(a) or "확인")
+    try:
+        try:
+            raise RuntimeError("트레이스백 시험")
+        except RuntimeError:
+            sys.excepthook(*sys.exc_info())
+    finally:
+        sys.excepthook = prev
+    text = startup.log_path().read_text(encoding="utf-8")
+    assert "처리되지 않은 예외 — RuntimeError" in text
+    assert "Traceback" in text and "트레이스백 시험" in text
+    assert shown, "오류 창이 뜨지 않았습니다"
+
+
+def test_thread_exception_is_logged(store):
+    from sdi_monitor import startup
+
+    prev_sys, prev_th = sys.excepthook, threading.excepthook
+    startup.install_excepthooks(show_dialog=False)
+    try:
+        try:
+            raise ValueError("수신 스레드 오류")
+        except ValueError:
+            info = sys.exc_info()
+        args = type("Args", (), {})()
+        args.exc_type, args.exc_value, args.exc_traceback = info
+        args.thread = threading.Thread(name="CH3-video")
+        threading.excepthook(args)
+    finally:
+        sys.excepthook, threading.excepthook = prev_sys, prev_th
+    text = startup.log_path().read_text(encoding="utf-8")
+    assert "스레드 예외(CH3-video) — ValueError" in text
+    assert "수신 스레드 오류" in text
+
+
+def test_cleanup_runs_in_background(store, monkeypatch):
+    """시작 경로에서 오래된 파일 정리를 빼고 백그라운드 스레드로 — 서버가 먼저 뜬다."""
+    from sdi_monitor import engine as engmod
+
+    class DummyWorker:
+        def __init__(self, cfg, config):
+            self.status = "ok"
+            self.issues = []
+            self.faults = set()
+            self.frame_meas = {}
+            self.audio_meas = {}
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+        def join(self, timeout=None):
+            pass
+
+        def watchdog(self):
+            return False
+
+    monkeypatch.setattr(engmod, "ChannelWorker", DummyWorker)
+    monkeypatch.setattr(engmod, "warm_up", lambda: None)
+    seen: list = []
+    eng = MonitorEngine(Config())
+    monkeypatch.setattr(eng, "_cleanup",
+                        lambda: seen.append(threading.current_thread().name))
+    eng.start()
+    try:
+        for _ in range(40):
+            if seen:
+                break
+            time.sleep(0.05)
+    finally:
+        eng.stop(timeout=0.2)
+    assert seen and seen[0] == "cleanup", "정리가 시작 스레드에서 그대로 돌았습니다"
+
+
+def test_hide_console_only_hides_own_console():
+    """PowerShell·cmd에서 돌 때(콘솔 프로세스 2개 이상)는 콘솔을 숨기지 않는다."""
+    from sdi_monitor import sysenv
+
+    src = (BASE_DIR / "sdi_monitor" / "sysenv.py").read_text(encoding="utf-8")
+    assert "GetConsoleProcessList" in src
+    assert "console_process_count() > 1" in src
+    # 이 환경(리눅스)에서는 아무 일도 하지 않고 조용히 지나간다.
+    assert sysenv.console_process_count() == 0
+    sysenv.hide_console()
+    sysenv.show_console()
+
+
+def _free_local_port() -> int:
+    import socket
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port

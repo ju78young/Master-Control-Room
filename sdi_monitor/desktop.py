@@ -65,6 +65,13 @@ def shutdown(server=None, engine=None, server_thread: Optional[object] = None,
     def _force() -> None:
         if finished.wait(max(0.5, limit)):
             return
+        try:
+            from . import startup
+
+            startup.log_step("종료 지연 — 강제 종료",
+                             f"{limit:.1f}초 안에 정리가 끝나지 않아 프로세스를 끝냅니다")
+        except Exception:                                    # noqa: BLE001
+            pass
         _flush()
         exit_func(code)          # 정해진 시간을 넘겼다 — 남은 것을 기다리지 않는다
 
@@ -99,6 +106,12 @@ def shutdown(server=None, engine=None, server_thread: Optional[object] = None,
             from . import instance
 
             instance.clear_instance()
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            from . import startup
+
+            startup.log_step("종료 완료", "서버·수신 스레드 정리")
         except Exception:                                    # noqa: BLE001
             pass
         _flush()

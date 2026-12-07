@@ -87,13 +87,37 @@ def open_in_browser(url: str) -> None:
         pass
 
 
+def console_process_count() -> int:
+    """이 콘솔에 붙어 있는 프로세스 수 — 윈도우가 아니면 0.
+
+    1이면 이 프로그램 전용 콘솔(탐색기에서 실행한 .exe)이고, 2 이상이면 PowerShell·cmd
+    안에서 돌고 있다는 뜻이라 **콘솔을 숨기면 사용자의 터미널이 사라진다**.
+    """
+    if not sys.platform.startswith("win"):
+        return 0
+    try:
+        import ctypes
+
+        arr = (ctypes.c_ulong * 8)()
+        n = ctypes.windll.kernel32.GetConsoleProcessList(arr, 8)   # type: ignore[attr-defined]
+        return int(n or 0)
+    except Exception:                                        # noqa: BLE001
+        return 0
+
+
 def hide_console() -> None:
-    """윈도우에서 앱 창을 띄울 때 검은 콘솔 창을 숨긴다(자동 점검 출력은 그대로 쓴다)."""
+    """윈도우에서 앱 창을 띄울 때 검은 콘솔 창을 숨긴다.
+
+    **이 프로세스 전용 콘솔일 때만** 숨긴다(GetConsoleProcessList 결과 1개).
+    PowerShell·cmd에서 직접 실행했을 때 숨기면 사용자가 쓰던 터미널 창이 함께 사라진다.
+    """
     if not sys.platform.startswith("win"):
         return
     try:
         import ctypes
 
+        if console_process_count() > 1:
+            return
         hwnd = ctypes.windll.kernel32.GetConsoleWindow()   # type: ignore[attr-defined]
         if hwnd:
             ctypes.windll.user32.ShowWindow(hwnd, 0)       # type: ignore[attr-defined]

@@ -158,9 +158,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.runtime:
         os.environ["SDI_MONITOR_RUNTIME"] = args.runtime
+        # config는 import 시점에 데이터 폴더를 잡아 두므로, --runtime은 그 자리에서 바꿔 준다.
+        try:
+            from pathlib import Path as _Path
+
+            STORAGE.set_root(_Path(args.runtime).expanduser())
+        except Exception:                                    # noqa: BLE001
+            pass
+
+    from . import startup
+
+    startup.install_excepthooks()
+    startup.log_step("시작", f"v{VERSION} · " + ("설치형" if getattr(sys, "frozen", False)
+                                                 else "소스 실행"))
 
     def log_step(step: str, detail: str = "") -> None:
         print(f"  {step}" + (f" — {detail}" if detail else ""))
+        startup.log_step(step, detail)
 
     # --- 중복 실행 방지: 이미 떠 있으면 새로 띄우지 않는다.
     from . import instance
@@ -174,10 +188,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = Config()
+        log_step("설정 로드", str(STORAGE.runtime))
         host = args.host or config.settings["web"].get("host", "0.0.0.0")
         want_port = args.port or int(config.settings["web"].get("port", 8080))
         port = _free_port("0.0.0.0", want_port)
         config.settings["web"]["port"] = port
+        log_step("포트 선택", f"{port}" + ("" if port == want_port else f" ({want_port} 사용 중)"))
         port_note = ("  " if port == want_port else
                      f"  (포트 {want_port}가 사용 중이라 {port}로 열었습니다)")
 
@@ -204,55 +220,89 @@ def main(argv: list[str] | None = None) -> int:
 
         server, server_thread = _serve(app, host, port)
         status = _wait_started(server, server_thread, 15.0)
-        if status == "timeout":
-            # 15초가 지났다고 바로 끝내지 않는다 — 서버 스레드가 살아 있으면 계속 기다릴 수 있다.
-            while server_thread.is_alive() and not getattr(server, "started", False):
-                print("  서버가 15초 안에 응답하지 않았습니다 — 계속 기다립니다.")
-                status = _wait_started(server, server_thread, 15.0)
-                if status != "timeout":
-                    break
+        # 15초가 지났다고 바로 끝내지 않는다 — 오류 창에서 ‘계속 기다리기 / 종료’를 묻는다.
+        while status == "timeout" and server_thread.is_alive() \
+                and not getattr(server, "started", False):
+            log_step("서버 시작 지연", "15초 안에 응답 없음 — 계속 기다릴지 묻습니다")
+            if not startup.ask_continue(
+                    "SDI Monitor — 서버 시작이 늦습니다",
+                    f"내장 서버가 15초 안에 응답하지 않았습니다(포트 {port}).\n"
+                    f"백신·방화벽 검사 때문에 늦어지는 경우가 있습니다.\n\n"
+                    f"[계속 기다리기]를 고르면 더 기다립니다.",
+                    path=startup.log_path()):
                 break
+            status = _wait_started(server, server_thread, 15.0)
         if status != "started" and not getattr(server, "started", False):
-            print(f"  서버를 시작하지 못했습니다 — 포트 {port} 상태를 확인하세요.")
+            reason = ("서버가 시작되기 전에 멈췄습니다(다른 프로그램이 포트를 쓰는지 확인)."
+                      if status == "dead" else
+                      f"서버가 15초 안에 응답하지 않았습니다(포트 {port}).")
+            log_step("서버 시작 실패", reason)
             try:
                 server.should_exit = True
-            except Exception:                                # noqa: BLE001
+            except Exception:                            # noqa: BLE001
                 pass
+            startup.show_error(
+                "SDI Monitor — 서버를 시작하지 못했습니다",
+                f"{reason}\n\n· 포트 {port}를 다른 프로그램이 쓰고 있지 않은지 확인해 주세요.\n"
+                f"· 이미 실행 중인 SDI Monitor 창이 있지 않은지 확인해 주세요"
+                f"(있으면 그 창을 쓰면 됩니다).\n"
+                f"· 같은 오류가 계속되면 아래 로그 파일을 담당자에게 보내 주세요.",
+                path=startup.log_path())
             return 1
 
+        log_step("서버 시작", url)
         instance.write_instance(port, version=VERSION)
 
-        def _on_close() -> None:
+        def _on_close(reason: str = "창 닫힘") -> None:
+            with _close_lock:
+                if _closed.is_set():
+                    return
+                _closed.set()
+            log_step("종료 단계", reason)
             from .desktop import shutdown
             shutdown(server=server, engine=engine, server_thread=server_thread)
 
         app.state.server = server
-        app.state.shutdown_hook = _on_close
+        app.state.shutdown_hook = lambda: _on_close("화면의 [프로그램 종료]")
 
         stop_guard = threading.Event()
+        _closed = threading.Event()          # 종료 단계는 한 번만 기록한다
+        _close_lock = threading.Lock()
 
         # 설치형(.exe·.app)은 독립 앱 창, 소스 실행은 브라우저가 기본이다.
         from .desktop import run_window, webview_available
         frozen = bool(getattr(sys, "frozen", False))
         want_window = (not args.no_browser and not args.browser) and (args.window or frozen)
         if want_window:
+            log_step("창 열기", "앱 창(pywebview)")
             if not webview_available():
+                log_step("앱 창 사용 불가", "pywebview 없음 → 브라우저")
                 print("  앱 창(pywebview)을 쓸 수 없어 브라우저로 엽니다.")
             elif run_window(url, f"{APP_TITLE} v{VERSION}"):
                 stop_guard.set()
                 _on_close()          # 창이 닫혔다 — 정리하고 끝낸다
                 return 0
             else:
+                # 창을 못 열었으면 그 사실을 알리고 브라우저로 넘어간다.
+                log_step("앱 창 열기 실패", "브라우저로 전환")
                 print("  앱 창을 열지 못해 브라우저로 엽니다.")
+                startup.show_error(
+                    "SDI Monitor — 앱 창을 열지 못했습니다",
+                    "앱 창(pywebview/WebView2)을 열지 못해 브라우저로 엽니다.\n"
+                    "브라우저가 열리지 않으면 아래 주소를 직접 열어 주세요.\n"
+                    f"  {url}\n\n"
+                    "Windows에서는 ‘Microsoft Edge WebView2 런타임’을 설치하면 앱 창으로 뜹니다.",
+                    path=startup.log_path())
 
         if not args.no_browser:
             from .sysenv import open_in_browser
+            log_step("화면 열기", "브라우저")
             threading.Timer(1.0, lambda: open_in_browser(url)).start()
             # 브라우저 탭을 닫으면 서버가 남지 않도록 — 마지막 화면이 끊긴 뒤 N초면 종료.
             if args.browser_idle_exit and args.browser_idle_exit > 0:
                 threading.Thread(target=_browser_idle_guard,
-                                 args=(engine, float(args.browser_idle_exit), _on_close,
-                                       stop_guard),
+                                 args=(engine, float(args.browser_idle_exit),
+                                       lambda: _on_close("브라우저 화면이 끊김"), stop_guard),
                                  name="browser-idle", daemon=True).start()
 
         try:
@@ -261,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             pass
         stop_guard.set()
-        _on_close()
+        _on_close("Ctrl+C·서버 종료")
         return 0
     finally:
         try:
