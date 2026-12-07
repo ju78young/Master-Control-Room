@@ -1452,12 +1452,13 @@ function renderInputPanel() {
       </div>
       <div class="pick-file-name" id="in-pick-list">${pickList}</div>
     </div>
-    <div class="field"><label>FFmpeg 경로 (SDI 보드용 · 비우면 자동 탐색)</label>
+    <div class="field"><label>FFmpeg 경로 (SDI 보드용 · 비우면 앱에 들어 있는 FFmpeg 사용)</label>
       <div class="inline"><input id="in-ffmpeg" value="${escapeAttr(S.settings?.decklink?.ffmpeg_path || '')}"
-        placeholder="예: /opt/homebrew/bin/ffmpeg">
+        placeholder="SDI 보드는 DeckLink 지원 ffmpeg 경로 (예: /opt/homebrew/bin/ffmpeg)">
         <button class="btn small" id="in-scan">장치 검색</button></div>
       <div class="msg${dl.error ? ' err' : ''}" id="in-status">${dl.error ? escapeAttr(dl.error)
         : (dl.devices ? 'SDI 보드 장치 ' + dl.devices.length + '개' : '장치 검색을 눌러 SDI 보드를 찾으세요')}</div>
+      <div class="msg" id="in-ffmpeg-note">영상 파일·유튜브·RTMP는 앱에 들어 있는 FFmpeg로 바로 돌아갑니다 — 따로 설치하지 않아도 됩니다. SDI 보드만 DeckLink 지원 FFmpeg가 필요합니다.</div>
     </div>
     <div class="bulk">
       <button class="btn small" id="in-all-sample">전체 테스트 영상</button>
@@ -1496,6 +1497,26 @@ function renderInputPanel() {
     await loadSettings();
     scanDecklink();
   };
+
+  // 지금 쓰는 FFmpeg가 어디서 왔는지(v1.1.1) — 앱 내장 / PATH / 설정 경로를 화면에 그대로.
+  (async () => {
+    try {
+      const f = await (await fetch('/api/system/ffmpeg', { cache: 'no-store' })).json();
+      const el = $('#in-ffmpeg-note');
+      if (!el) return;
+      if (f.path) {
+        const ver = String(f.version || '').replace(/\s*Copyright.*$/, '');
+        el.className = 'msg ok';
+        el.textContent = `지금 쓰는 FFmpeg: ${f.source}` + (ver ? ` · ${ver}` : '')
+          + ' — 영상 파일·유튜브·RTMP는 이 FFmpeg로 바로 돌아갑니다.'
+          + (f.bundled ? ' SDI 보드만 DeckLink 지원 FFmpeg 경로를 지정하세요.'
+                       : ' SDI 보드는 DeckLink 지원 FFmpeg인지 위 경로·[장치 검색]으로 확인하세요.');
+      } else {
+        el.className = 'msg err';
+        el.textContent = 'FFmpeg를 찾지 못했습니다 — 위 칸에 ffmpeg 경로를 지정하세요.';
+      }
+    } catch (e) { /* 안내만 생략하고 기능은 그대로 */ }
+  })();
 
   $$('#panel-input select[data-in-kind]').forEach(sel => sel.onchange = () => {
     // 고르기만 한다 — 적용은 [적용] 버튼에서만.
@@ -1744,6 +1765,7 @@ async function pickForChannel(ch) {
   if (m2) {
     m2.className = 'msg ok';
     m2.textContent = `파일: ${baseName(res.path)} — [적용]을 누르세요`;
+    if (res.warning) { m2.className = 'msg err'; m2.textContent = res.warning; }
   }
 }
 
@@ -1763,6 +1785,8 @@ async function bulkPickFiles() {
   renderInputPanel();
   showPickMsg(`파일 ${res.count || S.pick.paths.length}개 선택됨`
     + (res.method ? ` (${res.method})` : '') + ' — 넣을 채널을 고르고 [선택 채널에 일괄 적용]', true);
+  // macOS는 확장자 필터 없이 창을 열어 주므로(v1.1.1) 고른 파일이 영상이 아닐 수 있다.
+  if (res.warning) showPickMsg(res.warning, false);
 }
 
 async function bulkApplyFiles() {

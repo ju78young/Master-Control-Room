@@ -182,8 +182,10 @@ def main() -> int:
             check("크기 조절 화면 반영", abs(shown_w - n2b["w"]) < 0.02,
                   f"{shown_w:.3f} vs {n2b['w']:.3f}")
 
-            # 6) 화살표 잇기 — 예비를 골라 CH9 → CH1
-            page.click('#dgb-kind button[data-kind="spare"]')
+            # 6) 화살표 잇기 — CH9 → CH1 (v1.0.7부터 새 화살표는 실선(main)으로 생기고,
+            #    선택 상태에서 [실선 ↔ 점선]으로 주/예비를 바꾼다)
+            page.click("#dgb-link")
+            page.wait_for_timeout(300)
             nb = page.locator("#node-9").bounding_box()
             page.mouse.click(nb["x"] + nb["width"] * 0.5, nb["y"] + 10)
             page.wait_for_timeout(250)
@@ -192,9 +194,14 @@ def main() -> int:
             page.mouse.click(nb1["x"] + nb1["width"] * 0.5, nb1["y"] + 10)
             page.wait_for_timeout(900)
             ds = api("/api/diagram")["diagram"]["edges"]
-            check("화살표 추가 저장", any(e["a"] == 9 and e["b"] == 1 and e["kind"] == "spare" for e in ds),
+            check("화살표 추가 저장", any(e["a"] == 9 and e["b"] == 1 and e["kind"] == "main" for e in ds),
                   str(ds)[:160])
             check("화살표 9개", len(ds) == 9, str(len(ds)))
+            page.click("#dgb-flip")          # 새 화살표를 점선(예비)으로
+            page.wait_for_timeout(700)
+            check("새 화살표를 점선(예비)으로",
+                  any(e["a"] == 9 and e["b"] == 1 and e["kind"] == "spare"
+                      for e in api("/api/diagram")["diagram"]["edges"]))
             page.screenshot(path=str(OUT / "v106_diagram_edit.png"))
 
             # 7) 화살표 삭제 — CH9→CH1 선택 상태에서
@@ -202,8 +209,9 @@ def main() -> int:
             page.wait_for_timeout(800)
             ds = api("/api/diagram")["diagram"]["edges"]
             check("화살표 삭제 저장", len(ds) == 8 and not any(e["a"] == 9 for e in ds), str(len(ds)))
-            # 다시 잇기(주 MAIN)
-            page.click('#dgb-kind button[data-kind="main"]')
+            # 다시 잇기(주 MAIN) — 새 화살표는 다시 실선으로 생긴다
+            page.click("#dgb-link")
+            page.wait_for_timeout(250)
             nb = page.locator("#node-9").bounding_box()
             page.mouse.click(nb["x"] + nb["width"] * 0.5, nb["y"] + 10)
             page.wait_for_timeout(200)

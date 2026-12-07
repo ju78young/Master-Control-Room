@@ -82,6 +82,26 @@ def _webview() -> str:
         return "없음 — 브라우저로 엽니다"
 
 
+def _ffmpeg() -> str:
+    """앱에 묶인 FFmpeg — **묶임 여부와 실제 실행 여부**를 함께 본다.
+
+    경로만 확인하면 `.app` 안에서 실행 비트가 빠져도 통과해 버린다. 그래서 여기서
+    `ffmpeg -version`을 직접 돌려 본다 — 빌드 CI가 이 점검을 하므로 "묶었는데 안 도는"
+    바이너리가 배포되는 일을 막는다. 윈도우·맥·리눅스 모두 같은 점검이다.
+    """
+    from .sysenv import bundled_ffmpeg, ffmpeg_info, ffmpeg_version
+
+    bundled = bundled_ffmpeg()
+    if not bundled:
+        raise FileNotFoundError("앱에 묶인 FFmpeg(imageio-ffmpeg)가 없습니다 — requirements·spec 확인")
+    ver = ffmpeg_version(bundled)
+    if not ver:
+        raise RuntimeError(f"묶인 FFmpeg가 실행되지 않습니다: {bundled}")
+    info = ffmpeg_info()
+    used = f" · 쓰는 것: {info['source']}" if info["path"] and info["path"] != bundled else ""
+    return f"{ver.split(' Copyright')[0][:56]}{used}"
+
+
 def run_self_check(config: Config | None = None) -> int:
     checks = [
         ("python", lambda: sys.version.split()[0]),
@@ -95,6 +115,7 @@ def run_self_check(config: Config | None = None) -> int:
         ("matplotlib", _plot),
         ("qrcode", _qr),
         ("certifi(HTTPS)", _certifi),
+        ("FFmpeg(영상·SDI)", _ffmpeg),
         ("앱 창(pywebview)", _webview),
         ("채널 정의", lambda: f"{len((config or Config()).channels())}채널"),
     ]

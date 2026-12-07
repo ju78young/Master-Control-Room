@@ -464,7 +464,14 @@ def test_telegram_history_without_token_is_empty_not_error(plain_client):
 
 # ---------------------------------------------------------------- 6) 화면·버전
 def test_version_bumped_to_1_1_0():
-    assert VERSION == "1.1.0"
+    """v1.1.0의 기능이 살아 있다는 표시 — **고정값은 두지 않는다**.
+
+    판이 올라가도 같은 규칙을 보도록 버전 문자열은 config·포장이 서로 맞는지만 본다.
+    지금 판의 고정값은 tests/test_v111.py가 본다.
+    """
+    assert VERSION.count(".") == 2
+    assert f'"{VERSION}"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(
+        encoding="utf-8-sig")
 
 
 def test_static_contains_v110_controls():
@@ -484,11 +491,13 @@ def test_static_contains_v110_controls():
 
 
 def test_packaging_versions_match():
-    txt = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8")
-    assert "filevers=(1, 1, 0, 0)" in txt and "StringStruct('ProductVersion', '1.1.0')" in txt
+    """포장 세 곳(config·version_info·iss)이 같은 버전을 가리키는지 — 고정값 없이."""
+    txt = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
+    ver4 = "(" + ", ".join(VERSION.split(".") + ["0"]) + ")"
+    assert f"filevers={ver4}" in txt and f"StringStruct('ProductVersion', '{VERSION}')" in txt
     iss = (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
-    assert '#define MyAppVersion "1.1.0"' in iss
-    assert (BASE_DIR / "RELEASE_NOTES_v1.1.0.md").exists()
+    assert f'#define MyAppVersion "{VERSION}"' in iss
+    assert (BASE_DIR / f"RELEASE_NOTES_v{VERSION}.md").exists()
 
 
 def test_packaging_files_have_no_double_bom():

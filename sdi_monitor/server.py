@@ -165,6 +165,17 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def health() -> dict:
         return {"ok": True, "version": VERSION, "uptime": int(time.time() - engine.started_at)}
 
+    @app.get("/api/system/ffmpeg")
+    def ffmpeg_state() -> dict:
+        """지금 쓰는 FFmpeg가 어디서 왔는지(v1.1.1) — 앱 내장·PATH·설정 경로 구분.
+
+        앱에 묶인 FFmpeg(imageio-ffmpeg 정적 빌드)에는 DeckLink 입력이 없으므로,
+        SDI 보드를 쓰는 PC에서만 설정에서 DeckLink 지원 FFmpeg 경로를 지정하면 된다.
+        """
+        from .sysenv import ffmpeg_info
+
+        return ffmpeg_info(config.settings.get("decklink", {}).get("ffmpeg_path", ""))
+
     @app.get("/api/state")
     def state() -> dict:
         return engine.snapshot()

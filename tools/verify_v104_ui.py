@@ -3,7 +3,7 @@
     python tools/verify_v104_ui.py
 
 서버(임시 runtime)를 띄우고, Playwright로
-  · 헤더의 현재 버전(v1.0.4) 표시와 [업데이트 확인] 버튼
+  · 헤더의 현재 버전 표시와 [업데이트 확인] 버튼
   · 업데이트 창: 현재/최신 버전, 릴리즈 노트, 내려받기 버튼
   · 맥 첫 실행 안내(명령·복사 버튼·윈도우 안내)
   · /api/update/check 응답을 가짜 릴리즈로 바꿔 새 버전 표시까지
@@ -43,6 +43,10 @@ os.environ["SDI_MONITOR_RUNTIME"] = str(RUNTIME)
 os.environ.setdefault("LD_LIBRARY_PATH",
                       "/workspace/work/_pwlibs/root/usr/lib/x86_64-linux-gnu")
 
+sys.path.insert(0, str(ROOT))
+
+from sdi_monitor.config import VERSION  # noqa: E402
+
 checks: list[tuple[str, bool, str]] = []
 
 
@@ -68,15 +72,17 @@ def wait_health(timeout: float = 40.0) -> bool:
     return False
 
 
+LATEST = "9.9.9"          # 가짜 “새 버전” — 판이 올라가도 이 시험이 계속 유효하려고 고정
+
 FAKE_CHECK = {
-    "ok": True, "current": "1.0.4", "latest": "1.0.5", "has_update": True,
-    "tag": "v1.0.5", "name": "SDI Monitor v1.0.5", "published": "2026-12-10T01:00:00Z",
-    "page": "https://github.com/ju78young/Master-Control-Room/releases/tag/v1.0.5",
-    "notes": ("# SDI 주조정실 출력 감시 v1.0.5\n\n"
+    "ok": True, "current": VERSION, "latest": LATEST, "has_update": True,
+    "tag": "v" + LATEST, "name": "SDI Monitor v" + LATEST, "published": "2026-12-10T01:00:00Z",
+    "page": "https://github.com/ju78young/Master-Control-Room/releases/tag/v" + LATEST,
+    "notes": ("# SDI 주조정실 출력 감시 v" + LATEST + "\n\n"
               "- 업데이트 확인이 더 빨라졌습니다.\n"
               "- 맥에서 dmg 교체 뒤 서명을 다시 합니다.\n"
               "- 무신호 판정 유예 시간을 조정했습니다."),
-    "asset": {"name": "SDI_Monitor-v1.0.5-macos-arm64.dmg", "url": "https://example/x.dmg",
+    "asset": {"name": "SDI_Monitor-v" + LATEST + "-macos-arm64.dmg", "url": "https://example/x.dmg",
               "size": 100960160, "sha256": "b" * 64, "kind": "dmg"},
     "assets": [], "install_kind": "bundle", "platform": "macos",
     "checked_at": "2026-12-06 14:40:00", "error": "",
@@ -116,8 +122,8 @@ def main() -> int:
             time.sleep(3.0)
 
             # ---- 헤더: 버전 표시 · 업데이트 확인 버튼
-            check("헤더에 현재 버전 v1.0.4 표시",
-                  page.inner_text("#app-ver").strip() == "v1.0.4",
+            check("헤더에 현재 버전 표시",
+                  page.inner_text("#app-ver").strip() == f"v{VERSION}",
                   page.inner_text("#app-ver"))
             check("헤더에 [업데이트 확인] 버튼",
                   page.is_visible("#btn-update")
@@ -128,13 +134,13 @@ def main() -> int:
             page.click("#btn-update")
             page.wait_for_selector("#upd", state="visible")
             page.wait_for_function(
-                "() => (document.querySelector('#upd-latest')?.textContent || '').includes('1.0.5')",
+                f"() => (document.querySelector('#upd-latest')?.textContent || '').includes('{LATEST}')",
                 timeout=10000)
             check("업데이트 창이 열림", page.is_visible("#upd"))
-            check("현재 버전 표시", page.inner_text("#upd-cur").strip() == "v1.0.4",
+            check("현재 버전 표시", page.inner_text("#upd-cur").strip() == f"v{VERSION}",
                   page.inner_text("#upd-cur"))
-            check("최신 버전 표시(v1.0.5)", page.inner_text("#upd-latest").strip() == "v1.0.5")
-            check("새 버전 안내 문구", "새 버전 v1.0.5" in page.inner_text("#upd-state"),
+            check("최신 버전 표시", page.inner_text("#upd-latest").strip() == f"v{LATEST}")
+            check("새 버전 안내 문구", f"새 버전 v{LATEST}" in page.inner_text("#upd-state"),
                   page.inner_text("#upd-state"))
             check("릴리즈 노트 표시", page.is_visible("#upd-notes")
                   and "업데이트 확인이 더 빨라졌습니다" in page.inner_text("#upd-notes"))

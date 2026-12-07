@@ -437,7 +437,8 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   .tab-ic{width:15px;height:15px}
   .tab-tx b{font-size:11px}
   .tab-tx small{display:none}
-  .tools{gap:4px}
+  .tools{gap:4px;flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none}
+  .tools::-webkit-scrollbar{height:0}
   .btn{padding:3px 6px}
   .legend{font-size:9px;gap:8px;padding:2px 8px;bottom:4px;left:6px}
   .legend i{width:10px;height:2px}

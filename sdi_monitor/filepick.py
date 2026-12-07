@@ -27,12 +27,22 @@ import sys
 from pathlib import Path
 
 # 화면의 ‘영상 파일만’ 필터 — 대화상자마다 문법이 달라 backend가 골라 쓴다.
+# 확장자를 늘릴 때는 `video_ok()`(고른 뒤 확인)도 같이 맞춘다.
 FILTERS = {
-    "video": ["*.mp4", "*.mov", "*.mkv", "*.ts", "*.m4v", "*.avi"],
+    "video": ["*.mp4", "*.mov", "*.mkv", "*.ts", "*.m4v", "*.avi",
+              "*.webm", "*.wmv", "*.flv", "*.mpg", "*.mpeg", "*.m2ts", "*.mts",
+              "*.mxf", "*.3gp"],
     "all": ["*"],
 }
 
+# 확장자가 없거나 낯설어도 ffmpeg·OpenCV가 열 수 있는 경우가 있어 ‘거절’이 아니라 ‘알림’만 한다.
 _TITLE_DEFAULT = "감시할 영상 파일 선택"
+
+
+def video_ok(path: str) -> bool:
+    """영상으로 보이는 확장자인가(대소문자 무시) — 창을 띄울 수 없을 때의 확인용."""
+    ext = Path(str(path or "")).suffix.lower()
+    return ext in {e.lstrip("*").lower() for e in FILTERS["video"]}
 
 
 def _clean_paths(raw) -> list[str]:
@@ -55,16 +65,27 @@ def _clean_paths(raw) -> list[str]:
 
 
 def _exts(kinds) -> list[str]:
+    """종류 목록 → 확장자 목록. `all`이 섮여 있으면 필터를 걸지 않는다(`["*"]`)."""
     kinds = kinds if isinstance(kinds, (list, tuple)) and kinds else ["video"]
     exts: list[str] = []
     for kind in kinds:
-        exts.extend(FILTERS.get(str(kind), FILTERS["video"]))
-    return exts
+        for ext in FILTERS.get(str(kind), FILTERS["video"]):
+            if ext not in exts:
+                exts.append(ext)
+    # 예전에는 video+all을 합치면 `*.mp4;…;*`가 되어 NSOpenPanel이 아무것도 못 고르게 했다.
+    return ["*"] if "*" in exts else exts
 
 
 # ------------------------------------------------------------------ pywebview
 def _pick_pywebview(multiple: bool, title: str, directory: str, kinds):
-    """앱 창이 떠 있으면 그 창의 네이티브 파일 대화상자."""
+    """앱 창이 떠 있으면 그 창의 네이티브 파일 대화상자.
+
+    **macOS(v1.1.1)**: `file_types`를 넘기지 않는다. pywebview의 macOS 대화상자는
+    `NSOpenPanel.setAllowedFileTypes`(macOS 12+에서 무시·폐기)로 확장자를 거르는데,
+    필터 문자열이 조금만 어긋나면 **영상까지 회색으로 막혀** 아무것도 고를 수 없었다.
+    그래서 맥에서는 모든 파일을 고를 수 있게 열고, 고른 뒤 확장자를 우리가 확인한다
+    (`video_ok`). 윈도우는 `*.mp4;*.mov` 문법이 그대로 먹으므로 필터를 유지한다.
+    """
     from . import desktop
 
     window = getattr(desktop, "_WINDOW", None)
@@ -72,9 +93,10 @@ def _pick_pywebview(multiple: bool, title: str, directory: str, kinds):
     if window is None or webview is None:
         return None
     exts = _exts(kinds)
-    label = "영상 파일" if exts != ["*"] else "모든 파일"
-    file_types = (f"{label} ({';'.join(exts)})", "모든 파일 (*.*)") if exts != ["*"] else ("모든 파일 (*.*)",)
-    kwargs = {"allow_multiple": bool(multiple), "file_types": file_types}
+    kwargs: dict = {"allow_multiple": bool(multiple)}
+    if exts != ["*"] and sys.platform != "darwin":
+        label = "영상 파일"
+        kwargs["file_types"] = (f"{label} ({';'.join(exts)})", "모든 파일 (*.*)")
     if directory:
         kwargs["directory"] = directory
     result = window.create_file_dialog(webview.OPEN_DIALOG, **kwargs)
@@ -144,35 +166,40 @@ def _pick_powershell(multiple: bool, title: str, directory: str, kinds):
 
 
 # ------------------------------------------------------------------ macOS
+# AppleScript `choose file of type {...}`는 **확장자(*.mp4)**가 아니라 UTI·4글자 형식을 받는다.
+# `of type {"mp4"}`로 넘기면 어떤 파일도 조건에 맞지 않아 창 안이 전부 회색이 되었다(v1.1.0 버그).
+# 그래서 맥에서는 `of type`을 쓰지 않고 모든 파일을 고를 수 있게 연 뒤, 고른 뒤에 확인한다.
+# (UTI로 거르다가 .mkv·.m2ts 같은 컨테이너를 놓치는 위험도 이렇게 없앤다.)
+
+
+def _osascript_source(title: str, directory: str, multiple: bool) -> str:
+    """맥 `choose file` 애플스크립트 — 시험에서 그대로 볼 수 있게 밖에서 만든다."""
+    prompt = f"set thePrompt to {json.dumps(title, ensure_ascii=False)}"
+    where = ""
+    if directory:
+        where = f" default location POSIX file {json.dumps(directory, ensure_ascii=False)}"
+    if multiple:
+        lines = [prompt,
+                 f"set theFiles to choose file with prompt thePrompt{where} with multiple selections allowed",
+                 'set out to ""',
+                 "repeat with f in theFiles",
+                 "  set out to out & POSIX path of f & linefeed",
+                 "end repeat",
+                 "return out"]
+    else:
+        lines = [prompt,
+                 f"set theFile to choose file with prompt thePrompt{where}",
+                 "return POSIX path of theFile"]
+    return "\n".join(lines)
+
+
 def _pick_osascript(multiple: bool, title: str, directory: str, kinds):
     if sys.platform != "darwin":
         return None
     if not shutil.which("osascript"):
         return None
-    exts = [e.lstrip("*.") for e in _exts(kinds) if e != "*"]
-    default_loc = ""
-    if directory:
-        default_loc = f"default location POSIX file {json.dumps(directory, ensure_ascii=False)}"
-    lines = [f'set thePrompt to {json.dumps(title, ensure_ascii=False)}']
-    if exts:
-        types = ", ".join(json.dumps(e) for e in exts)
-        lines.append(f'set theTypes to {{{types}}}')
-    if multiple:
-        lines.append(f'set theFiles to choose file with prompt thePrompt'
-                     + (" of type theTypes" if exts else "")
-                     + (f" {default_loc}" if default_loc else "")
-                     + " with multiple selections allowed")
-        lines += ['set out to ""',
-                  'repeat with f in theFiles',
-                  '  set out to out & POSIX path of f & linefeed',
-                  'end repeat',
-                  'return out']
-    else:
-        lines.append(f'set theFile to choose file with prompt thePrompt'
-                     + (" of type theTypes" if exts else "")
-                     + (f" {default_loc}" if default_loc else ""))
-        lines.append('return POSIX path of theFile')
-    proc = subprocess.run(["osascript", "-e", "\n".join(lines)],
+    script = _osascript_source(title or _TITLE_DEFAULT, directory or "", bool(multiple))
+    proc = subprocess.run(["osascript", "-e", script],
                           capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=300)
     if proc.returncode != 0:
@@ -277,8 +304,13 @@ def pick_files(multiple: bool = True, title: str = _TITLE_DEFAULT, directory: st
         if not paths:
             return {"ok": False, "canceled": True, "path": "", "paths": [], "count": 0,
                     "method": name, "error": "고른 파일이 없습니다(지워졌거나 폴더)"}
+        want_video = isinstance(kinds, (list, tuple)) and "video" in [str(k) for k in kinds]
+        odd = [Path(p).name for p in paths if want_video and not video_ok(p)]
+        warning = (f"영상 확장자가 아닌 파일도 있습니다: {', '.join(odd[:3])}"
+                   f"{' 외 ' + str(len(odd) - 3) + '개' if len(odd) > 3 else ''}"
+                   " — 그래도 그대로 넣었습니다(열리지 않으면 다른 파일을 고르세요)") if odd else ""
         return {"ok": True, "canceled": False, "path": paths[0], "paths": paths,
-                "count": len(paths), "method": name, "error": ""}
+                "count": len(paths), "method": name, "error": "", "warning": warning}
     return {"ok": False, "canceled": False, "path": "", "paths": [], "count": 0, "method": "",
             "error": "이 환경에서는 파일 선택 창을 열 수 없습니다 — 경로를 직접 입력하세요"
                      + (f" ({tried[-1]})" if tried else "")}

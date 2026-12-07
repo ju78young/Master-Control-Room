@@ -180,12 +180,24 @@ def run_ffmpeg_probe(args: list[str], ffmpeg: str, timeout: float = 12.0) -> tup
         return 1, str(exc)
 
 
+def _is_bundled(exe: str) -> bool:
+    """앱에 묶여 온 FFmpeg인가(imageio-ffmpeg 정적 빌드 — DeckLink 입력이 없다)."""
+    try:
+        from .sysenv import SOURCE_BUNDLED, find_ffmpeg_source
+
+        path, source = find_ffmpeg_source()
+        return path == exe and source == SOURCE_BUNDLED
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
 def list_devices(ffmpeg: Optional[str] = None, configured_path: str = "") -> dict:
     exe = find_ffmpeg(configured_path or ffmpeg)
     if not exe:
         return {"ok": False, "ffmpeg": None, "devices": [],
-                "error": "FFmpeg를 찾지 못했습니다. 설정에서 FFmpeg 경로를 지정하거나 PATH에 추가하세요 "
-                         "(macOS: brew install ffmpeg, Windows: ffmpeg.org 빌드)."}
+                "error": "FFmpeg를 찾지 못했습니다 — 설정에서 FFmpeg 경로를 지정하거나 PATH에 추가하세요 "
+                         "(macOS: brew install ffmpeg, Windows: ffmpeg.org 빌드). "
+                         "앱에 묶인 FFmpeg도 보이지 않는 환경입니다."}
     # ffmpeg 버전에 따라 장치 목록 출력이 다르므로 두 방식을 모두 시도한다.
     probes = (["-sources", "decklink"],
               ["-f", "decklink", "-list_devices", "true", "-i", "dummy"])
@@ -203,8 +215,16 @@ def list_devices(ffmpeg: Optional[str] = None, configured_path: str = "") -> dic
         return {"ok": True, "ffmpeg": exe, "devices": devices, "raw": text[-1500:]}
     err = "DeckLink 장치를 찾지 못했습니다."
     if "decklink" in text and ("Unknown input format" in text or "Requested output format" in text):
-        err = ("이 FFmpeg 빌드에 decklink 입력이 없습니다. --enable-decklink로 빌드된 FFmpeg가 필요합니다"
-               "(macOS: Blackmagic Desktop Video 설치 후 소스 빌드).")
+        if _is_bundled(exe):
+            # 앱에 묶인 FFmpeg은 SDI 보드 이야기가 나오기 전까지는 정상 동작한다.
+            # 보드를 쓰는 PC에서만 DeckLink 지원 FFmpeg를 따로 지정하면 된다.
+            err = ("앱에 함께 들어 있는 FFmpeg(간이 빌드)에는 DeckLink 입력이 없습니다."
+                   " 로컬 파일·유튜브·RTMP 감시는 이 FFmpeg로 그대로 됩니다. "
+                   "SDI 보드를 감시하려면 --enable-decklink로 빌드된 FFmpeg를 설치하고 "
+                   "위 FFmpeg 경로 칸에 지정하세요(macOS: Blackmagic Desktop Video 설치 후 소스 빌드).")
+        else:
+            err = ("이 FFmpeg 빌드에 decklink 입력이 없습니다. --enable-decklink로 빌드된 FFmpeg가 필요합니다"
+                   "(macOS: Blackmagic Desktop Video 설치 후 소스 빌드).")
     elif "No such file" in text or rc == 127:
         err = "ffmpeg 실행 실패: " + text.strip().splitlines()[-1] if text.strip() else err
     return {"ok": False, "ffmpeg": exe, "devices": [], "error": err, "raw": text[-1500:]}

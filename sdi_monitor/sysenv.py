@@ -1,8 +1,22 @@
 """OS 차이를 한곳에 모은다 — Windows / macOS(Apple Silicon) / Linux.
 
-- FFmpeg 실행 파일 찾기(맥 Homebrew 경로, 윈도우 일반 설치 경로 포함)
+- FFmpeg 실행 파일 찾기 — **앱에 함께 들어 있는 FFmpeg(imageio-ffmpeg 정적 빌드)** 포함.
+  별도 설치(`brew install ffmpeg`) 없이 설치만 하면 SDI 보드 감시를 뺀 나머지가 바로 돈다.
 - 자식 프로세스 생성 옵션(윈도우 콘솔 창 숨김)
 - 한글 폰트 후보(그래프·이미지 생성)
+
+FFmpeg를 찾는 순서(v1.1.1)
+
+  1. 설정 화면의 `FFmpeg 경로`        — 사용자가 직접 고른 것(가장 세다)
+  2. `SDI_MONITOR_FFMPEG` 환경변수     — 시험·현장에서 임시로 바꿀 때
+  3. 앱 폴더 안 `bin/ffmpeg`           — 빌드가 따로 넣어 둔 바이너리(있으면)
+  4. PATH의 `ffmpeg`                  — 사용자가 설치한 풀 빌드(DeckLink 지원 빌드일 수 있음)
+  5. **앱에 묶인 imageio-ffmpeg 바이너리** — 설치만 하면 여기서 찾는다
+  6. OS별 일반 설치 경로(Homebrew·C:\\ffmpeg 등)
+
+**DeckLink(SDI 보드) 입력은 풀 FFmpeg가 필요하다.** imageio-ffmpeg의 정적 빌드에는
+`--enable-decklink`가 없어 SDI 보드를 열지 못한다 — 그래서 SDI를 쓰는 PC에서만 1번에
+DeckLink 지원 FFmpeg 경로를 지정하면 된다. 그 구분은 `decklink.py`가 안내 문구로 나눈다.
 """
 from __future__ import annotations
 
@@ -10,36 +24,133 @@ import os
 import shutil
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
 
+# find_ffmpeg가 돌려준 경로가 어디서 왔는지 — 화면·점검·보고에 그대로 쓴다.
+SOURCE_CONFIGURED = "설정 경로"
+SOURCE_ENV = "환경변수"
+SOURCE_APP_BIN = "앱 내장(bin)"
+SOURCE_PATH = "PATH"
+SOURCE_BUNDLED = "앱 내장(묶음)"
+SOURCE_COMMON = "일반 설치 경로"
 
-def find_ffmpeg(configured: str | None = None) -> str | None:
-    """설정값 → 환경변수 → 내장 bin → PATH → OS별 일반 경로 순으로 찾는다."""
+
+def _runnable(path: Path) -> bool:
+    """파일이 있고 실행 비트가 서 있는지(맥 .app 안에서 풀린 파일은 비트가 빠질 수 있다)."""
+    try:
+        if not path.is_file():
+            return False
+        if os.access(path, os.X_OK):
+            return True
+        # 실행 비트가 빠졌으면 살려 본다 — .app·.exe 안에서 풀린 데이터 파일에서 흔하다.
+        path.chmod(path.stat().st_mode | 0o755)
+        return os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+@lru_cache(maxsize=1)
+def bundled_ffmpeg() -> str | None:
+    """앱에 함께 묶인 FFmpeg 경로 — `imageio-ffmpeg` 휠이 들고 있는 정적 바이너리.
+
+    윈도우·맥(Apple Silicon)·리눅스 모두 pip 휠이 그 플랫폼 바이너리를 넣어 주므로,
+    빌드 워크플로를 고치지 않고 requirements·spec에 넣기만 하면 함께 배포된다.
+    없으면 None(그때는 PATH·일반 경로를 계속 찾는다).
+    """
+    try:
+        import imageio_ffmpeg
+
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:                                        # noqa: BLE001 — 아래 직접 탐색으로
+        return _bundled_from_dir()
+    if not exe:
+        return _bundled_from_dir()
+    path = Path(str(exe))
+    # 시스템 ffmpeg를 돌려주는 경우(`ffmpeg` 문자열)는 PATH 후보가 이미 처리한다.
+    if not path.is_file():
+        return _bundled_from_dir()
+    return str(path) if _runnable(path) else _bundled_from_dir()
+
+
+def _bundled_from_dir() -> str | None:
+    """묶음 안 `imageio_ffmpeg/binaries/`를 직접 뒤지는 마지막 수단.
+
+    PyInstaller로 얼린 앱에서 `importlib.resources` 조회가 실패하는 경우가 있어
+    (버전·빌드 방식에 따라 다르다) 파일을 직접 찾는다 — 이게 실제 배포본의 보험이다.
+    """
+    root = bundle_dir() / "imageio_ffmpeg" / "binaries"
+    if not root.is_dir():
+        return None
+    want = "win" if IS_WINDOWS else ("macos" if IS_MAC else "linux")
+    for p in sorted(root.iterdir()):
+        if not p.is_file() or "ffmpeg" not in p.name.lower() or want not in p.name.lower():
+            continue
+        if _runnable(p):
+            return str(p)
+    return None
+
+
+@lru_cache(maxsize=8)
+def ffmpeg_version(path: str) -> str:
+    """`ffmpeg -version` 첫 줄 — 실행되지 않으면 빈 문자열(경로 존재만으로는 부족하다)."""
+    try:
+        p = subprocess.run([path, "-version"], capture_output=True, text=True,
+                           timeout=15, **spawn_kwargs())
+    except Exception:                                        # noqa: BLE001
+        return ""
+    line = (p.stdout or p.stderr or "").splitlines()
+    return line[0].strip()[:160] if p.returncode == 0 and line else ""
+
+
+def find_ffmpeg_source(configured: str | None = None) -> tuple[str | None, str]:
+    """(경로, 어디서 찾았는지) — 못 찾으면 (None, "")."""
     env = os.environ.get("SDI_MONITOR_FFMPEG")
     exe = "ffmpeg.exe" if IS_WINDOWS else "ffmpeg"
     base = bundle_dir()
-    cands: list[str | None] = [
-        configured, env,
-        str(base / "bin" / exe),
-        str(base / "bin" / "ffmpeg"),
-        shutil.which("ffmpeg"),
+    pairs: list[tuple[str | None, str]] = [
+        (configured, SOURCE_CONFIGURED),
+        (env, SOURCE_ENV),
+        (str(base / "bin" / exe), SOURCE_APP_BIN),
+        (str(base / "bin" / "ffmpeg"), SOURCE_APP_BIN),
+        (shutil.which("ffmpeg"), SOURCE_PATH),
+        (bundled_ffmpeg(), SOURCE_BUNDLED),
     ]
     if IS_MAC:
-        cands += ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/Applications/ffmpeg"]
+        pairs += [("/opt/homebrew/bin/ffmpeg", SOURCE_COMMON),
+                  ("/usr/local/bin/ffmpeg", SOURCE_COMMON),
+                  ("/Applications/ffmpeg", SOURCE_COMMON)]
     if IS_WINDOWS:
-        cands += [r"C:\ffmpeg\bin\ffmpeg.exe", r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-                  r"C:\Program Files (x86)\ffmpeg\bin\ffmpeg.exe"]
-    for c in cands:
+        pairs += [(r"C:\ffmpeg\bin\ffmpeg.exe", SOURCE_COMMON),
+                  (r"C:\Program Files\ffmpeg\bin\ffmpeg.exe", SOURCE_COMMON),
+                  (r"C:\Program Files (x86)\ffmpeg\bin\ffmpeg.exe", SOURCE_COMMON)]
+    for cand, source in pairs:
+        if not cand:
+            continue
         try:
-            if c and Path(c).exists():
-                return str(c)
+            if Path(cand).is_file() or Path(cand).exists():
+                return str(cand), source
         except OSError:
             continue
-    return None
+    return None, ""
+
+
+def find_ffmpeg(configured: str | None = None) -> str | None:
+    """FFmpeg 실행 파일 — 설정값 → 환경변수 → 앱 내장 → PATH → OS별 일반 경로 순."""
+    return find_ffmpeg_source(configured)[0]
+
+
+def ffmpeg_info(configured: str | None = None) -> dict:
+    """화면·점검용 요약 — 경로·출처·버전·묶음 여부."""
+    path, source = find_ffmpeg_source(configured)
+    return {"path": path or "", "source": source, "version": ffmpeg_version(path) if path else "",
+            "bundled": source == SOURCE_BUNDLED,
+            "decklink_hint": ("앱에 묶인 FFmpeg에는 DeckLink 입력이 없습니다 — SDI 보드는 설정에서 "
+                              "DeckLink 지원 FFmpeg 경로를 지정하세요") if source == SOURCE_BUNDLED else ""}
 
 
 def spawn_kwargs() -> dict:

@@ -47,7 +47,10 @@ hiddenimports = [
 
 # PyAV는 휠 안에 FFmpeg 공유 라이브러리를 함께 들고 있어 바이너리까지 모아야 한다.
 # certifi는 cacert.pem(데이터 파일)을 번들에 넣어야 .app/.exe에서 GitHub HTTPS가 된다.
-for _pkg in ("av", "certifi"):
+# imageio-ffmpeg는 **플랫폼별 FFmpeg 정적 실행 파일**을 휠 안에 들고 있다 — 그대로 묶으면
+# 사용자가 brew·수동 설치를 하지 않아도 SDI 보드 감시를 뺀 나머지가 바로 돌아간다(v1.1.1).
+# 데이터 파일은 실행 비트가 빠질 수 있어 sdi_monitor/sysenv.py가 풀린 뒤 chmod로 살린다.
+for _pkg in ("av", "certifi", "imageio_ffmpeg"):
     _d, _b, _h = collect_all(_pkg)
     datas += _d
     binaries += _b

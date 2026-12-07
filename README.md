@@ -12,10 +12,23 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **상류 우선 판정**: 계통 순서(CH1→CH2→CH3→VANC→라우드니스→CH8)에서 가장 먼저 끊긴 지점을 원인으로 낸다
 - **증거 자동 저장**: 장애 전 10초 ~ 후 10초 MP4 클립, 스냅샷, 라우드니스 그래프, 일일 리포트
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
+- **FFmpeg 내장(v1.1.1)**: 앱 안에 FFmpeg 정적 바이너리가 함께 들어 있어 **brew·수동 설치 없이** 바로 돕니다(로컬 파일·유튜브·RTMP). SDI 보드만 DeckLink 지원 FFmpeg 경로를 설정에서 한 번 지정
+- **맥 파일 창 수정(v1.1.1)**: macOS에서 [📁 파일 찾기] 창의 영상이 회색으로 막히던 문제를 고쳤습니다(모든 파일 선택 가능 + 고른 뒤 확장자 확인)
 - **쉬운 텔레그램 연결(v1.1.0)**: Bot Token만 넣고 **[🔍 토큰으로 자동 연결]** — 봇 확인·대화방(chat_id) 찾기·저장까지 한 번에, 앱 안 **[💬 텔레그램 창]** 에서 보낸 알람 기록과 봇 대화를 함께 봄
 - **로컬 파일 찾기(v1.1.0)**: 경로를 외우지 않고 **[📁 파일 찾기]** 로 고르고, 고른 파일을 **여러 채널에 한 번에**(같은 파일 또는 순서대로)
 - **데모 신호 끊기(v1.1.0)**: **[⚡ 신호 끊기]** 로 케이블을 뽑은 것과 같은 상태를 만들어 무신호 → 계통도 장애 → 텔레그램 알람까지 그대로 시험
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
+
+> **v1.1.1** — **FFmpeg를 앱 안에 넣고, 맥 파일 창을 고쳤습니다.** ① `.exe`·`.dmg`를
+> 설치하면 **FFmpeg가 함께 설치**됩니다 — `brew install ffmpeg`도, PATH 설정도 필요 없습니다
+> (`imageio-ffmpeg` 정적 빌드를 번들에 포함). 찾는 순서는 설정 경로 → 환경변수 → 앱 `bin/`
+> → PATH → **앱 내장** → 일반 설치 경로. 설치 점검(`--self-check`)에 **FFmpeg 항목**이
+> 들어가 묶인 바이너리가 실제로 실행되는지까지 확인합니다. ② **SDI 보드(DeckLink)는 다릅니다** —
+> 묶인 FFmpeg에는 `--enable-decklink`가 없어서, 보드를 감시하는 PC에서만 DeckLink 지원
+> FFmpeg 경로를 설정에 지정하면 됩니다(안내 문구를 이 둘로 나눠 정확히 표시). ③ **macOS 파일 창** —
+> [📁 파일 찾기]에서 영상이 회색으로 막히던 문제를 고쳤습니다(pywebview의 `NSOpenPanel`
+> 확장자 필터·osascript의 `of type` 확장자 혼동이 원인). 맥에서는 필터 없이 모든 파일을 열고
+> 고른 뒤 확장자를 확인해 알려 줍니다. 자세한 내용은 `RELEASE_NOTES_v1.1.1.md`.
 
 > **v1.1.0** — **시험과 설정이 쉬워졌습니다.** ① 입력이 **로컬 파일**일 때 경로 칸 옆
 > **[📁 파일 찾기]** — 조정실 PC의 OS 파일 선택 창(pywebview 앱 창 → 윈도우 PowerShell →
@@ -129,9 +142,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.1.0.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.1.0-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.1.0-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.1.1.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.1.1-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.1.1-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
@@ -153,6 +166,10 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 3. 이후에는 **앱 안의 [업데이트 확인]** 으로 새 버전을 받으면, 앱이 교체 뒤 `xattr`·`codesign`을
    자동으로 다시 하므로 터미널을 열 필요가 없습니다.
 
+- 앱의 실제 번들은 **`SDI Monitor.app`** 입니다(`CFBundleDisplayName`은 “SDI 주조정실 출력 감시”).
+  터미널 명령은 **폴더 안의 실제 `.app` 이름**을 써야 합니다 — 위 한 줄을 그대로 붙여넣으면 됩니다.
+- **FFmpeg는 따로 설치하지 않아도 됩니다**(v1.1.1~). 앱 안에 함께 들어 있습니다.
+
 - 앱을 `응용 프로그램` 폴더가 아닌 다른 곳에 두었다면 위 경로만 그 위치로 바꿉니다.
 - 이 명령은 앱에 붙은 격리 표시를 지우고 **로컬(ad-hoc) 서명**을 다시 넣는 것입니다. 다른 파일에는
   영향을 주지 않습니다.
@@ -165,9 +182,9 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 > `SDI_Monitor-Setup-v1.0.9.exe`를 직접 실행해 설치한 뒤부터는 아래 자동 업데이트가
 > 정상 동작합니다(v1.0.9에서 UAC·진행 창·실패 안내를 고쳤습니다).
 >
-> **v1.0.9 → v1.1.0 은 자동 업데이트로 됩니다** — v1.0.9의 업데이터가 그대로 동작합니다.
+> **v1.0.9 → v1.1.0 → v1.1.1 은 자동 업데이트로 됩니다** — v1.0.9의 업데이터가 그대로 동작합니다.
 
-화면 오른쪽 위 **v1.1.0** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
+화면 오른쪽 위 **v1.1.1** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
 
 - 내려받은 파일은 데이터 폴더의 `updates`(예: `SDI_Monitor_Data\updates`)에 보관합니다.
   `%TEMP%`를 쓰지 않아 정리 프로그램에 중간에 지워지지 않습니다.
@@ -506,10 +523,12 @@ python3 -m pytest tests/test_v107.py -q            # v1.0.7 격자 선택·화�
 python3 -m pytest tests/test_v108.py -q            # v1.0.8 종료 속도·중복 실행·[프로그램 종료]·시작 로그·오류 창
 python3 -m pytest tests/test_v109.py -q            # v1.0.9 윈도우 업데이터(CREATE_NO_WINDOW·/SILENT·오류 창·잠금 대기·폴더 열기)
 python3 -m pytest tests/test_v110.py -q            # v1.1.0 파일 선택·일괄 넣기·데모 신호 끊김·텔레그램 자동 연결
+python3 -m pytest tests/test_v111.py -q            # v1.1.1 FFmpeg 내장·찾는 순서·macOS 파일 창 필터·릴리즈 안내
 python3 tools/verify_v107_ui.py                    # 화면 시험(Chromium) — 격자·연결·글자 크기·상단 배치
 python3 tools/verify_v108_ui.py                    # 화면 시험(Chromium) — [프로그램 종료]·안내 화면
 python3 tools/verify_v109_ui.py                    # 화면 시험(Chromium) — 내려받은 파일 경로·[폴더 열기]
 python3 tools/verify_v110_ui.py                    # 화면 시험(Chromium) — 파일 찾기·일괄 넣기·데모 끊김·텔레그램 창
+python3 tools/verify_v111_ui.py                    # 화면 시험(Chromium) — FFmpeg 출처 표시·영상 아닌 파일 경고
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 
