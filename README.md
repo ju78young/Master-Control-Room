@@ -14,6 +14,20 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
+> **v1.0.9** — **윈도우 자동 업데이트가 “내려받기만 되고 무반응”이던 문제를 고쳤습니다.**
+> ① 업데이트 스크립트를 띄울 때 `DETACHED_PROCESS`(UAC·진행 창이 데스크톱에서 떨어져 나감)
+> 대신 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`을 씁니다 — PowerShell의 검은 콘솔만
+> 숨기고 **UAC 창·설치 진행 창은 보입니다**. ② 설치기는 `/SILENT`(진행 창 보임, 클릭 불필요)
+> · `/NORESTART` · `/SUPPRESSMSGBOXES` · `/LOG=`로 띄우고, **UAC 거부·권한·파일 잠금·비정상
+> 종료 코드**에서 조용히 끝나지 않고 **오류 창**에 사유·파일·`update.log` 경로를 띄우며 받은
+> 파일 폴더를 엽니다. 끝나면 **설치된 실행 파일 버전**까지 확인합니다. ③ 앱 종료를 PID로
+> 기다린 뒤 파일 잠금이 풀릴 때까지(짧은 유예 + 잠금 확인) 더 기다립니다. ④ `Program Files`
+> 밖(`%LOCALAPPDATA%\Programs`)에 깔아도 **언인스톨러 `unins000.exe`**로 설치형을 판별합니다.
+> ⑤ 적용 뒤 종료도 창 닫기와 같은 **`desktop.shutdown`**(`instance.json` 정리 + 4초 워치독).
+> ⑥ 업데이트 창에 **내려받은 파일 전체 경로 + [폴더 열기]**(Windows `explorer /select,`·
+> macOS `open -R`, `POST /api/update/open-folder` 로컬만) — 적용이 실패해도 다시 받지 않고
+> 받아 둔 파일을 찾아갈 수 있습니다. 자세한 내용은 `RELEASE_NOTES_v1.0.9.md`.
+
 > **v1.0.8** — **창을 닫으면 4초 안에 끝납니다.** ① 종료 때 모든 수신 스레드에 신호를 먼저
 > 한꺼번에 보내고, 기다리는 시간을 전체 합계 2.5초 하나로 제한했습니다(8채널이든 16채널이든
 > 같음). 열린 장애 정리·이력 저장·리포트는 마지막에 한 번만 하고, 그래도 끝나지 않으면
@@ -98,9 +112,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.8.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.0.8-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.8-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.9.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.0.9-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.9-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
@@ -129,7 +143,7 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 
 ### 앱에서 자동 업데이트 (v1.0.4~)
 
-화면 오른쪽 위 **v1.0.8** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
+화면 오른쪽 위 **v1.0.9** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
 
 - 내려받은 파일은 데이터 폴더의 `updates`(예: `SDI_Monitor_Data\updates`)에 보관합니다.
   `%TEMP%`를 쓰지 않아 정리 프로그램에 중간에 지워지지 않습니다.
@@ -144,8 +158,13 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 | 2 | **내려받기** | OS에 맞는 파일을 임시 폴더에 받고 진행률(%)을 보여 줍니다. SHA-256(또는 크기)을 대조합니다. |
 | 3 | **적용하고 재시작** | 앱이 닫힌 **뒤에** 백그라운드 스크립트가 설치·교체하고 새 버전을 다시 엽니다. |
 
-- **Windows 설치형**: `Setup-v*.exe`를 `/VERYSILENT /CLOSEAPPLICATIONS`로 설치합니다. 화면에
-  **사용자 계정 컨트롤(UAC)** 창이 뜨면 **예**를 눌러 주세요.
+- **Windows 설치형**: `Setup-v*.exe`를 `/SILENT /NORESTART /SUPPRESSMSGBOXES`(`/LOG=` 포함)로
+  설치합니다 — 진행 창은 보이고 누를 것은 없습니다. **사용자 계정 컨트롤(UAC)** 창이 뜨면
+  **예**를 눌러 주세요. UAC를 거부하거나 권한·파일 잠금 문제가 있으면 **오류 창**에 사유와
+  로그 경로가 뜨고, 실패해도 이전 버전을 다시 실행합니다.
+- **내려받은 파일 경로 · [폴더 열기]**: 내려받기가 끝나면 업데이트 창에 받은 파일의 전체
+  경로가 표시되고 **[폴더 열기]** 로 탐색기(`explorer /select,`)·Finder(`open -R`)에서 그 파일을
+  바로 찾을 수 있습니다. 적용이 실패해도 다시 받지 않고 직접 설치할 수 있습니다.
 - **Windows 포터블**: `portable.zip`을 풀어 설치 폴더에 덮어쓰고, 설정·클립이 든
   `SDI_Monitor_Data`는 건드리지 않습니다.
 - **macOS**: `.dmg`를 `hdiutil attach -nobrowse -readonly`로 붙여 `.app`을 `ditto`로 교체합니다.
@@ -424,8 +443,10 @@ python3 -m pytest tests/test_v105.py -q            # v1.0.5 확대·오디오·�
 python3 -m pytest tests/test_v106.py -q            # v1.0.6 계통도 편집(이동·크기·화살표·저장·판정)
 python3 -m pytest tests/test_v107.py -q            # v1.0.7 격자 선택·화살표 연결 UX·글자 크기·업데이트 안전
 python3 -m pytest tests/test_v108.py -q            # v1.0.8 종료 속도·중복 실행·[프로그램 종료]·시작 로그·오류 창
+python3 -m pytest tests/test_v109.py -q            # v1.0.9 윈도우 업데이터(CREATE_NO_WINDOW·/SILENT·오류 창·잠금 대기·폴더 열기)
 python3 tools/verify_v107_ui.py                    # 화면 시험(Chromium) — 격자·연결·글자 크기·상단 배치
 python3 tools/verify_v108_ui.py                    # 화면 시험(Chromium) — [프로그램 종료]·안내 화면
+python3 tools/verify_v109_ui.py                    # 화면 시험(Chromium) — 내려받은 파일 경로·[폴더 열기]
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 

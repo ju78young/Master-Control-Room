@@ -275,7 +275,8 @@ def test_windows_installer_script_installs_silently_and_relaunches(tmp_path):
         r"C:\Program Files\SDI Monitor", r"C:\Program Files\SDI Monitor\SDI_Monitor.exe",
         4321, "1.0.5", log_path=tmp_path / "update.log")
     assert "$targetPid = 4321" in script
-    assert "/VERYSILENT" in script
+    # v1.0.9 — /VERYSILENT(진행 창 없음) 대신 /SILENT: 진행 창은 보이고 클릭은 필요 없다.
+    assert "/SILENT" in script and "/VERYSILENT" not in script
     # 설치기가 다른 프로그램을 닫거나 다시 띄우지 않는다 (v1.0.7)
     assert "/CLOSEAPPLICATIONS" not in script and "/RESTARTAPPLICATIONS" not in script
     assert "Start-Process -FilePath $setup" in script

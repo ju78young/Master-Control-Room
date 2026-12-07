@@ -482,16 +482,23 @@ def _free_local_port() -> int:
 
 
 # ---------------------------------------------------------------- 5) 버전·배포 이름
-def test_version_is_1_0_8():
+def test_version_matches_build_metadata():
+    """설치기·버전 정보·릴리즈 노트가 지금 VERSION과 같은 이름을 쓰는지.
+
+    판이 올라가도 같은 규칙을 보도록 고정값은 두지 않는다 — v1.0.9 고정값은
+    tests/test_v109.py가 본다.
+    """
     from sdi_monitor.config import VERSION
 
-    assert VERSION == "1.0.8"
-    assert 'VERSION = "1.0.8"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
-    assert '"1.0.8"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(
+    assert f'VERSION = "{VERSION}"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(
+        encoding="utf-8")
+    assert f'"{VERSION}"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(
         encoding="utf-8-sig")
     info = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
-    assert "filevers=(1, 0, 8, 0)" in info and "'FileVersion', '1.0.8'" in info
-    assert (BASE_DIR / "RELEASE_NOTES_v1.0.8.md").exists()
+    nums = tuple(str(n) for n in (VERSION.split(".") + ["0", "0"])[:4])
+    assert "filevers=(" + ", ".join(nums) + ")" in info
+    assert f"'FileVersion', '{VERSION}'" in info
+    assert (BASE_DIR / f"RELEASE_NOTES_v{VERSION}.md").exists()
 
 
 def test_release_notes_explain_shutdown_and_startup():
@@ -502,6 +509,8 @@ def test_release_notes_explain_shutdown_and_startup():
 
 
 def test_update_notes_are_in_readme():
+    from sdi_monitor.config import VERSION
+
     text = (BASE_DIR / "README.md").read_text(encoding="utf-8")
-    assert "RELEASE_NOTES_v1.0.8.md" in text
-    assert "SDI_Monitor-Setup-v1.0.8.exe" in text
+    assert f"RELEASE_NOTES_v{VERSION}.md" in text
+    assert f"SDI_Monitor-Setup-v{VERSION}.exe" in text

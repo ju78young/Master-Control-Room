@@ -1785,6 +1785,27 @@ function updKindLabel(ctx) {
   return name + (ctx?.supported ? ' · 자동 적용 가능' : ' · 자동 적용 불가');
 }
 
+function showUpdFile(path, visible) {
+  const box = $('#upd-file');
+  if (!box) return;
+  const p = path || '';
+  box.hidden = !(visible && p);
+  $('#upd-file-path').textContent = p;
+  // 폴더 열기는 조정실 PC에서만 — 원격 화면은 읽기 전용(서버도 403).
+  $('#upd-open').hidden = !!S.readOnly;
+}
+
+async function openUpdFolder() {
+  if (S.readOnly) { updMsg('폴더 열기는 조정실 PC에서만 할 수 있습니다.', 'err'); return; }
+  try {
+    const j = await (await fetch('/api/update/open-folder', { method: 'POST' })).json();
+    if (!j.ok) updMsg(j.error || '폴더를 열지 못했습니다.', 'err');
+    else if (j.path) $('#upd-file-path').textContent = j.path;
+  } catch (e) {
+    updMsg('폴더를 열지 못했습니다 — 서버 연결을 확인하세요.', 'err');
+  }
+}
+
 async function openUpdate() {
   $('#upd').hidden = false;
   $('#upd-cur').textContent = 'v' + (S.data?.version || '');
@@ -1794,6 +1815,7 @@ async function openUpdate() {
   $('#upd-apply').hidden = true;
   $('#upd-apply').disabled = false;
   $('#upd-download').disabled = false;
+  showUpdFile('', false);
   $('#upd-ro').hidden = !S.readOnly;
   try {
     const j = await (await fetch('/api/update/info', { cache: 'no-store' })).json();
@@ -1864,6 +1886,7 @@ async function downloadUpdate() {
     $('#upd-progress').style.width = '0%';
     $('#upd-pct').textContent = '0%';
     $('#upd-apply').hidden = true;
+    showUpdFile('', false);
     updMsg('내려받는 중…');
     startUpdPoll();
   } catch (e) {
@@ -1897,17 +1920,21 @@ function renderUpdateStatus(j) {
     bar.hidden = false; fill.style.width = '100%';
     pct.textContent = '100% · ' + (j.verified || '확인');
     updMsg(j.message || '내려받기 완료 — [적용하고 재시작]을 누르세요.', 'ok');
+    showUpdFile(j.downloaded, true);
     $('#upd-download').hidden = true;
     $('#upd-download').disabled = false;
     $('#upd-apply').hidden = false;
   } else if (j.state === 'applying') {
     stopUpdPoll();
     updMsg(j.message || '앱을 닫고 새 버전으로 다시 엽니다…', 'ok');
+    showUpdFile(j.downloaded, true);
     $('#upd-apply').disabled = true;
   } else if (j.state === 'error') {
     stopUpdPoll();
     bar.hidden = true;
     updMsg(j.error || j.message || '오류가 발생했습니다.', 'err');
+    // 적용이 실패해도 다시 내려받지 않고 받아 둔 파일을 찾아갈 수 있게 경로를 남긴다.
+    showUpdFile(j.downloaded, true);
     $('#upd-download').disabled = false;
     $('#upd-download').hidden = false;
   }
@@ -1921,6 +1948,7 @@ async function applyUpdate() {
     const j = await (await fetch('/api/update/apply', { method: 'POST' })).json();
     if (!j.ok) {
       updMsg(j.error || '적용하지 못했습니다.', 'err');
+      showUpdFile(U.status && U.status.downloaded, true);
       $('#upd-apply').disabled = false;
       return;
     }
@@ -2050,6 +2078,7 @@ async function boot() {
   $('#upd-check').onclick = checkUpdate;
   $('#upd-download').onclick = downloadUpdate;
   $('#upd-apply').onclick = applyUpdate;
+  $('#upd-open').onclick = openUpdFolder;
   $('#upd-copy').onclick = async () => {
     const btn = $('#upd-copy'), text = $('#upd-cmd').textContent;
     try {

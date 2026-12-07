@@ -8,11 +8,17 @@
      **앱이 완전히 끝난 뒤에 도는 백그라운드 스크립트**로 설치·재실행한다.
 
 플랫폼별 적용
-  · Windows 설치형 : `SDI_Monitor-Setup-v*.exe` 를 `/VERYSILENT /CLOSEAPPLICATIONS` 로 설치
+  · Windows 설치형 : `SDI_Monitor-Setup-v*.exe` 를 `/SILENT /NORESTART /SUPPRESSMSGBOXES` 로 설치
+                    (진행 창은 보이고 클릭은 필요 없다 · UAC 창은 `-Verb RunAs`로 띄운다)
+                    실패하면 오류 창에 사유·파일·로그 경로를 띄우고 받은 파일 폴더를 연다
   · Windows 포터블 : `SDI_Monitor-v*-windows-portable.zip` 을 풀어 설치 폴더에 덮어쓰기
   · macOS(.app)     : `SDI_Monitor-v*-macos-arm64.dmg` → `hdiutil attach -nobrowse -readonly`
                       → `ditto` 로 .app 교체(실패하면 백업으로 되돌림) → `xattr -cr`
                       → `codesign --force --deep --sign -` → `hdiutil detach` → `open`
+
+화면 위 [폴더 열기]는 `reveal_in_folder()`를 부른다 — 내려받은 파일을 탐색기(Windows
+`explorer /select,`)·Finder(macOS `open -R`)에서 찾아 준다. 자동 적용이 실패해도 다시
+내려받지 않고 받아 둔 파일을 직접 실행할 수 있게 하려는 것이다.
 
 macOS는 서명·공증이 없는 ad-hoc 배포라, 처음 받은 .dmg 에는 격리 속성(quarantine)이 붙는다.
 그래서 자동 업데이트도 마지막에 `xattr -cr` 과 `codesign` 을 다시 해 주고, 첫 설치 안내는
@@ -85,10 +91,30 @@ def platform_key(system: str | None = None) -> str:
     return "other"
 
 
+def _has_uninstaller(folder) -> bool:
+    """그 폴더가 설치형(Inno Setup)으로 깔린 곳인가 — `unins000.exe` 유무로 본다.
+
+    설치형은 Program Files 밖(예: `%LOCALAPPDATA%\\Programs\\SDI Monitor`)에 깔릴 수도
+    있으므로, 경로 이름만 보고 포터블로 잘못 판단하지 않도록 언인스톨러를 함께 본다.
+    """
+    try:
+        folder = Path(folder)
+        if not folder.is_dir():
+            return False
+        for name in ("unins000.exe", "unins001.exe", "uninstall.exe"):
+            if (folder / name).is_file():
+                return True
+        return any(p.name.lower().startswith("unins") and p.suffix.lower() == ".exe"
+                   for p in folder.glob("unins*.exe"))
+    except OSError:
+        return False
+
+
 def install_kind(system: str | None = None) -> str:
     """지금 실행 중인 설치 형태 — installer / portable / bundle / source / other.
 
-    Windows 설치형은 Program Files 아래에 있고, 포터블은 실행 파일 옆 폴더에 있다.
+    Windows 설치형은 Program Files 아래에 있거나, 설치기가 남긴 언인스톨러
+    (`unins000.exe`)가 실행 파일 옆에 있다. 그 둘 다 아니면 포터블(압축을 풀어 쓴 것)이다.
     소스에서 실행하면 자동 적용을 하지 않는다(파일을 내려받아 안내만 한다).
     """
     platform = platform_key(system)
@@ -97,8 +123,13 @@ def install_kind(system: str | None = None) -> str:
     if platform == "macos":
         return "bundle"
     if platform == "windows":
-        exe = str(Path(sys.executable).resolve()).lower()
-        return "installer" if "program files" in exe else "portable"
+        exe_path = Path(sys.executable).resolve()
+        exe = str(exe_path).lower()
+        if "program files" in exe:
+            return "installer"
+        if _has_uninstaller(exe_path.parent):
+            return "installer"
+        return "portable"
     return "other"
 
 
@@ -419,6 +450,46 @@ def human_size(n) -> str:
     return f"{n:.1f}GB"
 
 
+def reveal_command(target: Path | str, system: str | None = None) -> list[str]:
+    """내려받은 파일을 파일 관리자에서 보여 줄 명령 — 없으면 그 폴더를 연다.
+
+    windows : `explorer /select,<파일>` (탐색기에서 파일이 선택된 채로 열린다)
+    macOS   : `open -R <파일>` (Finder에서 파일이 선택된 채로 열린다)
+    그 밖   : 폴더를 연다(`xdg-open`).
+    """
+    target = Path(str(target)).expanduser()
+    platform = platform_key(system)
+    folder = target if target.is_dir() else target.parent
+    picked = target if target.exists() else folder
+    if platform == "windows":
+        return ["explorer", f"/select,{picked}"] if picked.is_file() else ["explorer", str(folder)]
+    if platform == "macos":
+        return ["open", "-R", str(picked)] if picked.is_file() else ["open", str(folder)]
+    return ["xdg-open", str(folder)]
+
+
+def reveal_in_folder(path, system: str | None = None) -> tuple[bool, str]:
+    """내려받은 파일 위치를 연다 — 화면의 [폴더 열기] 단추가 쓴다.
+
+    파일이 있으면 파일 관리자에서 **그 파일을 선택한 채로** 열고, 파일이 지워졌거나
+    없으면 폴더만 연다. 자동 적용이 실패했을 때 다시 내려받지 않고 바로 찾아갈 수 있게 한다.
+    """
+    text = str(path or "").strip()
+    if not text:
+        return False, "아직 내려받은 파일이 없습니다."
+    target = Path(text).expanduser()
+    folder = target if target.is_dir() else target.parent
+    if not folder.is_dir():
+        return False, f"폴더가 없습니다: {folder}"
+    try:
+        subprocess.Popen(reveal_command(target, system))
+    except Exception as exc:                                  # noqa: BLE001 — 사유만 돌려준다
+        return False, f"폴더를 열지 못했습니다: {exc}"
+    if target.is_file():
+        return True, f"파일 위치를 열었습니다: {target}"
+    return True, f"폴더를 열었습니다: {folder}"
+
+
 # ---------------------------------------------------------------- 적용 스크립트
 def mac_app_path(exe=None) -> Path | None:
     """실행 중인 `.app` 번들 경로 — `.../SDI Monitor.app/Contents/MacOS/SDI_Monitor` 에서 찾는다."""
@@ -435,6 +506,31 @@ def _ps_quote(value) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+WINDOWS_SETUP_FAILURES = {
+    1: "설치 프로그램을 시작하지 못했습니다",
+    2: "설치가 시작되기 전에 취소되었습니다",
+    3: "설치 중 치명적인 오류가 났습니다",
+    4: "제거 중 치명적인 오류가 났습니다",
+    5: "사용자가 설치를 취소했습니다",
+    6: "디버거에 의해 종료되었습니다",
+    7: "설치 준비 중 오류가 났습니다",
+    8: "설치 준비에 다시 시작이 필요합니다",
+    1223: "사용자 계정 컨트롤(UAC) 창에서 [아니오]를 눌러 설치가 취소되었습니다",
+}
+
+
+def windows_failure_text(code) -> str:
+    """Inno Setup 종료 코드·UAC 취소 코드 → 사람이 읽을 수 있는 사유 한 줄.
+
+    설치 스크립트(PowerShell) 안의 switch 와 같은 표를 쓴다 — 화면·로그·시험이 같은 말을 한다.
+    """
+    try:
+        code = int(code)
+    except (TypeError, ValueError):
+        return f"알 수 없는 오류(종료 코드 {code})"
+    return WINDOWS_SETUP_FAILURES.get(code, f"알 수 없는 오류(종료 코드 {code})")
+
+
 def windows_install_script(kind: str, installer: Path | str, app_dir: Path | str,
                            exe: Path | str, pid: int, version: str,
                            log_path: Path | str | None = None,
@@ -444,11 +540,25 @@ def windows_install_script(kind: str, installer: Path | str, app_dir: Path | str
 
     앱 **자신의 PID 하나**만 기다린다. 다른 프로그램이나 설치기 자체를 이름으로 찾아
     닫거나 강제 종료하는 코드는 없다.
+
+    v1.0.9부터:
+      · 앱이 끝난 뒤 **파일 잠금이 풀릴 때까지** 짧게 더 기다린다(교체 실패 방지).
+      · 설치기는 `/SILENT`로 띄워 **진행 창은 보이고 클릭은 필요 없게** 한다
+        (`/NORESTART`, `/SUPPRESSMSGBOXES`, Inno 자체 로그 `/LOG=`).
+      · UAC 거부·권한 오류·파일 잠금·비정상 종료 코드에서 **조용히 끝나지 않고**
+        오류 창(Windows Forms → WScript.Shell 순)으로 사유·파일 경로·로그 경로를 알리고
+        받은 파일이 있는 폴더를 연다. 실패해도 이전 버전은 다시 띄운다.
     """
     log = Path(log_path or (STORAGE.runtime / "update.log"))
+    safe_ver = re.sub(r"[^0-9A-Za-z._-]", "_", str(version))
+    log_text = str(log)
+    cut = max(log_text.rfind("\\"), log_text.rfind("/"))
+    setup_log = log_text[:cut + 1] + f"setup-v{safe_ver}.log" if cut >= 0 else f"setup-v{safe_ver}.log"
     setup = str(installer) if kind == "installer" else ""
     zpath = str(zip_path or (installer if kind == "portable" else ""))
     work = str(work_dir or download_dir())
+    failure_lines = "\n".join(f"        {code} {{ {_ps_quote(msg)} }}"
+                              for code, msg in WINDOWS_SETUP_FAILURES.items())
     return f"""# SDI Monitor 자동 업데이트 — v{version}
 # 앱이 스스로를 덮어쓰지 않도록, 앱이 끝난 뒤에 이 스크립트가 설치·교체하고 다시 엽니다.
 $ErrorActionPreference = 'Continue'
@@ -457,28 +567,119 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $log) | Out-Null
 function Write-Log($m) {{
   Add-Content -LiteralPath $log -Value ("[{{0}}] {{1}}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m)
 }}
+function Open-Folder($path) {{
+  # 내려받은 파일을 탐색기에서 골라 보여 준다 — 파일이 없으면 그 폴더를 연다.
+  try {{
+    $target = $path
+    if (-not (Test-Path -LiteralPath $target)) {{ $target = Split-Path -Parent $path }}
+    if (-not $target -or -not (Test-Path -LiteralPath $target)) {{ return }}
+    $argLine = '"' + $target + '"'
+    if (Test-Path -LiteralPath $target -PathType Leaf) {{ $argLine = '/select,"' + $target + '"' }}
+    [System.Diagnostics.Process]::Start('explorer.exe', $argLine) | Out-Null
+    Write-Log ("폴더 열기: " + $target)
+  }} catch {{
+    Write-Log ("폴더를 열지 못했습니다: " + $_.Exception.Message)
+  }}
+}}
+function Show-Error($title, $message) {{
+  # 설치가 조용히 끝나지 않게 — 사유·파일·로그 경로를 창으로 알린다.
+  Write-Log ("오류: " + $title + " / " + $message)
+  try {{
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    [System.Windows.Forms.MessageBox]::Show($message, $title,
+      [System.Windows.Forms.MessageBoxButtons]::OK,
+      [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+    return
+  }} catch {{ }}
+  try {{
+    $shell = New-Object -ComObject WScript.Shell
+    $shell.Popup($message, 0, $title, 16) | Out-Null
+  }} catch {{ }}
+}}
+function Wait-FileUnlocked($path, $seconds) {{
+  # 앱이 끝나도 파일 잠금은 몇백 ms 늦게 풀린다 — 덮어쓰기 전에 확인한다.
+  $deadline = (Get-Date).AddSeconds($seconds)
+  while ((Get-Date) -lt $deadline) {{
+    if (-not (Test-Path -LiteralPath $path)) {{ return $true }}
+    try {{
+      $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open,
+                                   [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+      $fs.Close()
+      return $true
+    }} catch {{
+      Start-Sleep -Milliseconds 300
+    }}
+  }}
+  return $false
+}}
 Write-Log '=== 자동 업데이트 시작 (v{version}) ==='
 
-# 1) 앱이 끝날 때까지 기다린다 (최대 60초)
+$setupLog = {_ps_quote(setup_log)}
+$setup = {_ps_quote(setup)}
+$zip = {_ps_quote(zpath)}
+$appDir = {_ps_quote(app_dir)}
+$exe = {_ps_quote(exe)}
+$failed = $false
+
+# 1) 앱이 끝날 때까지 기다린다 (최대 60초) — 이 앱의 PID 하나만 본다.
 $targetPid = {int(pid)}
 for ($i = 0; $i -lt 120; $i++) {{
   if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ break }}
   Start-Sleep -Milliseconds 500
 }}
-Write-Log '앱 종료 확인'
-
-$setup = {_ps_quote(setup)}
-$zip = {_ps_quote(zpath)}
-$appDir = {_ps_quote(app_dir)}
-$exe = {_ps_quote(exe)}
+if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {{
+  Write-Log '앱이 60초 안에 끝나지 않았습니다 — 설치를 시도합니다.'
+}} else {{
+  Write-Log '앱 종료 확인'
+}}
+# 2) 뮤텍스·파일 잠금이 풀릴 때까지 짧게 더 기다린다.
+Start-Sleep -Milliseconds 800
+if (-not (Wait-FileUnlocked $exe 10)) {{
+  Write-Log '실행 파일 잠금이 10초 안에 풀리지 않았습니다 — 그래도 설치를 시도합니다.'
+}}
 
 if ($setup -and (Test-Path -LiteralPath $setup)) {{
-  Write-Log '설치형: 조용히 설치합니다 (UAC 창이 뜨면 허용을 눌러 주세요)'
-  # 앱 닫기·재시작 옵션 없이 조용히 설치한다 — 설치기가 다른 프로그램을 건드리지 않게.
-  # 앱은 위에서 이미 스스로 끝났다.
-  $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList `
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-  Write-Log ("설치 프로그램 종료 코드: {{0}}" -f $p.ExitCode)
+  Write-Log '설치형: 설치 프로그램을 실행합니다 (진행 창이 뜨고, UAC 창이 뜨면 [예]를 눌러 주세요)'
+  $p = $null
+  $code = 1
+  try {{
+    # /SILENT: 진행 창은 보이고 사용자 클릭은 필요 없다. -Verb RunAs 로 UAC 창을 띄운다.
+    # 앱은 위에서 이미 스스로 끝났으므로 설치기가 다른 프로그램을 닫게 하지 않는다.
+    $p = Start-Process -FilePath $setup -Wait -PassThru -Verb RunAs -ArgumentList @(
+      '/SILENT', '/NORESTART', '/SUPPRESSMSGBOXES', ('/LOG=' + $setupLog))
+  }} catch {{
+    $code = 1
+    try {{ $code = [int]$_.Exception.NativeErrorCode }} catch {{ }}
+    if (-not $code -or $code -eq 0) {{ $code = 1 }}
+    $reason = switch ($code) {{
+{failure_lines}
+      default {{ ('알 수 없는 오류(종료 코드 {{0}})' -f $code) }}
+    }}
+    Write-Log ("설치 프로그램을 시작하지 못했습니다 (코드 {{0}}: {{1}})" -f $code, $reason)
+    $failed = $true
+    Show-Error 'SDI Monitor 업데이트 — 설치를 시작하지 못했습니다' ("설치 프로그램을 실행하지 못했습니다.`n`n· 사유: " + $reason + "`n· 내려받은 파일: $setup`n· 설치 로그: $setupLog`n· 업데이트 로그: $log`n`n[확인]을 누르면 받은 파일이 있는 폴더를 엽니다. UAC 창이 뜨면 [예]를 눌러야 설치가 됩니다. 이전 버전으로 다시 실행합니다.")
+    Open-Folder $setup
+  }}
+  if ($p) {{
+    $exitCode = $null
+    try {{ $raw = $p.ExitCode }} catch {{ $raw = $null }}
+    if ($null -ne $raw) {{ $exitCode = [int]$raw }}
+    if ($null -ne $exitCode) {{
+      Write-Log ("설치 프로그램 종료 코드: {{0}}" -f $exitCode)
+      if ($exitCode -ne 0 -and $exitCode -ne 3010) {{
+        $code = $exitCode
+        $reason = switch ($code) {{
+{failure_lines}
+          default {{ ('알 수 없는 오류(종료 코드 {{0}})' -f $code) }}
+        }}
+        $failed = $true
+        Show-Error 'SDI Monitor 업데이트 — 설치가 끝나지 않았습니다' ("설치 프로그램이 정상적으로 끝나지 않았습니다.`n`n· 사유: " + $reason + "`n· 내려받은 파일: $setup`n· 설치 로그: $setupLog`n· 업데이트 로그: $log`n`n[확인]을 누르면 받은 파일이 있는 폴더를 엽니다. 이전 버전으로 다시 실행합니다.")
+        Open-Folder $setup
+      }}
+    }} else {{
+      Write-Log '설치 프로그램 종료 코드를 받지 못했습니다 — 설치된 파일 버전으로 확인합니다.'
+    }}
+  }}
 }}
 elseif ($zip -and (Test-Path -LiteralPath $zip)) {{
   # 압축 풀기도 %TEMP%가 아니라 업데이트 폴더에서 — 정리 프로그램에 지워지지 않게.
@@ -486,20 +687,60 @@ elseif ($zip -and (Test-Path -LiteralPath $zip)) {{
   New-Item -ItemType Directory -Force -Path $work | Out-Null
   $tmp = Join-Path $work ('sdi_update_' + [guid]::NewGuid().ToString('N'))
   Write-Log "포터블: 압축을 풉니다 — $tmp"
-  Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
-  $src = Join-Path $tmp 'SDI_Monitor'
-  if (-not (Test-Path -LiteralPath $src)) {{ $src = $tmp }}
-  # 설정·클립이 든 SDI_Monitor_Data 는 건드리지 않는다.
-  & robocopy $src $appDir /E /XD (Join-Path $appDir 'SDI_Monitor_Data') /NFL /NDL /NJH /NJS /NP | Out-Null
-  Write-Log ("파일 교체 완료 (robocopy {{0}})" -f $LASTEXITCODE)
-  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  try {{
+    Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force -ErrorAction Stop
+  }} catch {{
+    $failed = $true
+    Write-Log ("압축을 풀지 못했습니다: " + $_.Exception.Message)
+    Show-Error 'SDI Monitor 업데이트 — 압축을 풀지 못했습니다' ("받은 압축 파일을 풀지 못했습니다.`n`n· 사유: " + $_.Exception.Message + "`n· 내려받은 파일: $zip`n· 업데이트 로그: $log`n`n[확인]을 누르면 받은 파일이 있는 폴더를 엽니다. 이전 버전으로 다시 실행합니다.")
+    Open-Folder $zip
+  }}
+  if (-not $failed) {{
+    $src = Join-Path $tmp 'SDI_Monitor'
+    if (-not (Test-Path -LiteralPath $src)) {{ $src = $tmp }}
+    # 설정·클립이 든 SDI_Monitor_Data 는 건드리지 않는다.
+    $rc = 0
+    try {{
+      & robocopy $src $appDir /E /XD (Join-Path $appDir 'SDI_Monitor_Data') /NFL /NDL /NJH /NJS /NP | Out-Null
+      $rc = [int]$LASTEXITCODE
+    }} catch {{
+      $rc = 16
+    }}
+    Write-Log ("파일 교체 완료 (robocopy {{0}})" -f $rc)
+    if ($rc -ge 8) {{
+      $failed = $true
+      Show-Error 'SDI Monitor 업데이트 — 파일을 바꾸지 못했습니다' ("설치 폴더의 파일을 바꾸지 못했습니다(robocopy " + $rc + ").`n`n· 설치 폴더: $appDir`n· 내려받은 파일: $zip`n· 업데이트 로그: $log`n`n앱이 아직 실행 중이면 모두 닫은 뒤 다시 시도하거나, 받은 압축 파일을 직접 풀어 덮어써 주세요. 이전 버전으로 다시 실행합니다.")
+      Open-Folder $zip
+    }}
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  }}
 }}
 else {{
+  $failed = $true
   Write-Log '받아 둔 설치 파일을 찾지 못했습니다.'
+  Show-Error 'SDI Monitor 업데이트 — 받은 파일을 찾지 못했습니다' ("내려받은 설치 파일이 없습니다.`n`n· 찾은 곳: " + $setup + $zip + "`n· 업데이트 로그: $log`n`n[확인]을 누르면 업데이트 폴더를 엽니다.")
+  if ($setup) {{ Open-Folder $setup }} elseif ($zip) {{ Open-Folder $zip }} else {{ Open-Folder $log }}
 }}
 
+# 새 버전 실행 — 설치가 실패했어도 이전 버전이라도 다시 띄운다.
+# 먼저 설치 결과를 실행 파일 버전으로 확인한다(종료 코드를 받지 못한 경우까지).
+if (-not $failed) {{
+  $inst = ''
+  try {{ $inst = [string](Get-Item -LiteralPath $exe -ErrorAction Stop).VersionInfo.ProductVersion }} catch {{ }}
+  Write-Log ("설치된 실행 파일 버전: '" + $inst + "' (기대: v{version})")
+  if (-not (Test-Path -LiteralPath $exe)) {{
+    $failed = $true
+    Show-Error 'SDI Monitor 업데이트 — 실행 파일이 없습니다' ("설치 뒤 실행 파일을 찾지 못했습니다.`n`n· 경로: $exe`n· 설치 로그: $setupLog`n· 업데이트 로그: $log`n`n[확인]을 누르면 받은 파일이 있는 폴더를 엽니다.")
+    Open-Folder $(if ($setup) {{ $setup }} else {{ $zip }})
+  }} elseif ($inst -and -not $inst.StartsWith('{version}')) {{
+    $failed = $true
+    Show-Error 'SDI Monitor 업데이트 — 이전 버전이 그대로입니다' ("설치 뒤에도 실행 파일 버전이 v{version}이 아닙니다(지금 '" + $inst + "').`n`n· 가능한 원인: UAC 창에서 [아니오]를 누름, 관리자 권한 없음, 앱·백신이 파일을 잠그고 있음.`n· 내려받은 파일: " + $(if ($setup) {{ $setup }} else {{ $zip }}) + "`n· 설치 로그: $setupLog`n· 업데이트 로그: $log`n`n[확인]을 누르면 받은 파일이 있는 폴더를 엽니다. 파일을 직접 실행해 설치할 수 있습니다.")
+    Open-Folder $(if ($setup) {{ $setup }} else {{ $zip }})
+  }}
+}}
+if ($failed) {{ Write-Log '설치가 실패해 이전 버전을 다시 실행합니다.' }}
 if (Test-Path -LiteralPath $exe) {{
-  Write-Log '새 버전을 실행합니다'
+  Write-Log '프로그램을 실행합니다'
   Start-Process -FilePath $exe
 }} else {{
   Write-Log "실행 파일이 없습니다: $exe"
@@ -650,6 +891,24 @@ def build_install_script(asset: dict, downloaded: Path | str, version: str,
     return path
 
 
+def windows_creation_flags() -> int:
+    """업데이트 스크립트를 띄울 때 쓸 생성 플래그 — 콘솔만 숨기고 UAC·GUI 창은 살린다.
+
+    v1.0.8까지는 `DETACHED_PROCESS`를 썼는데, 이 플래그는 프로세스를 콘솔·창 관리에서
+    완전히 떼어 내 UAC(동의) 창과 설치 진행 창이 화면에 뜨지 못하게 했다. 그래서
+    “내려받기만 되고 설치가 무반응”처럼 보였다. `CREATE_NO_WINDOW`는 PowerShell의 검은
+    콘솔만 숨기고, 그 안에서 띄우는 설치기의 UAC 창·진행 창은 정상으로 보인다.
+    """
+    return (int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            | int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)))
+
+
+def launch_install_script_command(script: Path | str) -> list[str]:
+    """Windows에서 실행할 명령 줄 — 시험에서도 같은 값을 본다."""
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden", "-File", str(script)]
+
+
 def launch_install_script(script: Path | str) -> None:
     """스크립트를 앱과 분리된 프로세스로 띄운다 — 앱이 끝나도 계속 돈다."""
     script = Path(script)
@@ -659,11 +918,8 @@ def launch_install_script(script: Path | str) -> None:
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return
     if _IS_WINDOWS:
-        flags = (getattr(subprocess, "DETACHED_PROCESS", 0)
-                 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                          "-WindowStyle", "Hidden", "-File", str(script)],
-                         creationflags=flags, close_fds=True,
+        subprocess.Popen(launch_install_script_command(script),
+                         creationflags=windows_creation_flags(), close_fds=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
     raise RuntimeError("이 운영체제에서는 자동 적용을 지원하지 않습니다.")
@@ -699,6 +955,7 @@ class UpdateManager:
                 "received_text": human_size(self.received), "total_text": human_size(self.total),
                 "message": self.message, "error": self.error,
                 "downloaded": self.downloaded, "verified": self.verified,
+                "folder": str(Path(self.downloaded).parent) if self.downloaded else "",
                 "current": self.current,
                 "latest": (self.info or {}).get("latest", ""),
                 "has_update": bool((self.info or {}).get("has_update")),
@@ -781,6 +1038,19 @@ class UpdateManager:
                 self.message = f"내려받기 실패 — {e}"
 
     # ---- 적용
+    def reveal_downloaded(self) -> dict:
+        """내려받은 파일 위치 열기 — `POST /api/update/open-folder`가 부른다.
+
+        자동 적용이 실패했을 때도 다시 내려받지 않고 받아 둔 파일을 찾아갈 수 있게 한다.
+        """
+        with self.lock:
+            downloaded = self.downloaded
+        if not downloaded:
+            return {"ok": False, "path": "", "error": "아직 내려받은 파일이 없습니다."}
+        ok, note = reveal_in_folder(downloaded)
+        return {"ok": ok, "path": downloaded, "message": note,
+                "error": "" if ok else note}
+
     def apply(self, dry_run: bool = False) -> dict:
         info, asset = self.info or {}, (self.info or {}).get("asset") or {}
         with self.lock:

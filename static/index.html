@@ -55,7 +55,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.8</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.9</span>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
@@ -175,6 +175,11 @@
       <div class="upd-state" id="upd-state">[업데이트 확인]을 누르면 GitHub 릴리즈를 조회합니다.</div>
       <div class="upd-bar" id="upd-bar" hidden><i id="upd-progress"></i><em id="upd-pct"></em></div>
       <pre class="upd-notes" id="upd-notes" hidden></pre>
+      <div class="upd-file" id="upd-file" hidden>
+        <span class="upd-file-label">내려받은 파일</span>
+        <code id="upd-file-path"></code>
+        <button class="btn small" id="upd-open">폴더 열기</button>
+      </div>
       <div class="upd-actions">
         <button class="btn" id="upd-check">업데이트 확인</button>
         <button class="btn primary" id="upd-download" hidden>내려받기</button>
@@ -204,6 +209,7 @@
           <p><b>설치형</b>은 내려받은 <code>Setup</code> 파일을 조용히 실행합니다. 화면에 <b>사용자 계정 컨트롤(UAC)</b> 창이 뜨면 <b>예</b>를 눌러 주세요.</p>
           <p><b>포터블</b>(압축을 풀어 쓰는 방식)은 설치 폴더의 파일만 바꾸고, 설정·클립이 든 <code>SDI_Monitor_Data</code>는 그대로 둡니다.</p>
           <p class="upd-note">적용 중에는 앱이 잠시 닫히고 새 버전으로 다시 열립니다 — 녹화·감시는 새 버전이 뜬 뒤 이어집니다.</p>
+          <p class="upd-note">설치가 끝나지 않으면(권한·파일 잠금·UAC 거부) <b>오류 창</b>에 사유와 로그 경로가 뜨고, 받아 둔 파일이 있는 폴더를 엽니다. 화면의 <b>[폴더 열기]</b>로 언제든 다시 찾아갈 수 있습니다.</p>
         </div>
       </details>
       <div class="upd-log" id="upd-log" hidden></div>

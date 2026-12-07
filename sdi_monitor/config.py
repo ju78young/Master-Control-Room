@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.0.8"
+VERSION = "1.0.9"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.

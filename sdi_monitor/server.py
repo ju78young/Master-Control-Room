@@ -45,19 +45,37 @@ def _is_local(request: Request | WebSocket) -> bool:
 _OWN_IPS = set(all_ips()) | {lan_ip()}
 
 
-def _restart_after_update(engine, delay: float = 1.5) -> None:
-    """업데이트 스크립트를 띄운 뒤 앱을 끝낸다 — 스크립트가 앱 종료를 기다렸다가 교체한다."""
+def _restart_after_update(engine, delay: float = 1.5, server=None, shutdown_func=None) -> None:
+    """업데이트 스크립트를 띄운 뒤 앱을 끝낸다 — 스크립트가 앱 종료를 기다렸다가 교체한다.
+
+    v1.0.9부터는 `engine.stop()`만 부르고 `os._exit`로 끝내지 않고, 창을 닫을 때와 같은
+    `desktop.shutdown`을 부른다 — `instance.json`을 `stopping`으로 바꿨다가 지우고,
+    서버 종료 신호를 보내며, 4초 하드 데드라인 워치독을 함께 탄다. 그래야 업데이트로
+    앱이 끝난 뒤 두 번째 실행이 죽은 흔적(`instance.json`)을 보고 헤매지 않고, 정리가
+    늘어져도 프로세스가 남지 않는다. 시험에서는 shutdown_func를 바꿔 끼운다.
+    """
     time.sleep(delay)
+    if shutdown_func is None:
+        from .desktop import shutdown as shutdown_func
     try:
-        engine.stop()
+        shutdown_func(server=server, engine=engine)
     except Exception:                                        # noqa: BLE001 — 종료는 끝까지
-        pass
-    try:
-        sys.stdout.flush()
-        sys.stderr.flush()
-    except Exception:                                        # noqa: BLE001
-        pass
-    os._exit(0)
+        try:
+            engine.stop()
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            from . import instance
+
+            instance.clear_instance()
+        except Exception:                                    # noqa: BLE001
+            pass
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:                                    # noqa: BLE001
+            pass
+        os._exit(0)
 
 
 def create_app(config: Optional[Config] = None) -> FastAPI:
@@ -542,8 +560,22 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         require_control(request)
         res = updates.apply(dry_run=bool(dry))
         if res.get("ok") and not dry:
-            threading.Thread(target=_restart_after_update, args=(engine,), daemon=True).start()
+            threading.Thread(target=_restart_after_update, args=(engine,),
+                             kwargs={"server": app.state.server}, daemon=True).start()
         return res
+
+    @app.post("/api/update/open-folder")
+    def update_open_folder(request: Request) -> dict:
+        """내려받은 업데이트 파일 위치 열기 — 조정실 PC(로컬)에서만.
+
+        자동 적용이 실패해도(권한·파일 잠금·UAC 거부) 다시 내려받지 않고 받아 둔 파일을
+        탐색기·Finder에서 찾아갈 수 있게 한다. `allow_remote_control` 설정과 무관하게
+        원격 화면에는 열어 주지 않는다 — 남의 PC 화면에 창을 띄우는 요청이기 때문이다.
+        """
+        if not _is_local(request):
+            raise HTTPException(status_code=403,
+                                detail="폴더 열기는 조정실 PC에서만 할 수 있습니다.")
+        return updates.reveal_downloaded()
 
     # ---------- 텔레그램 ----------
     @app.get("/api/telegram/updates")
