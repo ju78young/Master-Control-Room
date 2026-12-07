@@ -489,3 +489,15 @@ def test_packaging_versions_match():
     iss = (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
     assert '#define MyAppVersion "1.1.0"' in iss
     assert (BASE_DIR / "RELEASE_NOTES_v1.1.0.md").exists()
+
+
+def test_packaging_files_have_no_double_bom():
+    """BOM이 두 번 들어가면 Inno Setup이 “Text is not inside a section”으로 빌드를 중단한다.
+
+    (v1.1.0 첫 빌드에서 실제로 이렇게 실패해 회귀 시험으로 남깁니다.)
+    """
+    bom = b"\xef\xbb\xbf"
+    for rel in ("packaging/windows/SDI_Monitor.iss",
+                "packaging/windows/version_info.txt"):
+        head = (BASE_DIR / rel).read_bytes()[:6]
+        assert not head.startswith(bom + bom), f"{rel}에 BOM이 두 번 있습니다"

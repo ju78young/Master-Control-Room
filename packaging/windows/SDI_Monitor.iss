@@ -1,4 +1,4 @@
-﻿﻿; Inno Setup 6 — Windows 설치형 만들기
+﻿; Inno Setup 6 — Windows 설치형 만들기
 ;   iscc packaging\windows\SDI_Monitor.iss
 ; 미리 dist\SDI_Monitor\ (PyInstaller onedir 결과)가 있어야 한다.
 
