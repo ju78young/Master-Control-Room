@@ -61,6 +61,7 @@
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
       <button class="btn" id="btn-history" title="장애 이력">이력</button>
       <button class="btn" id="btn-settings" title="설정">설정</button>
+      <button class="btn quit" id="btn-quit" title="프로그램을 완전히 종료합니다 — 앱 창·서버·수신 스레드까지 끝냅니다">프로그램 종료</button>
     </div>
   </header>
 
@@ -270,5 +271,13 @@
 </div>
 
 <script src="/static/app.js"></script>
+
+<!-- 프로그램 종료(로컬 화면의 [프로그램 종료]) 후 안내 -->
+<div id="quit-screen" hidden>
+  <div class="qbox">
+    <b>프로그램을 종료했습니다</b>
+    <p>서버와 수신 스레드를 모두 끝냈습니다. 이 화면은 닫아도 됩니다.</p>
+  </div>
+</div>
 </body>
 </html>

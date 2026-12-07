@@ -76,6 +76,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                   docs_url="/api/docs", redoc_url=None)
     app.state.engine = engine
     app.state.config = config
+    app.state.server = None          # uvicorn 서버 — __main__이 띄운 뒤 넣어 준다
+    app.state.shutdown_hook = None   # [프로그램 종료] 단추가 부를 정리 함수(cmd) — __main__이 넣는다
     updates = UpdateManager(STORAGE.updates)
     app.state.updates = updates
 
@@ -347,6 +349,60 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         require_control(request)
         return {"ok": True, **storage_info()}
 
+    # ---------- 프로그램 종료·창 앞으로 (v1.0.8) ----------
+    @app.post("/api/shutdown")
+    def shutdown(request: Request) -> dict:
+        """화면 위 [프로그램 종료] — 로컬(조정실 PC) 요청만 받는다.
+
+        서버를 끝내는 일은 화면이 사내망에 열려 있으면 누구나 누를 수 있으므로
+        `_is_local`로 막는다. 응답이 먼저 나가도록 종료는 조금 뒤에 시작한다.
+        """
+        if not _is_local(request):
+            raise HTTPException(403, "조정실 PC 화면에서만 종료할 수 있습니다")
+        hook = getattr(app.state, "shutdown_hook", None)
+
+        def _run() -> None:
+            time.sleep(0.25)                     # 응답이 클라이언트에 도착할 시간
+            if hook is not None:
+                try:
+                    hook()
+                    return
+                except Exception:                        # noqa: BLE001 — 아래 대체 경로로
+                    pass
+            try:
+                engine.stop()
+            except Exception:                            # noqa: BLE001
+                pass
+            srv = getattr(app.state, "server", None)
+            if srv is not None:
+                try:
+                    srv.should_exit = True
+                except Exception:                        # noqa: BLE001
+                    pass
+
+        threading.Thread(target=_run, name="shutdown-request", daemon=True).start()
+        return {"ok": True, "shutting_down": True}
+
+    @app.post("/api/instance/raise")
+    def raise_instance(request: Request) -> dict:
+        """두 번째 실행이 보내는 ‘창을 앞으로’ 요청 — 로컬 요청만."""
+        if not _is_local(request):
+            raise HTTPException(403, "로컬 요청만 받습니다")
+        from . import desktop
+
+        raised = False
+        try:
+            raised = bool(desktop.raise_window())
+        except Exception:                                    # noqa: BLE001
+            raised = False
+        port = int(config.settings["web"].get("port", 8080))
+        url = f"http://127.0.0.1:{port}"
+        if not raised:
+            from .sysenv import open_in_browser
+
+            open_in_browser(url)
+        return {"ok": True, "raised": raised, "url": url}
+
     @app.post("/api/storage")
     def storage_set(request: Request, body: dict) -> dict:
         """클립·스냅샷·이력 저장 폴더 변경 — 쓰기 검증 후 즉시 적용하고 위치를 기억한다."""
@@ -573,7 +629,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.websocket("/ws/video")
     async def ws_video(ws: WebSocket) -> None:
         await ws.accept()
-        engine.clients += 1
+        engine.client_connected()
         last = {ch: 0.0 for ch in list(engine.workers)}
         try:
             while True:
@@ -586,17 +642,20 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
-            engine.clients = max(0, engine.clients - 1)
+            engine.client_disconnected()
 
     @app.websocket("/ws/state")
     async def ws_state(ws: WebSocket) -> None:
         await ws.accept()
+        engine.client_connected()
         try:
             while True:
                 await ws.send_json(engine.snapshot())
                 await asyncio.sleep(1.0)
         except (WebSocketDisconnect, RuntimeError):
             pass
+        finally:
+            engine.client_disconnected()
 
     return app
 

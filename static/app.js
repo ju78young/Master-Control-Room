@@ -1949,10 +1949,30 @@ function applyRole() {
   $('#ro-pill').hidden = !S.readOnly;
   $('#btn-fault').hidden = S.readOnly;
   $('#btn-settings').hidden = S.readOnly;
+  /* [프로그램 종료]는 조정실 PC 화면에서만 — 사내망 화면은 서버를 끝낼 수 없다 */
+  const quit = $('#btn-quit');
+  if (quit) quit.hidden = !S.local || S.readOnly;
   const add = $('#btn-add-source');
   if (add) add.hidden = S.readOnly;
   const ed = $('#btn-edit-diagram');
   if (ed) ed.hidden = S.readOnly;
+}
+
+/* 프로그램 종료 — 서버·수신 스레드까지 끝낸다. 실수 방지를 위해 확인을 먼저 받는다. */
+async function quitApp() {
+  if (!confirm('프로그램을 종료할까요?\n감시 서버와 수신 스레드가 모두 끝나고, 사내망 화면도 끊깁니다.')) return;
+  const btn = $('#btn-quit');
+  if (btn) { btn.disabled = true; btn.textContent = '종료 중…'; }
+  try {
+    const r = await fetch('/api/shutdown', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    const q = $('#quit-screen');
+    if (q) q.hidden = false;
+  } catch (err) {
+    if (btn) { btn.disabled = false; btn.textContent = '프로그램 종료'; }
+    alert('종료하지 못했습니다: ' + (err && err.message ? err.message : err));
+  }
 }
 
 function clock() {
@@ -2024,6 +2044,7 @@ async function boot() {
   $('#modal-close').onclick = closeModal;
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
   $('#btn-update').onclick = openUpdate;
+  $('#btn-quit').onclick = quitApp;
   $('#upd-close').onclick = closeUpdate;
   $('#upd').onclick = e => { if (e.target.id === 'upd') closeUpdate(); };
   $('#upd-check').onclick = checkUpdate;

@@ -205,14 +205,20 @@ class ChannelWorker(threading.Thread):
         self._video_loop()
 
     def join(self, timeout: float = 3.0) -> None:
-        """종료 시 디코더를 정리한 뒤 스레드를 기다린다(맥·윈도우 종료 크래시 방지)."""
+        """종료 시 디코더를 정리한 뒤 스레드를 기다린다(맥·윈도우 종료 크래시 방지).
+
+        남은 시간이 없으면 기다리지 않는다 — 여러 채널을 하나의 예산으로 내릴 때
+        채널마다 최소 대기(0.1초)가 더해져 종료가 늘어지지 않게 한다.
+        """
         end = time.time() + timeout
         # self.join()을 부르면 오버라이드된 이 함수로 다시 들어와 무한 재귀가 된다.
-        if self.is_alive() and self is not threading.current_thread():
-            threading.Thread.join(self, max(0.1, end - time.time()))
+        remain = end - time.time()
+        if remain > 0 and self.is_alive() and self is not threading.current_thread():
+            threading.Thread.join(self, remain)
         th = self._audio_thread
-        if th and th.is_alive() and th is not threading.current_thread():
-            th.join(max(0.1, end - time.time()))
+        remain = end - time.time()
+        if remain > 0 and th and th.is_alive() and th is not threading.current_thread():
+            th.join(remain)
 
     def _sleep_or_stop(self, seconds: float) -> None:
         """종료·소스 전환에 바로 반응하는 짧은 대기."""

@@ -28,6 +28,10 @@ GRADE_TEXT = {1: "1등급", 2: "2등급", 0: "경고"}
 # 쪼개진다. 이상이 이 시간 이상 완전히 사라져야 종료로 본다.
 CLOSE_HOLD_SEC = 1.0
 
+# 종료 때 수신 스레드를 기다리는 전체 예산(초). 채널마다 3초씩 쌓지 않고,
+# 8채널이든 16채널이든 이 하나의 예산 안에서만 기다린다.
+STOP_JOIN_BUDGET = 2.5
+
 
 def _iso(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%dT%H:%M:%S%z")
@@ -78,6 +82,7 @@ class MonitorEngine:
         self.workers: dict[int, ChannelWorker] = {}
         self.notifier = TelegramNotifier(config)
         self.clients = 0
+        self.last_client_at = 0.0      # 마지막 화면 접속·해제 시각(브라우저 모드 자동 종료 판단)
         self.incidents: list[dict] = []
         self.open_incidents: dict[int, dict] = {}
         self._last_notified: dict[tuple[int, str], float] = {}
@@ -94,7 +99,8 @@ class MonitorEngine:
         self._load_today()
         for ch in self.config.all_channel_nos():
             self._start_worker(ch)
-        self._cleanup()
+        # 오래된 클립·이력 정리는 화면·수신을 막지 않도록 백그라운드에서 한다(시작 지연 제거).
+        threading.Thread(target=self._cleanup, name="cleanup", daemon=True).start()
         threading.Thread(target=warm_up, name="mpl-warmup", daemon=True).start()
         self._loop_thread = threading.Thread(target=self._loop, name="engine", daemon=True)
         self._loop_thread.start()
@@ -136,20 +142,56 @@ class MonitorEngine:
         self._log({"event": "channel_remove", "ch": int(ch)})
         return w is not None
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = STOP_JOIN_BUDGET) -> None:
+        """종료 — 모든 수신 스레드에 신호를 **먼저 한꺼번에** 보내고,
+
+        join은 전체 합계 예산(timeout) 안에서만 기다린다(채널 수와 무관).
+        열린 장애는 상태만 바꾸고 이력 저장·리포트는 마지막에 한 번만 한다.
+        한 채널이 응답하지 않아도 종료가 늘어지지 않는다.
+        """
+        again = self._stop.is_set()
         self._stop.set()
-        for t in self._timers:
-            t.cancel()
-        for w in list(self.workers.values()):
-            w.stop()
-        for w in list(self.workers.values()):
+        for t in list(self._timers):
             try:
-                w.join(3.0)
-            except Exception:
+                t.cancel()
+            except Exception:                                # noqa: BLE001 — 종료는 끝까지
                 pass
-        with self._lock:
+        workers = list(self.workers.values())
+        for w in workers:                                    # ① 신호는 먼저 전부
+            try:
+                w.stop()
+            except Exception:                                # noqa: BLE001
+                pass
+        deadline = time.time() + max(0.0, float(timeout))
+        for w in workers:                                    # ② join은 남은 예산 안에서만
+            remain = deadline - time.time()
+            if remain <= 0:
+                break
+            try:
+                w.join(remain)
+            except Exception:                                # noqa: BLE001
+                pass
+        with self._lock:                                     # ③ 장애는 상태만 바꾼다
             for inc in list(self.open_incidents.values()):
-                self._close_incident(inc, datetime.now().astimezone())
+                self._close_incident(inc, datetime.now().astimezone(), persist=False)
+        self._save_incidents()                               # 저장은 한 번
+        if not again:
+            self._write_report()                             # 리포트도 한 번
+
+    # ---------------- 화면(웹소켓) 수명 — 브라우저 모드 자동 종료 판단 ----------------
+    def client_connected(self) -> None:
+        self.clients += 1
+        self.last_client_at = time.time()
+
+    def client_disconnected(self) -> None:
+        self.clients = max(0, self.clients - 1)
+        self.last_client_at = time.time()
+
+    def idle_seconds(self) -> float:
+        """화면이 하나도 붙어 있지 않은 시간(초). 붙은 적이 없으면 0."""
+        if self.clients > 0 or not self.last_client_at:
+            return 0.0
+        return max(0.0, time.time() - self.last_client_at)
 
     # ---------------- 본체 ----------------
     def _loop(self) -> None:
@@ -314,7 +356,8 @@ class MonitorEngine:
             inc["notified"] = "filtered"
         return inc
 
-    def _close_incident(self, inc: dict, now: datetime) -> None:
+    def _close_incident(self, inc: dict, now: datetime, persist: bool = True) -> None:
+        """장애를 닫는다. persist=False면 상태만 바꾸고 저장·리포트는 부르는 쪽이 한 번만 한다."""
         inc["status"] = "종료"
         inc["ended_at"] = _iso(now)
         inc["duration_sec"] = round(max(time.time() - inc["started_ts"], 0.0), 1)
@@ -323,8 +366,9 @@ class MonitorEngine:
             inc["verdict"] = dict(inc["verdict_open"])
         self.open_incidents.pop(inc["ch"], None)
         self._log({"event": "incident_close", "id": inc["id"], "duration": inc["duration_sec"]})
-        self._save_incidents()
-        self._write_report()
+        if persist:
+            self._save_incidents()
+            self._write_report()
 
     def _finish_clip(self, inc_id: str) -> None:
         with self._lock:

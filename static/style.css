@@ -61,6 +61,16 @@ b{font-weight:700}
 .btn.small{padding:4px 8px;font-size:11.5px}
 .btn:disabled{opacity:.45;cursor:default}
 .btn:disabled:hover{background:#0d141b;border-color:var(--line2);color:#d3e0ec}
+/* 프로그램 종료 — 실수로 누르지 않게 눈에 띄는 붉은 테두리 */
+.btn.quit{border-color:#5a2024;color:#ffb3b4;background:#160b0d}
+.btn.quit:hover{background:#24100f;border-color:#8a3036;color:#ffd7d8}
+#quit-screen{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;
+  background:rgba(4,6,9,.93)}
+#quit-screen[hidden]{display:none}
+#quit-screen .qbox{border:1px solid var(--line2);border-radius:10px;background:#0b1016;
+  padding:26px 30px;text-align:center;max-width:520px}
+#quit-screen .qbox b{display:block;font-size:19px;color:#eaf4ff;margin-bottom:8px}
+#quit-screen .qbox p{font-size:13.5px;color:#9fb2c2;line-height:1.6}
 .ro-pill{font-size:11.5px;color:#ffd27a;border:1px solid #4a3a14;background:#1a1408;border-radius:10px;padding:3px 9px}
 
 /* ---------- 멀티뷰어 ---------- */
