@@ -115,15 +115,16 @@ def test_app_bin_ffmpeg_used(monkeypatch, tmp_path):
     """앱 폴더 bin/ffmpeg — 빌드가 따로 넣어 둔 바이너리."""
     from sdi_monitor import sysenv as se
 
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    exe = bindir / ("ffmpeg.exe" if se.IS_WINDOWS else "ffmpeg")
-    exe.write_text("", encoding="utf-8")
-    exe.chmod(0o755)
-    monkeypatch.setattr(se, "bundle_dir", lambda: tmp_path)
-    monkeypatch.setattr(se.shutil, "which", lambda *a, **k: None)
+    # 플랫폼 깃발을 먼저 고정한 뒤 파일 이름을 만든다(윈도우 CI에서도 같게 돌아가게).
     monkeypatch.setattr(se, "IS_MAC", False)
     monkeypatch.setattr(se, "IS_WINDOWS", False)
+    monkeypatch.setattr(se, "bundle_dir", lambda: tmp_path)
+    monkeypatch.setattr(se.shutil, "which", lambda *a, **k: None)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "ffmpeg"
+    exe.write_text("", encoding="utf-8")
+    exe.chmod(0o755)
     path, source = se.find_ffmpeg_source()
     assert path == str(exe) and source == se.SOURCE_APP_BIN
 
@@ -131,13 +132,21 @@ def test_app_bin_ffmpeg_used(monkeypatch, tmp_path):
 def runnable_ffmpeg(tmp_path: Path) -> Path:
     """이 환경에서 실제로 도는 ffmpeg(시험용) — 94MB 바이너리를 복사하지 않고 **링크**한다.
 
-    `/tmp`가 작은 환경(128MB tmpfs)에서도 돌게 하려는 것이다.
+    `/tmp`가 작은 환경(128MB tmpfs)에서도 돌게 하려는 것이다. 윈도우에서 링크를 못 만들면
+    (권한) 복사로 물러난다.
     """
     src = sysenv.bundled_ffmpeg()
     if not src:
         pytest.skip("imageio-ffmpeg 바이너리가 없습니다")
-    dst = tmp_path / "ffmpeg"
-    dst.symlink_to(src)
+    suffix = ".exe" if src.lower().endswith(".exe") else ""
+    dst = tmp_path / f"ffmpeg{suffix}"
+    try:
+        dst.symlink_to(src)
+    except (OSError, NotImplementedError):
+        import shutil as _sh
+
+        _sh.copyfile(src, dst)
+        dst.chmod(0o755)
     return dst
 
 
