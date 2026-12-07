@@ -24,16 +24,7 @@ def _html() -> str:
     return (STATIC / "index.html").read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------- 버전·문서
-def test_version_is_1_0_7():
-    assert VERSION == "1.0.7"
-    assert 'VERSION = "1.0.7"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
-    assert '"1.0.7"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8-sig")
-    info = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
-    assert "filevers=(1, 0, 7, 0)" in info and "'FileVersion', '1.0.7'" in info
-    assert (BASE_DIR / "RELEASE_NOTES_v1.0.7.md").exists()
-
-
+# ---------------------------------------------------------------- 문서·배포 이름
 def test_release_notes_cover_connect_grid_and_fonts():
     text = (BASE_DIR / "RELEASE_NOTES_v1.0.7.md").read_text(encoding="utf-8")
     for needle in ("+ 화살표 연결", "출발 채널", "실선", "점선", "ESC", "글자",
@@ -42,12 +33,13 @@ def test_release_notes_cover_connect_grid_and_fonts():
 
 
 def test_readme_lists_v107_assets():
+    """설치 표의 파일 이름은 지금 VERSION을 따라간다(판이 올라가도 시험이 같은 규칙을 본다)."""
     text = (BASE_DIR / "README.md").read_text(encoding="utf-8")
-    for name in ("SDI_Monitor-Setup-v1.0.7.exe",
-                 "SDI_Monitor-v1.0.7-windows-portable.zip",
-                 "SDI_Monitor-v1.0.7-macos-arm64.dmg"):
+    for name in (f"SDI_Monitor-Setup-v{VERSION}.exe",
+                 f"SDI_Monitor-v{VERSION}-windows-portable.zip",
+                 f"SDI_Monitor-v{VERSION}-macos-arm64.dmg"):
         assert name in text, name
-    assert "v1.0.7" in text
+    assert f"v{VERSION}" in text
 
 
 # ---------------------------------------------------------------- 화면 구성

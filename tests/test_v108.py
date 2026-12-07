@@ -472,3 +472,29 @@ def _free_local_port() -> int:
     port = s.getsockname()[1]
     s.close()
     return port
+
+
+# ---------------------------------------------------------------- 5) 버전·배포 이름
+def test_version_is_1_0_8():
+    from sdi_monitor.config import VERSION
+
+    assert VERSION == "1.0.8"
+    assert 'VERSION = "1.0.8"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
+    assert '"1.0.8"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(
+        encoding="utf-8-sig")
+    info = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
+    assert "filevers=(1, 0, 8, 0)" in info and "'FileVersion', '1.0.8'" in info
+    assert (BASE_DIR / "RELEASE_NOTES_v1.0.8.md").exists()
+
+
+def test_release_notes_explain_shutdown_and_startup():
+    text = (BASE_DIR / "RELEASE_NOTES_v1.0.8.md").read_text(encoding="utf-8")
+    for needle in ("프로그램 종료", "4초", "중복 실행", "startup.log", "오류 창",
+                   "계속 기다리기", "PowerShell", "브라우저"):
+        assert needle in text, needle
+
+
+def test_update_notes_are_in_readme():
+    text = (BASE_DIR / "README.md").read_text(encoding="utf-8")
+    assert "RELEASE_NOTES_v1.0.8.md" in text
+    assert "SDI_Monitor-Setup-v1.0.8.exe" in text

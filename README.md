@@ -14,6 +14,21 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **텔레그램 알림**: 시각·등급, 지점·증상, 상·하류 대조, 판정, 1차 조치, 원격 주소 + 스냅샷/클립 발송
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
+> **v1.0.8** — **창을 닫으면 4초 안에 끝납니다.** ① 종료 때 모든 수신 스레드에 신호를 먼저
+> 한꺼번에 보내고, 기다리는 시간을 전체 합계 2.5초 하나로 제한했습니다(8채널이든 16채널이든
+> 같음). 열린 장애 정리·이력 저장·리포트는 마지막에 한 번만 하고, 그래도 끝나지 않으면
+> **4초 하드 데드라인**이 프로세스를 끝냅니다. ② **중복 실행 방지** — Windows 뮤텍스·macOS
+> `instance.lock`으로 한 PC에 하나만 뜨고, 두 번째 실행은 기존 창을 앞으로 가져오고 끝납니다
+> (`SDI_Monitor_Data\instance.json`에 포트·PID 기록). 자동 업데이트의 PID 대기와 충돌하지
+> 않고, 종료 중이면 잠금이 풀릴 때까지 최대 8초 기다렸다가 시작합니다. ③ 화면 상단
+> **[프로그램 종료]** — `POST /api/shutdown`(로컬만)으로 서버·수신 스레드까지 끝내고,
+> 브라우저 모드에서는 마지막 화면이 끊긴 뒤 15초면 스스로 끝납니다. ④ **안 뜨는 이유를
+> 남깁니다** — `logs\startup.log`(5개 회전)에 시작 단계·예외 traceback, 실패는 오류 창
+> (Windows `MessageBoxW`·macOS `osascript`)으로 “무엇이 실패했는지·로그 경로·이미 실행 중일
+> 수 있습니다” 안내. 15초 안에 서버가 안 뜨면 [계속 기다리기 / 종료]를 묻고, 오래된 파일
+> 정리는 백그라운드로 옮겼습니다. ⑤ `hide_console()`은 PowerShell·cmd에서 직접 실행하면
+> 터미널을 숨기지 않습니다. 자세한 내용은 `RELEASE_NOTES_v1.0.8.md`.
+
 > **v1.0.7** — ① 계통도 **화살표 연결이 쉬워졌습니다**. 편집 모드 아래 큰 **[+ 화살표 연결]**
 > 버튼을 누르면 도면 위에 “출발 채널 → 도착 채널을 순서대로 클릭하세요” 안내가 뜨고,
 > 채널 두 개를 차례로 클릭하면 **기본 실선 화살표**가 바로 그려집니다(ESC·[취소]로 해제).
@@ -83,9 +98,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.7.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.0.7-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.7-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.0.8.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.0.8-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.0.8-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
@@ -114,7 +129,7 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 
 ### 앱에서 자동 업데이트 (v1.0.4~)
 
-화면 오른쪽 위 **v1.0.7** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
+화면 오른쪽 위 **v1.0.8** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
 
 - 내려받은 파일은 데이터 폴더의 `updates`(예: `SDI_Monitor_Data\updates`)에 보관합니다.
   `%TEMP%`를 쓰지 않아 정리 프로그램에 중간에 지워지지 않습니다.
@@ -378,6 +393,8 @@ tail -f /tmp/sdi_monitor.log     # 로그
 | `runtime/settings.json` | 텔레그램, 임계값, 클립 길이, 화면 보기, FFmpeg 경로 |
 | `runtime/channels.json` | 채널 제목·부제, 소스 경로, 입력 모드(파일/DeckLink)·장치·포맷, 보조 소스(CH9~) |
 | `runtime/diagram.json` | 계통도 노드 위치·크기(x·y·w·h 비율)와 화살표(주/예비) — [계통도 편집] 저장값 |
+| `runtime/instance.json` | 지금 실행 중인 인스턴스의 포트·PID·버전 — 두 번째 실행이 기존 창을 찾는 데 씀(끝나면 지워짐) |
+| `runtime/logs/startup.log` | 시작 단계별 시각·예외 traceback(회전 5개) — 서버 시작 실패·예외 크래시의 원인 확인 |
 
 두 파일은 실행 중에도 화면에서 수정할 수 있고, 삭제하면 기본값으로 돌아갑니다.
 설치형·번들로 실행할 때는 번들 대신 사용자 폴더(`%USERPROFILE%\SDI_Monitor_Data`,
@@ -406,7 +423,9 @@ python3 -m pytest tests/test_v104.py -q            # v1.0.4 업데이트(버전�
 python3 -m pytest tests/test_v105.py -q            # v1.0.5 확대·오디오·보조 소스·SSL·저장 폴더·창 수명
 python3 -m pytest tests/test_v106.py -q            # v1.0.6 계통도 편집(이동·크기·화살표·저장·판정)
 python3 -m pytest tests/test_v107.py -q            # v1.0.7 격자 선택·화살표 연결 UX·글자 크기·업데이트 안전
+python3 -m pytest tests/test_v108.py -q            # v1.0.8 종료 속도·중복 실행·[프로그램 종료]·시작 로그·오류 창
 python3 tools/verify_v107_ui.py                    # 화면 시험(Chromium) — 격자·연결·글자 크기·상단 배치
+python3 tools/verify_v108_ui.py                    # 화면 시험(Chromium) — [프로그램 종료]·안내 화면
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 
@@ -427,7 +446,9 @@ sdi_monitor/
   verdict.py      상·하류 대조 규칙(원인 구간·1차 조치)
   channel.py      채널 수신(파일/DeckLink)·강제 장애·분석
   audio.py        확대 화면 실시간 오디오(48kHz PCM 구독·전송)
-  desktop.py      독립 앱 창(pywebview)과 종료 정리
+  desktop.py      독립 앱 창(pywebview)과 종료 정리(4초 하드 데드라인·워치독)
+  instance.py     단일 인스턴스(Windows 뮤텍스·macOS/Linux flock)·instance.json
+  startup.py      시작 로그(startup.log)·오류 창·예외 갈고리
   decklink.py     DeckLink 장치 검색·NUT 파이프 수신
   engine.py       장애 확정·증거·알림·리포트
   recorder.py     링 버퍼·클립·스냅샷·그래프
