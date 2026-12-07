@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import functools
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -169,7 +170,8 @@ def test_launch_install_script_macos_uses_bash(monkeypatch, tmp_path):
     updater.launch_install_script(script)
     assert seen["args"] == ["/bin/bash", str(script)]
     assert seen["kwargs"]["start_new_session"] is True
-    assert script.stat().st_mode & 0o111        # 실행 권한
+    if os.name != "nt":                         # 윈도우에는 실행 비트가 없다
+        assert script.stat().st_mode & 0o111    # 실행 권한
 
 
 # ---------------------------------------------------------------- 3) 설치 스크립트 내용
@@ -373,10 +375,11 @@ def test_api_open_folder_without_download(app_client):
 
 def test_api_status_exposes_downloaded_path(app_client):
     client, app = app_client
-    app.state.updates.downloaded = "/tmp/SDI_Monitor-Setup-v1.0.9.exe"
+    target = Path("/tmp") / "SDI_Monitor-Setup-v1.0.9.exe"
+    app.state.updates.downloaded = str(target)
     j = client.get("/api/update/status").json()
-    assert j["downloaded"] == "/tmp/SDI_Monitor-Setup-v1.0.9.exe"
-    assert j["folder"] == "/tmp"
+    assert j["downloaded"] == str(target)
+    assert j["folder"] == str(target.parent)
 
 
 # ---------------------------------------------------------------- 7) 업데이트 뒤 종료
