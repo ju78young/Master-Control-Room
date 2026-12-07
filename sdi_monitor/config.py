@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.0.9"
+VERSION = "1.1.0"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
@@ -318,6 +318,8 @@ DEFAULT_SETTINGS = {
         "enabled": True,
         "bot_token": "",
         "chat_id": "",
+        "bot_username": "",     # [🔍 토큰으로 자동 연결]이 getMe로 확인해 저장
+        "bot_name": "",
         "min_grade": 2,          # 1: 1등급만, 2: 1·2등급, 3: 경고까지
         "send_photo": True,
         "send_video": True,

@@ -504,6 +504,7 @@ class MonitorEngine:
                 "format": cfg.get("format_code", ""),
                 "status": w.status,
                 "signal": w.signal_ok,
+                "demo_cut": bool(getattr(w, "demo_cut", False)),
                 "audio_available": w.audio_available,
                 "issues": w.issues,
                 "forced": sorted(w.faults),
@@ -548,8 +549,11 @@ class MonitorEngine:
                 "ip": lan_ip(),
             },
             "view": self.config.settings.get("view", "multiview"),
+            "demo_cuts": self.demo_cuts(),
             "telegram": {"mode": self.notifier.mode(),
-                         "min_grade": self.config.settings["telegram"].get("min_grade", 2)},
+                         "min_grade": self.config.settings["telegram"].get("min_grade", 2),
+                         "configured": self.notifier.configured,
+                         "bot_username": self.notifier.bot_username},
         }
 
     def incidents_public(self, limit: int = 100) -> list[dict]:
@@ -606,6 +610,20 @@ class MonitorEngine:
             raise ValueError("없는 채널입니다")
         w.set_fault(kind, on)
         return {"ch": ch, "kind": kind, "on": on, "faults": sorted(w.faults)}
+
+    def set_demo_cut(self, ch: int, on: bool = True) -> dict:
+        """데모용 신호 강제 끊김 — 켜면 무신호 확정→판정→계통도→알람까지 실제 흐름을 탄다."""
+        w = self.workers.get(ch)
+        if not w:
+            raise ValueError("없는 채널입니다")
+        w.set_demo_cut(bool(on))
+        self._log({"event": "demo_cut", "ch": ch, "on": bool(on)})
+        return {"ch": ch, "on": bool(on), "demo_cut": bool(w.demo_cut),
+                "faults": sorted(w.faults), "status": w.status}
+
+    def demo_cuts(self) -> list[int]:
+        """지금 신호를 끊어 둔 채널 번호."""
+        return sorted(ch for ch, w in self.workers.items() if getattr(w, "demo_cut", False))
 
     def clear_faults(self) -> None:
         for w in self.workers.values():

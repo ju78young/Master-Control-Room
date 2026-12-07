@@ -657,3 +657,124 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   .dg-foot{flex-wrap:wrap}
   .legend{margin-left:0}
 }
+
+/* ---------- v1.1.0 — 데모 바 · 파일 찾기 · 일괄 넣기 · 텔레그램 창 ---------- */
+.demo-strip{
+  flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:3px 14px;
+  background:linear-gradient(180deg,#0a1218,#070c11);border-bottom:1px solid #16212b;
+  min-height:30px;overflow:hidden;
+}
+.ds-lab{font-size:11px;color:#8fa6b6;white-space:nowrap;flex:0 0 auto;letter-spacing:.2px}
+.ds-chips{display:flex;align-items:center;gap:3px;flex:1 1 auto;min-width:0;overflow-x:auto;
+  scrollbar-width:none}
+.ds-chips::-webkit-scrollbar{display:none}
+.ds-chip{
+  font-family:var(--mono);font-size:11px;font-weight:700;padding:3px 7px;border-radius:4px;
+  border:1px solid #22303c;background:#0b131a;color:#a8bac9;white-space:nowrap;flex:0 0 auto;
+  transition:.12s;
+}
+.ds-chip:hover{background:#16232e;border-color:#33465a;color:#eafaff}
+.ds-chip.on{background:#3a1416;border-color:#8a262a;color:#ffd7d8;box-shadow:0 0 0 1px #8a262a inset}
+.ds-chip.cut::before{content:"🔌 ";font-size:10px}
+.ds-btn{font-size:11px;padding:3px 8px;border:1px solid #22303c;border-radius:4px;
+  background:#0b131a;color:#a8bac9;white-space:nowrap;flex:0 0 auto}
+.ds-btn:hover{background:#16232e;border-color:#33465a;color:#fff}
+.ds-btn.on{border-color:#8a262a;background:#2a1012;color:#ffd7d8}
+.ds-msg{font-size:10.5px;color:#8ecdf5;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;min-width:0}
+.ds-msg.err{color:#ff9a9b}
+.demo-strip .tg-open{margin-left:auto;flex:0 0 auto;border-color:#2f5d75;color:#d8f4ff;background:#0d2230}
+.demo-strip .tg-open:hover{background:#14384a;border-color:#5fe0ff;color:#fff}
+
+/* 채널 카드 안 [⚡ 신호 끊기] */
+.cell-demo{
+  margin-left:4px;flex:0 0 auto;font-size:11px;line-height:1;padding:1px 5px;border-radius:3px;
+  color:#ffd7a8;background:rgba(70,45,10,.85);border:1px solid #6b4a12;
+}
+.cell-demo:hover{background:#6b4a12;color:#fff}
+.cell-demo.on{color:#ffd7d8;background:rgba(92,20,23,.9);border-color:#8a262a}
+
+/* 입력 탭 — 파일 찾기·채널 체크 목록 */
+.in-line{display:flex;align-items:center;gap:6px}
+.in-line input{flex:1 1 auto;min-width:0}
+.in-line .btn.small{flex:0 0 auto}
+.pick-box{border:1px solid #1d2a35;border-radius:5px;background:#080d12;padding:8px 9px;margin:0 0 12px}
+.pick-box .pb-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.pick-box .pb-head b{font-size:11.5px;color:#dfeefc}
+.pick-box .pb-head .msg{margin:0;flex:1 1 auto;min-width:120px}
+.chk-list{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 6px}
+.chk-list label{
+  display:flex;align-items:center;gap:4px;font-size:10.5px;font-family:var(--mono);
+  color:#a8bac9;border:1px solid #22303c;border-radius:3px;padding:2px 6px;background:#0b131a;
+  cursor:pointer;
+}
+.chk-list label:hover{border-color:#33465a;color:#eafaff}
+.chk-list label.on{border-color:#2f89a8;background:#0d2230;color:#d8f4ff}
+.chk-list input{accent-color:#5ac8fa;margin:0}
+.pick-file-name{font-family:var(--mono);font-size:10px;color:#8fd0e8;word-break:break-all}
+.pick-file-name em{font-style:normal;color:#7e8d9b}
+.tg-guide{border:1px solid #1d2a35;border-radius:5px;background:#080d12;padding:8px 10px;margin:0 0 10px}
+.tg-guide b{font-size:11.5px;color:#dfeefc}
+.tg-guide ol{margin:5px 0 0 16px;padding:0;font-size:10.5px;line-height:1.65;color:#a9b8c6}
+.tg-guide li{margin:2px 0}
+.tg-guide code{font-family:var(--mono);font-size:10px;background:#050a0e;border:1px solid #1b2733;
+  border-radius:3px;padding:0 4px;color:#ffe066}
+.tg-guide a{color:#7ec9f0}
+
+/* 텔레그램 창 */
+#tgwin{position:fixed;inset:0;z-index:47;background:rgba(2,4,6,.84);display:flex;
+  align-items:center;justify-content:center;padding:18px}
+.tgwin-box{width:min(900px,97vw);max-height:92vh;display:flex;flex-direction:column;
+  background:#0a0f14;border:1px solid #253340;border-radius:6px;overflow:hidden}
+.tgwin-body{padding:10px 12px;overflow:auto;font-size:12px;display:flex;flex-direction:column;gap:8px}
+.tgwin-bot{display:flex;align-items:center;gap:8px;border:1px solid #1d2a35;border-radius:5px;
+  background:#080d12;padding:6px 9px;font-size:10.5px;color:#a9b8c6}
+.tgb-dot{width:8px;height:8px;border-radius:50%;background:#6b7b8a;flex:0 0 auto}
+.tgb-dot.ok{background:var(--ok);box-shadow:0 0 6px #3ddc8499}
+.tgb-dot.mock{background:var(--warn)}
+.tgb-link{margin-left:auto;color:#7ec9f0;font-size:10.5px;white-space:nowrap}
+.tgwin-cols{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-height:0}
+.tgwin-col{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tgwin-col h5{margin:0;font-size:10.5px;color:#8fa6b6;font-weight:700;letter-spacing:.2px;
+  display:flex;align-items:baseline;gap:6px}
+.tgwin-col h5 em{font-style:normal;font-family:var(--mono);font-size:9.5px;color:var(--dim)}
+.chat{height:min(46vh,380px);overflow:auto;border:1px solid #1b2733;border-radius:5px;
+  background:#060a0f;padding:7px;display:flex;flex-direction:column;gap:5px}
+.chat .empty{font-size:10.5px;color:#6b7b8a;padding:8px;line-height:1.6}
+.bub{max-width:94%;border-radius:6px;padding:5px 8px;font-size:10.5px;line-height:1.5;
+  border:1px solid #22303c;background:#0d151d}
+.bub.out{align-self:flex-start;border-color:#1f4a5c;background:#0b2531}
+.bub.out.fail{border-color:#6b2327;background:#1b0d10}
+.bub.in{align-self:flex-end;border-color:#2b3a2f;background:#0e1a13}
+.bub-top{display:flex;align-items:baseline;gap:6px;margin-bottom:2px}
+.bub-top b{font-size:10px;color:#d8f4ff}
+.bub-top span{font-family:var(--mono);font-size:9px;color:#7e8d9b;margin-left:auto}
+.bub-tx{white-space:pre-wrap;word-break:break-word;color:#dbe5ee}
+.bub-sub{font-size:9px;color:#7e8d9b;margin-top:3px;font-family:var(--mono)}
+.bub-sub.bad{color:#ff9a9b}
+.tgwin-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.tgwin-actions .msg{margin:0;flex:1 1 auto;min-width:100px}
+.tgwin-note{font-size:9.5px;color:#6b7b8a;line-height:1.6;margin:0}
+@media (max-width:760px){
+  .tgwin-cols{grid-template-columns:1fr}
+  .chat{height:26vh}
+  .ds-lab{display:none}
+}
+.tg-mode{font-style:normal;text-transform:none;font-size:9.5px;letter-spacing:0;border-radius:9px;
+  padding:1px 6px;border:1px solid #33465a;color:#93a5b4;margin-left:4px}
+.tg-mode.live{color:#7ff0b3;border-color:rgba(61,220,132,.5)}
+.tg-mode.mock{color:#ffd166;border-color:rgba(255,197,61,.5)}
+.panel h4 .btn.small{text-transform:none;letter-spacing:0;font-weight:600}
+#panel-settings h4 .tg-open{float:right;margin:-3px 0 0 0;border-color:#2f5d75;color:#d8f4ff;background:#0d2230}
+/* 일괄 넣기 줄 — 방식 선택이 좁아 글자가 잘리던 것 수정 */
+.pick-box .inline{flex-wrap:wrap}
+.pick-box .inline select{flex:1 1 220px;min-width:0;max-width:100%;font-size:11px}
+.pick-box .inline .btn.small{flex:0 0 auto}
+.pick-box .inline input{flex:1 1 160px;min-width:0}
+.pick-box .inline select{width:100%;flex:1 1 100%}
+/* 일괄 넣기 안의 선택 상자도 어두운 테마로(브라우저 기본 흰 배경 방지) */
+.pick-box select{
+  background:#070b0f;border:1px solid #23303c;border-radius:4px;color:#e6eef6;
+  padding:5px 8px;font-size:11px;font-family:inherit;
+}
+.pick-box select:focus{outline:none;border-color:#3d6f92}

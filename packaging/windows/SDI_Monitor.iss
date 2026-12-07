@@ -1,10 +1,10 @@
-﻿; Inno Setup 6 — Windows 설치형 만들기
+﻿﻿; Inno Setup 6 — Windows 설치형 만들기
 ;   iscc packaging\windows\SDI_Monitor.iss
 ; 미리 dist\SDI_Monitor\ (PyInstaller onedir 결과)가 있어야 한다.
 
 #define MyAppName "SDI 주조정실 출력 감시"
 #define MyAppShort "SDI Monitor"
-#define MyAppVersion "1.0.9"
+#define MyAppVersion "1.1.0"
 #define MyAppExe "SDI_Monitor.exe"
 #define MyAppPublisher "울산방송 기술국"
 

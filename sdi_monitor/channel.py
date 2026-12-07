@@ -74,6 +74,9 @@ class ChannelWorker(threading.Thread):
         self.history: deque[tuple[float, float, float]] = deque(maxlen=2400)
         self.faults: set[str] = set()
         self._fault_started: dict[str, float] = {}
+        # 데모용 신호 강제 끊김 — 실제 케이블이 빠진 것처럼 프레임·소리를 모두 멈춘다.
+        # faults에 nosignal을 넣어 판정·이력·알람([시험]) 파이프라인을 그대로 탄다.
+        self.demo_cut = False
         self._frames_ok = False           # 수신 루프가 마지막으로 프레임을 받았는지
         self._watchdog_dead = False       # 수신 스레드 정지(감시 공백)
         self._watchdog_since = 0.0
@@ -186,6 +189,28 @@ class ChannelWorker(threading.Thread):
     def clear_faults(self) -> None:
         for k in list(self.faults):
             self.set_fault(k, False)
+        if self.demo_cut:
+            self.set_demo_cut(False)
+
+    # ---------- 데모: 신호 강제 끊김 ----------
+    def set_demo_cut(self, on: bool) -> None:
+        """신호를 실제로 끊긴 것처럼 만든다(테스트용).
+
+        켜면: 프레임 처리·JPEG·소리 게시를 모두 멈춘다 → last_frame_at이 멈춰
+        `nosignal_sec`(기본 1초) 뒤 1등급 무신호로 확정되고, 엔진이 장애를 열어
+        판정→계통도→텔레그램([시험])까지 같은 흐름을 탄다.
+        끄면: 신호 시계를 새로 시작해 즉시 복구로 돌아온다.
+        """
+        on = bool(on)
+        if on == self.demo_cut and (("nosignal" in self.faults) == on):
+            return
+        self.demo_cut = on
+        if on:
+            self.set_fault("nosignal", True)
+        else:
+            self.set_fault("nosignal", False)
+            self._reset_signal_clock()
+        self._refresh_issues()
 
     # ---------- 조회 ----------
     def jpeg_snapshot(self) -> tuple[float, Optional[bytes]]:
@@ -394,6 +419,12 @@ class ChannelWorker(threading.Thread):
         self.audio_meas = self.audio_analyzer.push(block, time.time())
 
     def _process(self, frame: np.ndarray, ts: float) -> None:
+        # --- 데모: 신호 강제 끊김 — 새 프레임을 받아도 처리하지 않는다(케이블 분리와 같은 상태) ---
+        if self.demo_cut:
+            self._frames_ok = False
+            self.error = "데모 — 신호 강제 끊김(시험)"
+            return
+
         # --- 수신 확인(무신호 판정의 기준) ---
         self.last_frame_at = ts
         self._frames_ok = True
@@ -448,6 +479,8 @@ class ChannelWorker(threading.Thread):
             return {"state": "error", "text": "오류", "detail": "DeckLink 장치 미지정"}
         if self.mode != "decklink" and not (self.path or "").strip():
             return {"state": "error", "text": "오류", "detail": "소스 없음"}
+        if self.demo_cut:
+            return {"state": "stalled", "text": "끊김", "detail": "데모 — 신호 강제 끊김(시험)"}
         if self._watchdog_dead:
             return {"state": "stalled", "text": "끊김", "detail": "수신 스레드 정지"}
         if self.error:
@@ -592,6 +625,10 @@ class ChannelWorker(threading.Thread):
                     for decoded in container.decode(stream):
                         if self._stop_evt.is_set() or self._reload_audio.is_set():
                             break
+                        if self.demo_cut:
+                            # 데모 끊김 중에는 소리도 나가지 않는다(계측·게시 안 함).
+                            self.audio_available = False
+                            continue
                         for rf in resampler.resample(decoded):
                             arr = rf.to_ndarray()
                             if arr.ndim == 1:

@@ -55,7 +55,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.0.9</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.0</span>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
@@ -64,6 +64,16 @@
       <button class="btn quit" id="btn-quit" title="프로그램을 완전히 종료합니다 — 앱 창·서버·수신 스레드까지 끝냅니다">프로그램 종료</button>
     </div>
   </header>
+
+  <!-- 데모 바 (v1.1.0) — 신호를 실제로 끊긴 것처럼 만들어 계통도·알람까지 시험한다 -->
+  <div class="demo-strip" id="demo-strip" aria-label="데모 — 신호 강제 끊김(시험)">
+    <span class="ds-lab" title="케이블을 뽑은 것과 같게 만듭니다 — 무신호 확정 → 계통도 장애 → 텔레그램 알람까지 그대로 흐릅니다">데모 · 신호 끊기</span>
+    <span class="ds-chips" id="demo-chips"></span>
+    <button class="ds-btn" id="demo-all" title="모든 채널의 신호를 한 번에 끊습니다(시험)">⚡ 전체 끊기</button>
+    <button class="ds-btn" id="demo-restore" title="끊어 둔 신호를 모두 되돌립니다">🔄 전체 복구</button>
+    <span class="ds-msg" id="demo-msg"></span>
+    <button class="btn small tg-open" id="btn-telegram" title="텔레그램 창 — 앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">💬 텔레그램 창</button>
+  </div>
 
   <main id="main">
     <section id="multiview" class="mv" aria-label="채널 멀티뷰어">
@@ -236,7 +246,11 @@
           <option value="file">로컬 파일</option>
         </select></div>
       <div class="field"><label>주소 또는 파일 경로</label>
-        <input id="as-path" placeholder="https://www.youtube.com/watch?v=… · rtmp://… · D:\영상.mp4"></div>
+        <div class="inline">
+          <input id="as-path" class="grow" placeholder="https://www.youtube.com/watch?v=… · rtmp://… · D:\영상.mp4">
+          <button class="btn small" id="as-pick" hidden title="이 PC에서 영상 파일을 찾아 넣습니다">📁 파일 찾기</button>
+        </div>
+        <span class="in-hint" id="as-pick-hint" hidden>찾기로 고른 파일 경로가 위 칸에 들어갑니다. 여러 채널에 한꺼번에는 [입력] 탭의 ‘로컬 파일 일괄 넣기’를 쓰세요.</span></div>
       <div class="msg" id="as-msg"></div>
       <div class="inline">
         <button class="btn primary" id="as-go">추가</button>
@@ -273,6 +287,42 @@
     <video id="modal-video" controls playsinline hidden></video>
     <img id="modal-img" alt="" hidden>
     <div class="modal-meta" id="modal-meta"></div>
+  </div>
+</div>
+
+<!-- 텔레그램 창 (v1.1.0) — 보낸 알람 기록 + 봇이 받은 메시지 -->
+<div id="tgwin" hidden>
+  <div class="tgwin-box">
+    <div class="modal-head">
+      <b>💬 텔레그램</b>
+      <span class="upd-sub" id="tgwin-sub">앱이 보낸 알람과 봇 대화를 함께 봅니다</span>
+      <button class="x" id="tgwin-close" aria-label="닫기">×</button>
+    </div>
+    <div class="tgwin-body">
+      <div class="tgwin-bot" id="tgwin-bot">
+        <span class="tgb-dot" id="tgb-dot"></span>
+        <span id="tgwin-bot-text">Bot Token을 넣고 [토큰으로 자동 연결]을 하면 봇 대화가 보입니다.</span>
+        <a class="tgb-link" id="tgwin-bot-link" target="_blank" rel="noopener" hidden>텔레그램에서 열기</a>
+      </div>
+      <div class="tgwin-cols">
+        <section class="tgwin-col">
+          <h5>보낸 알람 <em id="tg-sent-n"></em></h5>
+          <div class="chat" id="tg-sent"></div>
+        </section>
+        <section class="tgwin-col">
+          <h5>봇 대화 <em id="tg-msg-n"></em></h5>
+          <div class="chat" id="tg-msgs"></div>
+        </section>
+      </div>
+      <div class="tgwin-actions">
+        <button class="btn small" id="tgwin-refresh">새로고침</button>
+        <button class="btn small primary" id="tgwin-test">테스트 알람 보내기</button>
+        <button class="btn small" id="tgwin-settings">텔레그램 설정</button>
+        <span class="msg" id="tgwin-msg"></span>
+      </div>
+      <p class="tgwin-note">보낸 알람은 이 앱이 실제로 보낸 기록(성공·실패·시각·내용)입니다.
+        봇 대화는 텔레그램이 보관한 최근 수신 메시지를 불러온 것입니다 — 이 창에서 메시지를 보내지는 않습니다.</p>
+    </div>
   </div>
 </div>
 

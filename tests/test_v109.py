@@ -457,12 +457,18 @@ def test_update_ui_shows_downloaded_path_and_folder_button():
 
 # ---------------------------------------------------------------- 9) 버전·문서
 def test_version_is_1_0_9():
-    assert VERSION == "1.0.9"
-    assert 'VERSION = "1.0.9"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
-    assert '"1.0.9"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(
+    """v1.0.9의 결함이 살아 있다는 표시로 배포 이름이 같은 규칙을 쓰는지 본다.
+
+    판이 올라가도 같은 규칙을 보도록 고정값은 두지 않는다 — v1.1.0 고정값은
+    tests/test_v110.py가 본다.
+    """
+    assert f'VERSION = "{VERSION}"' in (BASE_DIR / "sdi_monitor" / "config.py").read_text(encoding="utf-8")
+    assert f'"{VERSION}"' in (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(
         encoding="utf-8-sig")
     info = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8-sig")
-    assert "filevers=(1, 0, 9, 0)" in info and "'FileVersion', '1.0.9'" in info
+    nums = tuple(str(n) for n in (VERSION.split(".") + ["0", "0"])[:4])
+    assert "filevers=(" + ", ".join(nums) + ")" in info
+    assert f"'FileVersion', '{VERSION}'" in info
     assert (BASE_DIR / "RELEASE_NOTES_v1.0.9.md").exists()
 
 

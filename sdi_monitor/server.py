@@ -26,7 +26,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import (APP_TITLE, INPUT_KINDS, MAX_CHANNELS, SAMPLES_DIR, STATIC_DIR, STORAGE,
                      VERSION, Config, open_folder, pointer_path, set_data_dir)
-from . import diagram
+from . import diagram, filepick
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
 from .updater import PAGE_LATEST, UpdateManager
@@ -197,10 +197,12 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         if not _is_local(request):
             tg["bot_token"] = "***" if tg.get("bot_token") else ""
         s["telegram"] = tg
+        pick_ok, pick_hint = filepick.available()
         return {"settings": s, "samples": sorted(p.name for p in SAMPLES_DIR.glob("*.mp4")),
                 "input_kinds": INPUT_KINDS,
                 "local": _is_local(request), "version": VERSION, "web_url": engine.web_url(),
                 "storage": storage_info(),
+                "pick_file": {"available": bool(pick_ok), "hint": pick_hint},
                 "channels": {"base": 8, "extra": len(config.extras), "max": MAX_CHANNELS}}
 
     @app.post("/api/settings")
@@ -453,6 +455,132 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
+    # ---------- 데모: 신호 강제 끊김 (v1.1.0) ----------
+    @app.post("/api/channels/{ch}/demo-cut")
+    def demo_cut(ch: int, request: Request, body: dict | None = None) -> dict:
+        """한 채널의 신호를 실제로 끊긴 것처럼 만든다 — 계통도·알람 시험용."""
+        require_control(request)
+        ensure_channel(ch)
+        on = bool((body or {}).get("on", True))
+        try:
+            res = engine.set_demo_cut(ch, on)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, **res, "demo_cuts": engine.demo_cuts()}
+
+    @app.post("/api/demo-cut")
+    def demo_cut_many(request: Request, body: dict | None = None) -> dict:
+        """여러 채널(또는 전체)의 데모 끊김을 한 번에 켜고 끈다."""
+        require_control(request)
+        body = body or {}
+        on = bool(body.get("on", True))
+        raw = body.get("channels")
+        if raw in (None, "", "all", "*"):
+            targets = config.all_channel_nos()
+        elif isinstance(raw, list):
+            targets = []
+            for item in raw:
+                try:
+                    targets.append(int(item))
+                except (TypeError, ValueError):
+                    pass
+        else:
+            raise HTTPException(400, "channels는 배열 또는 all이어야 합니다")
+        applied, errors = [], []
+        for ch in dict.fromkeys(targets):
+            if not config.has_channel(ch):
+                errors.append({"ch": ch, "error": "없는 채널"})
+                continue
+            try:
+                engine.set_demo_cut(ch, on)
+                applied.append(ch)
+            except ValueError as exc:
+                errors.append({"ch": ch, "error": str(exc)})
+        return {"ok": not errors, "on": on, "applied": applied, "errors": errors,
+                "demo_cuts": engine.demo_cuts(),
+                "summary": {"ok": len(applied), "fail": len(errors)}}
+
+    # ---------- 파일 선택 창 (v1.1.0) ----------
+    @app.post("/api/system/pick-file")
+    def pick_file(request: Request, body: dict | None = None) -> dict:
+        """조정실 PC의 OS 파일 선택 창을 띄운다 — 고른 경로만 돌려준다.
+
+        대화상자는 **그 PC 화면 앞에** 뜨는 창이므로 로컬(조정실 PC) 요청만 받는다.
+        띄울 수 없는 환경(헤드리스·원격 서버)에서는 200과 함께 ok=False·사유를 준다.
+        """
+        if not _is_local(request):
+            raise HTTPException(403, "파일 선택 창은 조정실 PC 화면에서만 열 수 있습니다")
+        body = body or {}
+        multiple = bool(body.get("multiple", True))
+        title = str(body.get("title") or "감시할 영상 파일 선택")[:80]
+        directory = str(body.get("directory") or "")
+        kinds = body.get("kinds") if isinstance(body.get("kinds"), list) else None
+        fn = getattr(app.state, "pick_files", None) or filepick.pick_files
+        try:
+            res = fn(multiple=multiple, title=title, directory=directory, kinds=kinds)
+        except TypeError:
+            # 시험·확장에서 인자를 덜 받는 함수를 끼웠을 때
+            res = fn(multiple=multiple, title=title, directory=directory)
+        except Exception as exc:                             # noqa: BLE001 — 화면에 사유만
+            raise HTTPException(500, f"파일 선택 창을 열지 못했습니다: {str(exc)[:200]}")
+        if not isinstance(res, dict):
+            raise HTTPException(500, "파일 선택기 응답 형식이 잘못되었습니다")
+        return {"ok": bool(res.get("ok")), **res}
+
+    @app.post("/api/input/bulk-file")
+    def bulk_file(request: Request, body: dict) -> dict:
+        """고른 로컬 파일을 여러 채널에 한 번에 — 같은 파일(동일 소스) 또는 순서대로 매핑."""
+        require_control(request)
+        body = body or {}
+        raw_ch = body.get("channels")
+        if not isinstance(raw_ch, list) or not raw_ch:
+            raise HTTPException(400, "파일을 넣을 채널을 하나 이상 고르세요")
+        paths = body.get("paths")
+        if paths is None:
+            paths = [body.get("path")]
+        if not isinstance(paths, list):
+            raise HTTPException(400, "paths는 배열이어야 합니다")
+        paths = [str(p).strip() for p in paths if str(p or "").strip()]
+        if not paths:
+            raise HTTPException(400, "넣을 파일을 고르세요")
+        mode = str(body.get("mode") or "same")
+        if mode not in ("same", "map"):
+            mode = "same"
+        channels: list[int] = []
+        bad: list[dict] = []
+        for item in raw_ch:
+            try:
+                ch = int(item)
+            except (TypeError, ValueError):
+                bad.append({"ch": 0, "error": "채널 번호가 잘못되었습니다"})
+                continue
+            if not config.has_channel(ch):
+                bad.append({"ch": ch, "error": "없는 채널입니다"})
+                continue
+            if ch not in channels:
+                channels.append(ch)
+        if not channels:
+            raise HTTPException(400, "채널을 하나 이상 고르세요")
+        specs: list[dict] = []
+        mapping: list[dict] = []
+        if mode == "same":
+            for ch in channels:
+                specs.append({"ch": ch, "kind": "file", "path": paths[0]})
+                mapping.append({"ch": ch, "path": paths[0]})
+        else:
+            for idx, ch in enumerate(channels):
+                if idx >= len(paths):
+                    bad.append({"ch": ch, "error": f"파일이 모자랍니다(고른 파일 {len(paths)}개)"})
+                    continue
+                specs.append({"ch": ch, "kind": "file", "path": paths[idx]})
+                mapping.append({"ch": ch, "path": paths[idx]})
+        res = engine.apply_inputs(specs)
+        errors = list(res.get("errors") or []) + bad
+        applied = list(res.get("applied") or [])
+        return {**res, "mode": mode, "mapping": mapping, "errors": errors,
+                "summary": {"ok": len(applied), "fail": len(errors)},
+                "ok": not errors}
+
     @app.post("/api/faults/clear")
     def clear_faults(request: Request) -> dict:
         require_control(request)
@@ -582,6 +710,32 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def telegram_updates(request: Request, token: str = "") -> dict:
         require_control(request)
         return engine.notifier.get_updates(token or None)
+
+    @app.post("/api/telegram/discover")
+    def telegram_discover(request: Request, body: dict | None = None) -> dict:
+        """토큰만으로 연결 — getMe로 봇 확인 → getUpdates에서 chat_id를 찾아 저장."""
+        require_control(request)
+        token = str((body or {}).get("token") or "").strip()
+        res = engine.notifier.discover(token or None)
+        return {"ok": bool(res.get("ok")), "mode": engine.notifier.mode(),
+                "bot_username": engine.notifier.bot_username,
+                "bot_link": engine.notifier.bot_link, **res}
+
+    @app.get("/api/telegram/history")
+    def telegram_history(request: Request, limit: int = 40) -> dict:
+        """내장 텔레그램 창 — 앱이 보낸 알람 기록 + 봇이 받은 최근 메시지."""
+        require_control(request)
+        n = max(1, min(200, int(limit)))
+        msgs = engine.notifier.messages(limit=min(n, 50))
+        return {"ok": True, "mode": engine.notifier.mode(),
+                "configured": engine.notifier.configured,
+                "has_token": bool(str(config.settings["telegram"].get("bot_token") or "").strip()),
+                "bot": engine.notifier._cached_bot(),
+                "sent": engine.notifier.history(n),
+                "messages": msgs.get("messages") or [],
+                "messages_error": msgs.get("error") or "",
+                "settings": {"min_grade": config.settings["telegram"].get("min_grade", 2),
+                             "chat_id": config.settings["telegram"].get("chat_id", "")}}
 
     @app.post("/api/telegram/test")
     def telegram_test(request: Request, body: dict | None = None) -> dict:

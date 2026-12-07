@@ -10,6 +10,9 @@ const S = {
   data: null, settings: null, local: true, readOnly: false,
   view: 'multiview', drawer: null, pending: {}, dl: null, bulkMsg: { text: '', ok: true },
   grid: 'auto',
+  // v1.1.0 — 파일 찾기·일괄 넣기·텔레그램 창
+  pick: { paths: [], channels: [] }, demoMsg: { text: '', ok: true },
+  tg: { open: false, timer: 0 },
 };
 const STORE = { current: '', meta: '', note: '' };
 const canvases = {};   // ch -> [canvas...]
@@ -99,6 +102,7 @@ function buildCells(chs) {
           <span class="title"></span>
           <span class="in-st"></span>
           <span class="role"></span>
+          <button class="cell-demo" data-demo="${ch.ch}" title="이 채널 신호를 실제로 끊긴 것처럼 만듭니다(시험) — 계통도 장애·알람까지 그대로 흐릅니다" aria-label="${ch.badge} 신호 끊기(테스트)">⚡</button>
           ${extra ? '<button class="cell-del" data-del="' + ch.ch + '" title="이 보조 소스 지우기" aria-label="삭제">×</button>' : ''}
         </div>
         <div class="wm" hidden></div>
@@ -139,6 +143,12 @@ function buildCells(chs) {
     if (del) del.addEventListener('click', e => {
       e.stopPropagation();
       removeExtraChannel(ch.ch, ch.badge);
+    });
+    // ⚡ — 이 채널만 신호를 끊어 계통도·알람을 시험한다(카드 클릭=확대와 겹치지 않게 막는다)
+    const demo = $('.cell-demo', el);
+    if (demo) demo.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleDemo(ch.ch);
     });
   }
   strip.hidden = !(plan.strip && chs.length > BASE_COUNT);
@@ -218,9 +228,60 @@ function render() {
     renderNode(ch);
   }
   renderBanner(d.latest_incident);
+  renderDemoBar(d.channels);
   if (S.drawer === 'history') renderHistory();
   renderZoom();
   drawLinks();
+}
+
+/* ---------------- 데모 바 — 신호 강제 끊김 (v1.1.0) ----------------
+   케이블을 뽑은 것과 같게 만든다: 무신호 1초 → 1등급 장애 → 계통도 강조 +
+   판정 → 텔레그램 알람([시험])까지 실제 파이프라인을 그대로 탄다. */
+function renderDemoBar(chs) {
+  const box = $('#demo-chips');
+  if (!box) return;
+  const sig = chs.map(c => `${c.ch}:${c.demo_cut ? 1 : 0}`).join(',');
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.innerHTML = chs.map(c =>
+    `<button class="ds-chip${c.demo_cut ? ' on' : ''}" data-demo="${c.ch}"` +
+    ` title="${escapeAttr(c.badge)} ${escapeAttr(c.title)} — ${c.demo_cut ? '신호 복구' : '신호 끊기(시험)'}">` +
+    `${escapeAttr(c.badge)}${c.demo_cut ? ' 🔄' : ''}</button>`).join('');
+  $$('#demo-chips [data-demo]').forEach(b => b.onclick = () => toggleDemo(+b.dataset.demo));
+}
+
+function showDemoMsg(text, ok) {
+  S.demoMsg = { text, ok: !!ok };
+  const m = $('#demo-msg');
+  if (!m) return;
+  m.className = 'ds-msg' + (ok ? '' : ' err');
+  m.textContent = text;
+}
+
+async function toggleDemo(ch) {
+  const cur = (S.data?.channels || []).find(c => c.ch === ch);
+  await setDemoCut([ch], !(cur && cur.demo_cut));
+}
+
+async function setDemoCut(channels, on) {
+  if (S.readOnly) { showDemoMsg('원격 화면은 읽기 전용입니다 — 조정실 PC에서 시험하세요.', false); return; }
+  showDemoMsg(on ? '신호를 끊는 중…' : '신호를 복구하는 중…', true);
+  try {
+    const r = await fetch('/api/demo-cut', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels, on }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    const s = j.summary || {};
+    showDemoMsg(`${on ? '신호 끊김' : '신호 복구'} · ${s.ok || 0}채널`
+      + (s.fail ? ` · 실패 ${s.fail}` : '')
+      + (on ? ' — 1초 뒤 장애·계통도·알람으로 이어집니다' : ''), j.ok);
+    await fetchState();
+    if (on) setTimeout(() => { if (S.demoMsg.text === $('#demo-msg')?.textContent) showDemoMsg('', true); }, 7000);
+  } catch (e) {
+    showDemoMsg('시험 요청 실패 — ' + (e && e.message ? e.message : e), false);
+  }
 }
 
 function renderCell(ch) {
@@ -281,6 +342,15 @@ function renderCell(ch) {
   if (segs) {
     for (let i = 0; i < segs.length - 1; i++) segs[i].style.background = segs[i + 1].style.background || TL_COLOR.ok;
     segs[segs.length - 1].style.background = TL_COLOR[ch.status] || TL_COLOR.ok;
+  }
+
+  const dbtn = $('.cell-demo', el);
+  if (dbtn) {
+    dbtn.classList.toggle('on', !!ch.demo_cut);
+    dbtn.textContent = ch.demo_cut ? '🔄' : '⚡';
+    dbtn.title = ch.demo_cut
+      ? `${ch.badge} 신호 복구 — 끊어 둔 신호를 되돌립니다`
+      : `${ch.badge} 신호 끊기(테스트) — 계통도 장애·알람까지 시험`;
   }
 }
 
@@ -1046,10 +1116,34 @@ function renderSettings() {
   const s = S.settings;
   if (!s) { $('#panel-settings').innerHTML = '<p class="note">설정을 불러오는 중…</p>'; return; }
   const tg = s.telegram;
+  const botUser = String(tg.bot_username || '').trim();
+  const botLink = botUser ? `https://t.me/${botUser}` : '';
+  const tgMode = (S.data && S.data.telegram && S.data.telegram.mode) || '';
+  const modeText = tgMode === 'live' ? '실제 발송 중' : tgMode === 'mock' ? '시험 모드 — 실제로 보내지 않습니다' : '꺼짐';
   $('#panel-settings').innerHTML = `
-    <h4>텔레그램 장애 알림</h4>
-    <div class="field"><label>Bot Token</label><input id="tg-token" value="${escapeAttr(tg.bot_token === '***' ? '' : tg.bot_token)}" placeholder="123456:ABC-DEF…"></div>
-    <div class="field"><label>Chat ID</label>
+    <h4>텔레그램 장애 알림
+      <span class="tg-mode ${tgMode}">${modeText}</span>
+      <button class="btn small tg-open" id="tg-open" title="앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">💬 텔레그램 창</button>
+    </h4>
+    <div class="tg-guide">
+      <b>처음 한 번만 하면 됩니다 — 4단계</b>
+      <ol>
+        <li>텔레그램 앱에서 <b>@BotFather</b>를 검색해 대화를 열고 <code>/newbot</code>를 보냅니다.
+          봇 이름을 정하면 <b>Bot Token</b>(예: <code>8123456789:AAH…</code>)이 나옵니다.</li>
+        <li>그 토큰을 아래 <b>봇 토큰</b> 칸에 붙여넣습니다.</li>
+        <li>방금 만든 내 봇 대화방에 들어가 <code>/start</code> 나 아무 메시지나 <b>한 번</b> 보냅니다.
+          ${botLink ? `<a href="${escapeAttr(botLink)}" target="_blank" rel="noopener">@${escapeAttr(botUser)}</a> 방 열기`
+                     : '(토큰을 넣고 자동 연결을 누르면 봇 링크가 여기 표시됩니다)'}</li>
+        <li><b>[🔍 토큰으로 자동 연결]</b>을 누르면 대화방(chat_id)이 자동으로 채워지고 연결이 끝납니다.</li>
+      </ol>
+    </div>
+    <div class="field"><label>봇 토큰 (Bot Token)</label>
+      <input id="tg-token" value="${escapeAttr(tg.bot_token === '***' ? '' : tg.bot_token)}" placeholder="8123456789:AAH…"></div>
+    <div class="inline" style="margin-bottom:9px">
+      <button class="btn primary" id="tg-discover" title="토큰만으로 봇 확인 + 대화방 찾기 + 저장을 한 번에">🔍 토큰으로 자동 연결</button>
+      <span class="msg" id="tg-disc-msg"></span>
+    </div>
+    <div class="field"><label>Chat ID (자동으로 채워집니다 — 직접 넣어도 됩니다)</label>
       <div class="inline"><input id="tg-chat" value="${escapeAttr(tg.chat_id)}" placeholder="-1001234567890">
         <button class="btn small" id="tg-find">최근 메시지에서 조회</button></div>
       <div class="msg" id="tg-msg"></div>
@@ -1093,6 +1187,11 @@ function renderSettings() {
     <div class="inline"><button class="btn small" id="open-report">오늘 일일 리포트</button>
       <button class="btn small" id="open-input">입력 구성(DeckLink)</button></div>`;
   $('#qr-img').src = '/qr.png?t=' + Date.now();
+
+  const openTg = $('#tg-open');
+  if (openTg) openTg.onclick = openTelegram;
+  const disc = $('#tg-discover');
+  if (disc) disc.onclick = discoverTelegram;
 
   $('#tg-save').onclick = async () => {
     const body = { telegram: {
@@ -1240,8 +1339,11 @@ function inputFields(ch) {
   }
   if (p.kind === 'file') {
     return `<div class="in-fields">
-      <input data-in-path="${ch.ch}" value="${escapeAttr(p.path)}" placeholder="예: D:\\SDI_samples\\ch1.mp4 또는 /Users/me/video/ch1.mp4">
-      <span class="in-hint">로컬 영상 파일 경로(MP4/MOV/MKV/TS). 없는 파일은 적용되지 않습니다.</span></div>`;
+      <div class="in-line">
+        <input data-in-path="${ch.ch}" value="${escapeAttr(p.path)}" placeholder="예: D:\\SDI_samples\\ch1.mp4 또는 /Users/me/video/ch1.mp4">
+        <button class="btn small" data-in-pick="${ch.ch}" title="이 PC에서 영상 파일을 찾아 경로를 채웁니다">📁 파일 찾기</button>
+      </div>
+      <span class="in-hint">로컬 영상 파일 경로(MP4/MOV/MKV/TS). 없는 파일은 적용되지 않습니다. 여러 채널에 한꺼번에 넣으려면 위의 <b>로컬 파일 일괄 넣기</b>를 쓰세요.</span></div>`;
   }
   if (p.kind === 'url') {
     return `<div class="in-fields">
@@ -1314,6 +1416,14 @@ function renderInputPanel() {
   }).join('');
 
   const warn = (S.data.channels || []).length ? portWarnings(S.data.channels) : '';
+  const allChs = S.data.channels.map(c => c.ch);
+  const sel = new Set(S.pick.channels.filter(n => allChs.includes(n)));
+  S.pick.channels = Array.from(sel);
+  const pickNames = (S.pick.paths || []).map(p => p.split(/[\\/]/).pop());
+  const pickList = S.pick.paths.length
+    ? `<b>${S.pick.paths.length}개 선택</b> · ` + pickNames.slice(0, 8).map(n => `<em>${escapeAttr(n)}</em>`).join(' · ')
+      + (pickNames.length > 8 ? ` 외 ${pickNames.length - 8}개` : '')
+    : '<em>아직 고른 파일이 없습니다. [파일 찾기(여러 개)]로 고르면 여기에 표시됩니다.</em>';
   p.innerHTML = `<h4>입력 선택 — 채널마다 종류를 고르고 [적용]</h4>
     <div class="bulk" style="margin-top:0">
       <button class="btn small primary" id="in-add-extra">+ 보조 소스 추가 (CH9~)</button>
@@ -1322,6 +1432,26 @@ function renderInputPanel() {
     <p class="note">입력 종류는 <b>테스트 영상 · 로컬 파일 · 유튜브·스트림 URL · SDI 보드</b> 네 가지입니다.
       종류를 고르면 그에 맞는 칸만 나오고, <b>[적용]을 눌러야 실제로 바뀝니다</b>(고르기만 하면 그대로).
       ${ready ? '' : '<b>SDI 보드는 지금 감지되지 않아 선택할 수 없습니다</b>(코드는 그대로 두고 비활성만).'}</p>
+    <div class="pick-box" id="in-pick-box">
+      <div class="pb-head"><b>로컬 파일 일괄 넣기 (테스트)</b>
+        <button class="btn small" id="in-pick-many" title="이 PC의 파일 선택 창을 열어 여러 영상을 한 번에 고릅니다">📁 파일 찾기(여러 개)</button>
+        <span class="msg" id="in-pick-msg"></span></div>
+      <div class="chk-list" id="in-chk">
+        <button class="btn small" id="in-chk-all">전체 선택</button>
+        <button class="btn small" id="in-chk-none">선택 해제</button>
+        ${allChs.map(n => `<label class="${sel.has(n) ? 'on' : ''}"><input type="checkbox" data-bulk-ch="${n}" ${sel.has(n) ? 'checked' : ''}>CH${n}</label>`).join('')}
+      </div>
+      <div class="inline" style="margin-bottom:4px">
+        <select id="in-bulk-mode" aria-label="일괄 넣기 방식">
+          <option value="map" ${S.pick.mode !== 'same' ? 'selected' : ''}>순서대로 — 첫 파일부터 차례로</option>
+          <option value="same" ${S.pick.mode === 'same' ? 'selected' : ''}>동일 소스 — 첫 파일을 모두에</option>
+        </select>
+      </div>
+      <div class="inline">
+        <button class="btn small primary" id="in-bulk-apply">선택 채널에 일괄 적용</button>
+      </div>
+      <div class="pick-file-name" id="in-pick-list">${pickList}</div>
+    </div>
     <div class="field"><label>FFmpeg 경로 (SDI 보드용 · 비우면 자동 탐색)</label>
       <div class="inline"><input id="in-ffmpeg" value="${escapeAttr(S.settings?.decklink?.ffmpeg_path || '')}"
         placeholder="예: /opt/homebrew/bin/ffmpeg">
@@ -1391,6 +1521,28 @@ function renderInputPanel() {
     S.pending[+inp.dataset.inDevname] = Object.assign(pendingOf(+inp.dataset.inDevname), { device: inp.value });
   });
   $$('#panel-input [data-in-apply]').forEach(b => b.onclick = () => applyChannelInput(+b.dataset.inApply));
+  $$('#panel-input [data-in-pick]').forEach(b => b.onclick = () => pickForChannel(+b.dataset.inPick));
+  const pickMany = $('#in-pick-many');
+  if (pickMany) pickMany.onclick = bulkPickFiles;
+  const chkAll = $('#in-chk-all');
+  if (chkAll) chkAll.onclick = () => {
+    S.pick.channels = (S.data?.channels || []).map(c => c.ch);
+    renderInputPanel();
+  };
+  const chkNone = $('#in-chk-none');
+  if (chkNone) chkNone.onclick = () => { S.pick.channels = []; renderInputPanel(); };
+  $$('#in-chk [data-bulk-ch]').forEach(inp => inp.onchange = () => {
+    const n = +inp.dataset.bulkCh;
+    const set = new Set(S.pick.channels);
+    if (inp.checked) set.add(n); else set.delete(n);
+    S.pick.channels = Array.from(set).sort((a, b) => a - b);
+    const lab = inp.closest('label');
+    if (lab) lab.classList.toggle('on', inp.checked);
+  });
+  const bulkMode = $('#in-bulk-mode');
+  if (bulkMode) bulkMode.onchange = () => { S.pick.mode = bulkMode.value; };
+  const bulkApply = $('#in-bulk-apply');
+  if (bulkApply) bulkApply.onclick = bulkApplyFiles;
   $('#in-all-sample').onclick = () => bulkInput({ mode: 'file' });
   $('#in-all-board').onclick = () => bulkBoard();
   $('#in-apply-all').onclick = () => bulkPending();
@@ -1542,6 +1694,105 @@ async function quickSource() {
     ? `${note}8채널 일괄 · ${bulkText(j)}`
     : `${note}CH${j.ch} 적용 완료`;
   await refreshState();
+}
+
+/* ---------------- 파일 찾기 · 일괄 넣기 (v1.1.0) --------------
+   [📁 파일 찾기]는 조정실 PC의 OS 파일 선택 창을 서버에 띄우게 한다(/api/system/pick-file).
+   고른 경로는 채널의 ‘미적용’ 칸에만 넣고, 실제 반영은 [적용] 또는 [선택 채널에 일괄 적용]에서
+   한다 — 찾기만으로 감시 소스가 바뀌지 않게 유지한다. */
+
+function showPickMsg(text, ok) {
+  const m = $('#in-pick-msg');
+  if (!m) return;
+  m.className = 'msg' + (ok ? ' ok' : ' err');
+  m.textContent = text || '';
+}
+
+async function pickFileDialog(opt) {
+  const o = opt || {};
+  try {
+    const r = await fetch('/api/system/pick-file', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ multiple: o.multiple !== false, title: o.title || '',
+        kinds: o.kinds || ['video'] }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, canceled: false, paths: [],
+      error: j.detail || ('파일 선택 창을 열지 못했습니다 (HTTP ' + r.status + ')') };
+    return j;
+  } catch (e) {
+    return { ok: false, canceled: false, paths: [], error: '요청 실패 — 서버 연결을 확인하세요' };
+  }
+}
+
+function baseName(p) { return String(p || '').split(/[\\/]/).pop(); }
+
+async function pickForChannel(ch) {
+  const msg = $('#in-msg-' + ch);
+  if (msg) { msg.className = 'msg'; msg.textContent = '파일 선택 창을 여는 중…'; }
+  const res = await pickFileDialog({ multiple: false, title: `CH${ch}에 넣을 영상 파일` });
+  if (!res.ok) {
+    if (msg) {
+      msg.className = 'msg' + (res.canceled ? '' : ' err');
+      msg.textContent = res.canceled ? '' : (res.error || '파일을 고르지 못했습니다');
+    }
+    return;
+  }
+  S.pending[ch] = Object.assign(pendingOf(ch), { kind: 'file', path: res.path });
+  renderInputPanel();
+  const m2 = $('#in-msg-' + ch);
+  if (m2) {
+    m2.className = 'msg ok';
+    m2.textContent = `파일: ${baseName(res.path)} — [적용]을 누르세요`;
+  }
+}
+
+async function bulkPickFiles() {
+  showPickMsg('파일 선택 창을 여는 중…', true);
+  const res = await pickFileDialog({ multiple: true, title: '여러 채널에 넣을 영상 파일 선택' });
+  if (!res.ok) {
+    showPickMsg(res.canceled ? '' : (res.error || '파일을 고르지 못했습니다'), false);
+    return;
+  }
+  S.pick.paths = res.paths || [];
+  if (S.pick.paths.length > 1) S.pick.mode = 'map';
+  if (!S.pick.channels.length) {
+    const chs = (S.data?.channels || []).map(c => c.ch);
+    S.pick.channels = S.pick.paths.length > 1 ? chs.slice(0, S.pick.paths.length) : chs;
+  }
+  renderInputPanel();
+  showPickMsg(`파일 ${res.count || S.pick.paths.length}개 선택됨`
+    + (res.method ? ` (${res.method})` : '') + ' — 넣을 채널을 고르고 [선택 채널에 일괄 적용]', true);
+}
+
+async function bulkApplyFiles() {
+  const chs = (S.pick.channels || []).slice().sort((a, b) => a - b);
+  if (!S.pick.paths.length) { showPickMsg('먼저 [📁 파일 찾기(여러 개)]로 파일을 고르세요.', false); return; }
+  if (!chs.length) { showPickMsg('파일을 넣을 채널을 먼저 고르세요(전체 선택 또는 CH1~).', false); return; }
+  const mode = S.pick.mode === 'same' ? 'same' : 'map';
+  if (mode === 'map' && S.pick.paths.length < chs.length) {
+    showPickMsg(`파일 ${S.pick.paths.length}개로는 채널 ${chs.length}개를 채울 수 없습니다 — 파일을 더 고르거나 [동일 소스]를 쓰세요.`, false);
+    return;
+  }
+  showPickMsg('일괄 적용 중…', true);
+  try {
+    const r = await fetch('/api/input/bulk-file', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channels: chs, paths: S.pick.paths, mode }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { showPickMsg(j.detail || '일괄 적용 실패', false); return; }
+    const map = (j.mapping || []).map(m => `CH${m.ch}=${baseName(m.path)}`).slice(0, 8).join(', ');
+    const s = j.summary || {};
+    const errs = (j.errors || []).slice(0, 2).map(e =>
+      typeof e === 'string' ? e : `CH${e.ch}: ${e.error}`).join(' / ');
+    const text = `성공 ${s.ok || 0}건${s.fail ? ` · 실패 ${s.fail}건` : ''}`
+      + (map ? ` — ${map}` : '') + (errs ? ` (${errs})` : '');
+    await refreshState();
+    showPickMsg(text, j.ok);
+  } catch (e) {
+    showPickMsg('요청 실패 — 서버 연결을 확인하세요', false);
+  }
 }
 
 /* ---------------- 모달: 클립 재생 / 채널 확대 + 실시간 오디오 ----------------
@@ -1700,10 +1951,41 @@ function closeModal() {
 }
 
 /* ---------------- 보조 소스(CH9~) 추가·삭제 ---------------- */
+function syncAddSourceKind() {
+  const kindEl = $('#as-kind');
+  if (!kindEl) return;
+  const isFile = kindEl.value === 'file';
+  const btn = $('#as-pick'), hint = $('#as-pick-hint'), input = $('#as-path');
+  if (btn) btn.hidden = !isFile;
+  if (hint) hint.hidden = !isFile;
+  if (input) {
+    input.placeholder = isFile
+      ? '예: D:\\SDI_samples\\ch1.mp4 · /Users/me/video/ch1.mp4'
+      : 'https://www.youtube.com/watch?v=… · rtmp://… · https://…/live.m3u8';
+  }
+}
+
+async function pickAddSourceFile() {
+  const msg = $('#as-msg');
+  if (msg) { msg.className = 'msg'; msg.textContent = '파일 선택 창을 여는 중…'; }
+  const res = await pickFileDialog({ multiple: false, title: '보조 소스로 붙일 영상 파일' });
+  if (!res.ok) {
+    if (msg) {
+      msg.className = 'msg' + (res.canceled ? '' : ' err');
+      msg.textContent = res.canceled ? '' : (res.error || '파일을 고르지 못했습니다');
+    }
+    return;
+  }
+  const input = $('#as-path');
+  if (input) input.value = res.path;
+  if (msg) { msg.className = 'msg ok'; msg.textContent = `${baseName(res.path)} — [추가]를 누르세요`; }
+}
+
 function openAddSource() {
   $('#addsrc').hidden = false;
   $('#as-msg').className = 'msg';
   $('#as-msg').textContent = '';
+  syncAddSourceKind();
   setTimeout(() => { try { $('#as-title').focus(); } catch (e) { } }, 30);
 }
 function closeAddSource() { $('#addsrc').hidden = true; }
@@ -1755,6 +2037,172 @@ async function removeExtraChannel(ch, badge) {
     if (S.drawer === 'channels') renderChannelPanel();
   } catch (e) {
     alert('요청 실패 — 서버 연결을 확인하세요.');
+  }
+}
+
+/* ---------------- 텔레그램 창 (v1.1.0) --------------
+   왼쪽: 이 앱이 실제로 보낸 알람 기록(/api/telegram/history 의 sent)
+   오른쪽: 봇이 받은 최근 메시지(getUpdates) — 텔레그램 앱을 열지 않고도 오갔는지 본다. */
+const TGW = { timer: 0, busy: false };
+
+const escapeHtml = s => String(s == null ? '' : s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+async function discoverTelegram() {
+  const m = $('#tg-disc-msg');
+  const token = ($('#tg-token')?.value || '').trim();
+  if (!token) { m.className = 'msg err'; m.textContent = 'Bot Token을 붙여넣으세요'; return; }
+  m.className = 'msg'; m.textContent = '토큰을 확인하고 대화방을 찾는 중…';
+  try {
+    const r = await fetch('/api/telegram/discover', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { m.className = 'msg err'; m.textContent = j.detail || '연결하지 못했습니다'; return; }
+    if (j.ok) {
+      const text = j.message || '연결했습니다.';
+      await loadSettings();
+      renderSettings();
+      fetchState();
+      const m2 = $('#tg-disc-msg');
+      if (m2) { m2.className = 'msg ok'; m2.textContent = text; }
+      const c = $('#tg-chat');
+      if (c && j.chat) c.value = j.chat.chat_id;
+      return;
+    }
+    m.className = 'msg err';
+    if (j.link) {
+      m.innerHTML = escapeHtml(j.message || j.error || '봇 방에 메시지를 보낸 뒤 다시 눌러 주세요')
+        + ` <a href="${escapeAttr(j.link)}" target="_blank" rel="noopener" style="color:#7ec9f0">`
+        + escapeHtml((j.bot && j.bot.username) || j.link) + ' 열기</a>';
+    } else {
+      m.textContent = j.error || j.message || '토큰을 확인하지 못했습니다';
+    }
+  } catch (e) {
+    m.className = 'msg err';
+    m.textContent = '요청 실패 — 서버 연결을 확인하세요';
+  }
+}
+
+function stopTgTimer() {
+  if (TGW.timer) clearInterval(TGW.timer);
+  TGW.timer = 0;
+}
+
+async function openTelegram() {
+  $('#tgwin').hidden = false;
+  $('#scrim').hidden = false;
+  const m = $('#tgwin-msg');
+  m.className = 'msg'; m.textContent = '';
+  await refreshTelegramWindow();
+  stopTgTimer();
+  TGW.timer = setInterval(() => { if (!document.hidden) refreshTelegramWindow(); }, 7000);
+}
+
+function closeTelegram() {
+  $('#tgwin').hidden = true;
+  if (!S.drawer) $('#scrim').hidden = true;
+  stopTgTimer();
+}
+
+function renderTgBot(j) {
+  const bot = j.bot || {};
+  const dot = $('#tgb-dot');
+  const text = $('#tgwin-bot-text');
+  const link = $('#tgwin-bot-link');
+  const ok = !!(bot.username && j.configured);
+  dot.className = 'tgb-dot' + (ok ? ' ok' : (j.mode === 'mock' ? ' mock' : ''));
+  if (bot.username) {
+    text.textContent = `내 봇 @${bot.username}`
+      + (bot.name && bot.name !== bot.username ? ` (${bot.name})` : '')
+      + (j.configured ? ` · 대화방 ${j.settings?.chat_id || ''}` : ' · 대화방 미연결')
+      + ` · ${j.mode === 'live' ? '실제 발송 중' : j.mode === 'mock' ? '시험 모드' : '알림 꺼짐'}`;
+    link.hidden = false;
+    link.href = bot.link || `https://t.me/${bot.username}`;
+    link.textContent = '텔레그램에서 열기';
+  } else {
+    text.textContent = !j.has_token
+      ? 'Bot Token을 넣고 [토큰으로 자동 연결]을 하면 봇 대화가 보입니다.'
+      : j.configured
+        ? `봇이 연결되어 있습니다 · 대화방 ${j.settings?.chat_id || ''} · ${j.mode === 'live' ? '실제 발송 중' : '시험 모드'}`
+        : '토큰은 있지만 대화방이 아직 연결되지 않았습니다 — 설정에서 [토큰으로 자동 연결]을 누르세요.';
+    link.hidden = true;
+  }
+}
+
+function renderTgSent(items) {
+  const box = $('#tg-sent');
+  const n = $('#tg-sent-n');
+  if (n) n.textContent = items.length ? `${items.length}건` : '';
+  if (!items.length) {
+    box.innerHTML = '<div class="empty">아직 보낸 알람이 없습니다.<br>장애가 나면 이곳에 발송 기록(성공·실패·시각)이 남습니다.<br>[테스트 알람 보내기]로 한 번 보내 보세요.</div>';
+    return;
+  }
+  box.innerHTML = items.map(it => {
+    const ok = !!it.ok;
+    const sub = [it.method, it.mock ? '시험(mock)' : '', it.status ? `HTTP ${it.status}` : '',
+      (!ok && it.description) ? it.description : '', it.file ? it.file : '']
+      .filter(Boolean).join(' · ');
+    return `<div class="bub out${ok ? '' : ' fail'}">
+      <div class="bub-top"><b>${escapeHtml(it.kind || '문자')} · ${ok ? '발송' : '실패'}</b>
+        <span>${escapeHtml((it.at || '').slice(5))}</span></div>
+      <div class="bub-tx">${escapeHtml(it.text || '(내용 없음)')}</div>
+      <div class="bub-sub${ok ? '' : ' bad'}">${escapeHtml(sub)}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderTgMessages(items, err) {
+  const box = $('#tg-msgs');
+  const n = $('#tg-msg-n');
+  if (n) n.textContent = items.length ? `${items.length}건` : '';
+  if (!items.length) {
+    box.innerHTML = `<div class="empty">${escapeHtml(err || '받은 메시지가 없습니다.')}
+      ${err ? '' : '봇 대화방에서 <b>/start</b> 나 아무 메시지나 보내면 여기에 나타납니다.'}</div>`;
+    return;
+  }
+  box.innerHTML = items.map(m => `<div class="bub in">
+      <div class="bub-top"><b>${escapeHtml(m.name || m.chat_id)}${m.username ? ' @' + escapeHtml(m.username) : ''}</b>
+        <span>${escapeHtml((m.at || '').slice(5, 16))}</span></div>
+      <div class="bub-tx">${escapeHtml(m.text || '')}</div>
+    </div>`).join('');
+}
+
+async function refreshTelegramWindow() {
+  const msg = $('#tgwin-msg');
+  try {
+    const r = await fetch('/api/telegram/history?limit=40', { cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (msg) { msg.className = 'msg err'; msg.textContent = j.detail || '텔레그램 기록을 볼 수 없습니다'; }
+      return;
+    }
+    renderTgBot(j);
+    renderTgSent(j.sent || []);
+    renderTgMessages(j.messages || [], j.messages_error || '');
+  } catch (e) {
+    if (msg) { msg.className = 'msg err'; msg.textContent = '새로 고치지 못했습니다 — 서버 연결 확인'; }
+  }
+}
+
+async function telegramWindowTest() {
+  const msg = $('#tgwin-msg');
+  msg.className = 'msg'; msg.textContent = '테스트 알람을 보내는 중…';
+  try {
+    const r = await fetch('/api/telegram/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'text' }),
+    });
+    const j = await r.json().catch(() => ({}));
+    const res = j.result || {};
+    msg.className = 'msg' + (res.ok ? ' ok' : ' err');
+    msg.textContent = res.ok
+      ? `보냈습니다 (${j.mode === 'live' ? '실제 텔레그램' : '시험 모드 — 실제로 보내지 않고 기록만'})`
+      : `실패: ${res.error || res.description || '토큰·Chat ID 확인'}`;
+    await refreshTelegramWindow();
+  } catch (e) {
+    msg.className = 'msg err'; msg.textContent = '발송하지 못했습니다 — 서버 연결 확인';
   }
 }
 
@@ -1984,6 +2432,12 @@ function applyRole() {
   if (add) add.hidden = S.readOnly;
   const ed = $('#btn-edit-diagram');
   if (ed) ed.hidden = S.readOnly;
+  /* 데모 신호 끊기 — 조정실 PC에서만(서버도 require_control로 막는다) */
+  ['#demo-all', '#demo-restore'].forEach(sel => {
+    const b = $(sel); if (b) b.hidden = S.readOnly;
+  });
+  const dmsg = $('#demo-msg');
+  if (dmsg && S.readOnly) dmsg.textContent = '';
 }
 
 /* 프로그램 종료 — 서버·수신 스레드까지 끝낸다. 실수 방지를 위해 확인을 먼저 받는다. */
@@ -2029,6 +2483,23 @@ async function boot() {
   $('#btn-history').onclick = () => openDrawer('history');
   $('#btn-settings').onclick = () => openDrawer('settings');
   $('#btn-add-source').onclick = openAddSource;
+  $('#btn-telegram').onclick = openTelegram;
+  $('#demo-all').onclick = () => {
+    if (!S.data) return;
+    setDemoCut(S.data.channels.map(c => c.ch), true);
+  };
+  $('#demo-restore').onclick = () => {
+    const cuts = (S.data && S.data.demo_cuts) || [];
+    setDemoCut(cuts.length ? cuts : (S.data ? S.data.channels.map(c => c.ch) : []), false);
+  };
+  $('#tgwin-close').onclick = closeTelegram;
+  $('#tgwin').onclick = e => { if (e.target.id === 'tgwin') closeTelegram(); };
+  $('#tgwin-refresh').onclick = refreshTelegramWindow;
+  $('#tgwin-test').onclick = telegramWindowTest;
+  $('#tgwin-settings').onclick = () => { closeTelegram(); openDrawer('settings'); };
+  $('#as-kind').onchange = syncAddSourceKind;
+  $('#as-pick').onclick = pickAddSourceFile;
+  syncAddSourceKind();
   $('#grid-pick').onclick = e => {
     const b = e.target.closest('button[data-grid]');
     if (b && b.dataset.grid) setGridMode(b.dataset.grid);
@@ -2097,7 +2568,7 @@ async function boot() {
     if (e.key === 'Escape' && DG.editing && (DG.connect || DG.selNode || DG.selEdge >= 0)) {
       cancelPick(); return;
     }
-    if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); }
+    if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); closeTelegram(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (e.key === '1') setView('multiview');
     if (e.key === '2') setView('diagram');
