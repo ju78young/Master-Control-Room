@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
@@ -335,6 +335,31 @@ ISSUE_HELP = {
     "loudness": "LUFS가 목표에서 허용 편차를 넘음",
     "format": "해상도·프레임레이트가 바뀜",
 }
+# ---------------------------------------------------------------- 감시 화질·부하 모드(v1.1.3)
+# 일반 PC에서 8채널에 1080p 로컬 소스를 넣으면 디코딩·JPEG 전송이 버티지 못해 화면이 끊긴다.
+# 그래서 '감시 화면(프리뷰)'의 최대 높이와 초당 프레임을 모드로 정한다. 원본 규격(포맷 변경
+# 감지 기준)과 분석은 건드리지 않으므로, 480p로 줄여 보여도 입력 포맷이 바뀐 것으로 보지 않는다.
+PREVIEW_PROFILES = {
+    "low": {
+        "key": "low", "label": "저부하 · 권장", "short": "480p",
+        "height": 480, "width": 854, "fps": 15, "quality": 65,
+        "desc": "480p · 15fps — 일반 PC, 8채널 상시 감시에 권장",
+    },
+    "medium": {
+        "key": "medium", "label": "보통", "short": "720p",
+        "height": 720, "width": 1280, "fps": 20, "quality": 72,
+        "desc": "720p · 20fps — 화질과 부하의 균형",
+    },
+    "high": {
+        "key": "high", "label": "고화질 원본", "short": "1080p",
+        "height": 1080, "width": 1920, "fps": 30, "quality": 78,
+        "desc": "1080p · 30fps — 고성능 PC, 정밀 확인용",
+    },
+}
+PREVIEW_PROFILE_ORDER = ["low", "medium", "high"]
+PREVIEW_PROFILE_DEFAULT = "low"
+
+
 # 세부 임계값 입력칸 — 화면이 이 정의로 그대로 그린다.
 ISSUE_FIELDS = {
     "black": [{"k": "luma", "label": "밝기 기준", "unit": "0~255", "min": 0, "max": 120, "step": 1}],
@@ -401,6 +426,8 @@ DEFAULT_SETTINGS = {
     "web": {"host": "0.0.0.0", "port": 8080, "allow_remote_control": False},
     "alerts": {"clip_pre": 10.0, "clip_post": 10.0, "dedupe_seconds": 300,
                "video_fps": 7, "jpeg_quality": 70},
+    # v1.1.3 — 감시 화면 화질·부하 모드(low · medium · high). 기본은 저부하(480p/15fps).
+    "preview": {"profile": PREVIEW_PROFILE_DEFAULT},
     "rules": {
         "black_luma": 16.0, "black_sec": 3.0,
         "freeze_pct": 0.5, "freeze_sec": 2.0,
@@ -625,6 +652,31 @@ class Config:
         self.settings["telegram"] = _deep_merge(self.settings["telegram"], patch)
         save_json(self.settings_file, self.settings)
         return self.settings["telegram"]
+
+    # --- 감시 화면 화질·부하 모드(v1.1.3) ---
+    def preview_profile(self) -> str:
+        """지금 고른 감시 화질·부하 모드 키(low·medium·high)."""
+        key = str((self.settings.get("preview") or {}).get("profile") or "").strip().lower()
+        return key if key in PREVIEW_PROFILES else PREVIEW_PROFILE_DEFAULT
+
+    def preview_profile_spec(self, key: str | None = None) -> dict:
+        """모드 한 벌(최대 높이·목표 fps·JPEG 품질·설명) — 워커가 그대로 읽는다."""
+        k = (key or self.preview_profile() or "").strip().lower()
+        return copy.deepcopy(PREVIEW_PROFILES.get(k) or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT])
+
+    def set_preview_profile(self, key: str) -> dict:
+        """모드 저장 — 모르는 값은 받지 않는다(400). 저장 파일에 바로 쓴다."""
+        k = str(key or "").strip().lower()
+        if k not in PREVIEW_PROFILES:
+            raise ValueError(f"알 수 없는 화질 모드: {key!r} (low·medium·high)")
+        self.settings.setdefault("preview", {})["profile"] = k
+        save_json(self.settings_file, self.settings)
+        return self.preview_profile_spec(k)
+
+    @staticmethod
+    def preview_meta() -> list[dict]:
+        """설정 화면이 그릴 모드 목록 — 순서·이름·스펙·용도 한 줄."""
+        return [copy.deepcopy(PREVIEW_PROFILES[k]) for k in PREVIEW_PROFILE_ORDER]
 
     # --- channels ---
     def channel(self, ch: int) -> dict:
@@ -890,6 +942,10 @@ class Config:
                                 **(merged.get("exclusions") if isinstance(merged.get("exclusions"), dict) else {})}
         if not isinstance(merged.get("channel_rules"), dict):
             merged["channel_rules"] = {}
+        # v1.1.3 — 화질·부하 모드: 모르는 값이면 기본(저부하)으로 맞춘다.
+        prof = merged.get("preview")
+        key = str((prof or {}).get("profile") if isinstance(prof, dict) else prof or "").strip().lower()
+        merged["preview"] = {"profile": key if key in PREVIEW_PROFILES else PREVIEW_PROFILE_DEFAULT}
         return merged
 
     @staticmethod

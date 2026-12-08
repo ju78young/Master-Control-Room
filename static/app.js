@@ -8,6 +8,7 @@ const FAULT_LABEL = { black: '블랙', freeze: '프리즈', nosignal: '무신호
 
 const S = {
   data: null, settings: null, local: true, readOnly: false,
+  previewProfiles: [],
   view: 'multiview', drawer: null, pending: {}, dl: null, bulkMsg: { text: '', ok: true },
   grid: 'auto',
   // v1.1.0 — 파일 찾기·일괄 넣기·텔레그램 창
@@ -1336,7 +1337,35 @@ function renderSettings() {
   const botLink = botUser ? `https://t.me/${botUser}` : '';
   const tgMode = (S.data && S.data.telegram && S.data.telegram.mode) || '';
   const modeText = tgMode === 'live' ? '실제 발송 중' : tgMode === 'mock' ? '시험 모드 — 실제로 보내지 않습니다' : '꺼짐';
+  /* 감시 화면 화질·부하 모드(v1.1.3) — 지금 모드가 맨 위에 보인다 */
+  const pvList = (S.previewProfiles && S.previewProfiles.length) ? S.previewProfiles : [
+    { key: 'low', label: '저부하 · 권장', short: '480p', fps: 15, desc: '480p · 15fps — 일반 PC, 8채널 상시 감시에 권장' },
+    { key: 'medium', label: '보통', short: '720p', fps: 20, desc: '720p · 20fps — 화질과 부하의 균형' },
+    { key: 'high', label: '고화질 원본', short: '1080p', fps: 30, desc: '1080p · 30fps — 고성능 PC, 정밀 확인용' }];
+  const pvKey = (s.preview && s.preview.profile) || 'low';
+  const pvCur = pvList.find(p => p.key === pvKey) || pvList[0];
+  const pvNow = `${pvCur.short} · ${pvCur.fps}fps`;
+  const pvCards = pvList.map(p => `
+      <label class="pv-card${p.key === pvKey ? ' on' : ''}" data-pv="${escapeAttr(p.key)}"
+             title="${escapeAttr(p.desc)}">
+        <input type="radio" name="pv" value="${escapeAttr(p.key)}"${p.key === pvKey ? ' checked' : ''}>
+        <span class="pv-t"><b>${escapeAttr(p.label)}</b><em>${escapeAttr(p.short)} · ${p.fps}fps</em></span>
+        <span class="pv-d">${escapeAttr(p.desc)}</span>
+      </label>`).join('');
   $('#panel-settings').innerHTML = `
+    <h4>감시 화면 화질·부하
+      <span class="pv-now" id="pv-now">${escapeAttr(pvNow)}</span>
+    </h4>
+    <p class="note">8채널을 한 화면에 받는 <b>감시 화면</b>의 해상도·초당 프레임입니다.
+      원본 영상과 장애 판정 기준은 그대로라서, 화면이 끊기면 <b>저부하</b>로 내리면 됩니다.</p>
+    <div class="pv-wrap" id="pv-wrap" role="radiogroup" aria-label="감시 화면 화질·부하 모드">
+      ${pvCards}
+    </div>
+    <div class="inline" style="margin:8px 0 4px">
+      <button class="btn primary" id="pv-save">이 모드로 적용</button>
+      <span class="msg" id="pv-msg"></span>
+    </div>
+
     <h4>텔레그램 장애 알림
       <span class="tg-mode ${tgMode}">${modeText}</span>
       <button class="btn small tg-open" id="tg-open" title="앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">💬 텔레그램 창</button>
@@ -1406,6 +1435,40 @@ function renderSettings() {
 
   const openTg = $('#tg-open');
   if (openTg) openTg.onclick = openTelegram;
+  const pvSave = $('#pv-save');
+  if (pvSave) {
+    $$('#pv-wrap .pv-card').forEach(el => el.onclick = () => {
+      $$('#pv-wrap .pv-card').forEach(o => o.classList.toggle('on', o === el));
+    });
+    pvSave.onclick = async () => {
+      const sel = $('#pv-wrap input[name="pv"]:checked');
+      const key = sel ? sel.value : pvKey;
+      const m = $('#pv-msg');
+      m.className = 'msg'; m.textContent = '적용 중…';
+      try {
+        const r = await fetch('/api/settings', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ preview: { profile: key } }),
+        });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          m.className = 'msg err';
+          m.textContent = j.detail || '적용하지 못했습니다.';
+          return;
+        }
+        await loadSettings();
+        renderSettings();
+        const mm = $('#pv-msg');
+        if (mm) {
+          const n = ((j.preview && j.preview.applied) || []).length;
+          mm.className = 'msg ok';
+          mm.textContent = `적용했습니다 — 실행 중인 ${n}개 채널에 바로 반영.`;
+        }
+      } catch (e) {
+        m.className = 'msg err'; m.textContent = '요청 실패 — 서버 연결을 확인하세요.';
+      }
+    };
+  }
   const disc = $('#tg-discover');
   if (disc) disc.onclick = discoverTelegram;
 
@@ -2654,6 +2717,7 @@ async function loadSettings() {
     S.settings = j.settings; S.local = j.local;
     S.issueMeta = j.issue_items || [];
     S.exclFields = j.exclusion_fields || [];
+    S.previewProfiles = j.preview_profiles || [];
     S.readOnly = !j.local || new URLSearchParams(location.search).get('view') === 'remote';
     const st = j.storage || {};
     STORE.current = st.current || '';

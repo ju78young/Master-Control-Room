@@ -637,6 +637,22 @@ class MonitorEngine:
                    "errors": errors})
         return {"ok": not errors, "applied": applied, "errors": errors}
 
+    def apply_preview_profile(self) -> dict:
+        """화질·부하 모드 저장 직후 — 실행 중인 모든 채널에 바로 반영한다(소스 재연결 없음)."""
+        applied: list[int] = []
+        errors: list[dict] = []
+        prof = self.config.preview_profile_spec()
+        for ch, w in list(self.workers.items()):
+            try:
+                w.apply_preview_profile()
+                applied.append(ch)
+            except Exception as exc:                 # noqa: BLE001 — 한 채널 실패가 나머지를 막지 않게
+                errors.append({"ch": ch, "error": str(exc)[:200]})
+        self._log({"event": "preview_profile_applied", "profile": prof.get("key"),
+                   "channels": applied, "errors": errors})
+        return {"ok": not errors, "applied": applied, "errors": errors,
+                "profile": prof}
+
     def set_fault(self, ch: int, kind: str, on: bool) -> dict:
         w = self.workers.get(ch)
         if not w:

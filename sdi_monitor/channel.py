@@ -17,6 +17,7 @@ from .analysis import (AudioAnalyzer, FrameAnalyzer, Rules, evaluate, gray_tone_
                        status_of)
 from . import sources
 from .audio import AudioHub
+from .config import PREVIEW_PROFILES, PREVIEW_PROFILE_DEFAULT
 from .recorder import FrameRing
 
 FAULT_KINDS = {
@@ -56,6 +57,8 @@ class ChannelWorker(threading.Thread):
         # v1.1.2 — 항목별 기준·등급과 채널별 제외는 설정에서 바로 읽는다(저장 즉시 apply_settings).
         self.issue_cfg = config.issue_items()
         self.ch_exclude = list(config.channel_rules(self.ch).get("exclude") or [])
+        # v1.1.3 — 감시 화면 화질·부하 모드(프리뷰 최대 높이·목표 fps)
+        self._profile = self._read_profile()
         self.test_pattern = False
         self.gray_tone: dict = {}
         # 포맷(해상도·프레임레이트) 변경 감지 — 첫 프레임 포맷을 기준으로 잡는다.
@@ -115,7 +118,27 @@ class ChannelWorker(threading.Thread):
         self._last_jpeg = 0.0
         self._last_analysis = 0.0
         self._last_history = 0.0
-        self.stats: dict = {}
+        self.stats: dict = {"frames": 0, "skipped": 0, "jpeg": 0, "analysis": 0,
+                            "resized": 0}
+        self._profile_gen = 0
+
+    # ---------- 감시 화질·부하 모드(v1.1.3) ----------
+    def _read_profile(self) -> dict:
+        """설정의 화질 모드 → 워커가 쓰는 한 벌(최대 높이·fps·JPEG 품질)."""
+        try:
+            return dict(self.config.preview_profile_spec())
+        except Exception:                     # 설정 객체가 단순한 시험용일 때
+            return dict(PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT])
+
+    def apply_preview_profile(self) -> dict:
+        """화질 모드 변경 — 소스를 다시 열지 않고 바로 갈아 끼운다(480p↔1080p)."""
+        self._profile = self._read_profile()
+        self._profile_gen += 1                # 파일 루프가 건너뛰기 수를 다시 계산한다
+        self._last_jpeg = 0.0                 # 새 모드로 곧바로 한 장 내보낸다
+        if self.mode == "decklink":
+            # DeckLink는 FFmpeg 출력 크기를 열 때 정한다 — 새 모드 규격으로 다시 연다.
+            self._reload_video.set()
+        return dict(self._profile)
 
     # ---------- 제어 ----------
     def stop(self) -> None:
@@ -168,6 +191,7 @@ class ChannelWorker(threading.Thread):
         self.audio_analyzer.rules = self.rules
         self.issue_cfg = self.config.issue_items()
         self.ch_exclude = list(self.config.channel_rules(self.ch).get("exclude") or [])
+        self._profile = self._read_profile()
         self._refresh_issues()
 
     def _reset_after_switch(self) -> None:
@@ -332,13 +356,27 @@ class ChannelWorker(threading.Thread):
         if not (1 < fps <= 120):
             fps = 15.0
         self.fps = float(fps)
+        # v1.1.3 — 원본 fps가 모드 목표보다 높으면 매 프레임을 풀 디코딩/전송하지 않는다.
+        # 남는 프레임은 grab()으로 건너뛰고 필요한 시점만 read()하므로 1배속 재생은 그대로다.
+        skip = self._skip_frames()
+        step = (skip + 1) / self.fps
+        self.stats["skipped_frames"] = skip
+        self.stats["target_fps"] = round(1.0 / step, 2)
         self.stream_start = time.time()
         self.position = 0.0
         next_t = time.monotonic()
         fails = 0
+        gen = self._profile_gen
         try:
             while not self._stop_evt.is_set() and not self._reload_video.is_set():
-                ok, frame = cap.read()
+                if self._profile_gen != gen:
+                    # 실행 중 모드가 바뀌면 건너뛰기 수를 다시 계산한다(1배속은 그대로).
+                    gen = self._profile_gen
+                    skip = self._skip_frames()
+                    step = (skip + 1) / self.fps
+                    self.stats["skipped_frames"] = skip
+                    self.stats["target_fps"] = round(1.0 / step, 2)
+                ok, frame = self._read_frame(cap, skip)
                 if not ok:
                     fails += 1
                     if remote:
@@ -364,10 +402,10 @@ class ChannelWorker(threading.Thread):
                 now = time.monotonic()
                 if next_t > now:
                     time.sleep(min(next_t - now, 0.25))
-                next_t += 1.0 / self.fps
+                next_t += step
                 if next_t < now - 0.5:
-                    next_t = now + 1.0 / self.fps
-                self.position += 1.0 / self.fps
+                    next_t = now + step
+                self.position += step
                 self._process(frame, time.time())
         except Exception as exc:  # 수신 스레드는 어떤 경우에도 죽지 않는다
             self.error = f"수신 오류: {exc}"[:120]
@@ -377,6 +415,52 @@ class ChannelWorker(threading.Thread):
         if remote and not self._stop_evt.is_set() and not self._reload_video.is_set():
             self._retry_remote_source()
             self._sleep_or_stop(self._reconnect_delay)
+
+    # ---------- 프레임 건너뛰기· 프리뷰 축소 (v1.1.3) ----------
+    def _skip_frames(self) -> int:
+        """원본 fps 대비 모드 목표 fps만큼 건너뛸 프레임 수.
+
+        60fps 원본 · 15fps 모드 → 매 표본마다 3개 grab 후 1개 read(1/4 디코딩·전송).
+        목표가 원본보다 높거나 같으면 0 — 지금까지와 똑같이 모든 프레임을 처리한다.
+        """
+        prof = self._profile or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT]
+        try:
+            target = float(prof.get("fps") or 0)
+            src = float(self.fps or 0)
+        except (TypeError, ValueError):
+            return 0
+        if target <= 0 or src <= target * 1.1:
+            return 0
+        return max(0, int(round(src / target)) - 1)
+
+    def _read_frame(self, cap, skip: int) -> tuple[bool, Optional[np.ndarray]]:
+        """필요한 프레임만 꺼낸다 — 사이 프레임은 grab()으로 버린다(디코딩만, 색변환·복사 없음)."""
+        for _ in range(max(0, int(skip))):
+            if not cap.grab():
+                return False, None
+            self.stats["skipped"] = int(self.stats.get("skipped", 0)) + 1
+        ok, frame = cap.read()
+        return bool(ok), frame
+
+    def _preview_frame(self, frame: np.ndarray) -> np.ndarray:
+        """프리뷰(감시 화면)용 축소 — 모드 최대 높이보다 큰 프레임만 비율 유지로 줄인다.
+
+        원본 프레임(self.frame·분석의 블록 측정)은 그대로 두므로, 480p로 보여도
+        입력 포맷(해상도·fps)이 바뀐 것으로 오탐하지 않는다.
+        """
+        prof = self._profile or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT]
+        try:
+            max_h = int(prof.get("height") or 0)
+        except (TypeError, ValueError):
+            max_h = 0
+        h, w = frame.shape[:2]
+        if max_h <= 0 or h <= max_h:
+            return frame
+        nw = max(2, int(round(w * max_h / float(h) / 2.0)) * 2)
+        self.stats["resized"] = int(self.stats.get("resized", 0)) + 1
+        # INTER_AREA는 품질이 좋지만 1080p→480p에서 LINEAR의 9배쯤 든다. 감시 화면은
+        # 8채널을 초당 15~30장 보내는 쪽이 목적이므로 빠른 보간을 쓴다(v1.1.3).
+        return cv2.resize(frame, (nw, max_h), interpolation=cv2.INTER_LINEAR)
 
     def _placeholder(self, line1: str, line2: str = "") -> None:
         """입력이 없을 때 화면에 띄우는 안내 프레임(수신 영상이 아님)."""
@@ -411,11 +495,21 @@ class ChannelWorker(threading.Thread):
             self._placeholder("FFMPEG NOT FOUND", "install ffmpeg with decklink")
             time.sleep(2)
             return
+        # v1.1.3 — 화질 모드가 설정된 출력(640×360)보다 낮으면 그 높이로 미리 줄여 받는다
+        # (ffmpeg 단에서 줄이면 디코딩·전송 부하가 그만큼 줄어든다).
+        dl_w = int(dls.get("width", 640) or 640)
+        dl_h = int(dls.get("height", 360) or 360)
+        dl_fps = float(dls.get("fps", 15) or 15)
+        prof = self._profile or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT]
+        if dl_h > int(prof.get("height") or dl_h):
+            dl_h = int(prof["height"])
+            dl_w = max(2, int(round(dl_h * 16 / 9 / 2.0)) * 2)
+        dl_fps = min(dl_fps, float(prof.get("fps") or dl_fps)) if dl_fps > 0 else 15.0
         live = DeckLinkLive(
             self.device, self.format_code, on_video=self._on_dl_video,
             on_audio=self._on_dl_audio,
-            width=int(dls.get("width", 640)), height=int(dls.get("height", 360)),
-            fps=float(dls.get("fps", 15)), ffmpeg_path=ffmpeg,
+            width=dl_w, height=dl_h,
+            fps=dl_fps, ffmpeg_path=ffmpeg,
         )
         if not live.start():
             self.error = live.error or "DeckLink 시작 실패"
@@ -487,19 +581,33 @@ class ChannelWorker(threading.Thread):
                 pass
 
         self.frame = frame
-        if ts - self._last_jpeg >= 1.0 / max(self.config.settings["alerts"].get("video_fps", 7), 1):
-            q = int(self.config.settings["alerts"].get("jpeg_quality", 70))
-            ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), q])
+        self.stats["frames"] = int(self.stats.get("frames", 0)) + 1
+        # 프리뷰(감시 화면) 프레임 — 모드 최대 높이로만 줄이고, 포맷 기준·분석은 원본대로 둔다.
+        preview = self._preview_frame(frame)
+        prof = self._profile or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT]
+        try:
+            preview_fps = float(prof.get("fps") or 15)
+        except (TypeError, ValueError):
+            preview_fps = 15.0
+        if ts - self._last_jpeg >= 1.0 / max(preview_fps, 1.0):
+            try:
+                q = int(prof.get("quality") or self.config.settings["alerts"].get("jpeg_quality", 70))
+            except (TypeError, ValueError):
+                q = 70
+            ok, buf = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), q])
             if ok:
                 self.jpeg = buf.tobytes()
                 self.jpeg_ts = ts
                 self.ring.add(ts, self.jpeg)
+                self.stats["jpeg"] = int(self.stats.get("jpeg", 0)) + 1
             self._last_jpeg = ts
 
         if ts - self._last_analysis >= 1.0 / self.rules.analyze_fps:
             # 강제 무신호 중에는 화면만 유지하고 화면 분석은 하지 않는다.
             if not forced_nosignal:
-                self.frame_meas = self.analyzer.update(frame, ts)
+                # 축소된 프리뷰로 판정하되, 블록 깨짐(8×8 경계)은 원본 해상도에서 잰다.
+                self.frame_meas = self.analyzer.update(preview, ts, native=frame)
+                self.stats["analysis"] = int(self.stats.get("analysis", 0)) + 1
             self._last_analysis = ts
             if ts - self._last_history >= 0.5 and self.audio_meas.get("l_db", -120) > -119:
                 self.history.append((ts, self.audio_meas.get("l_db", -120),

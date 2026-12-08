@@ -114,7 +114,14 @@ class FrameAnalyzer:
         self._art_hist: deque[float] = deque(maxlen=40)
         self.frames = 0
 
-    def update(self, frame: np.ndarray, ts: float, black: bool = False) -> dict:
+    def update(self, frame: np.ndarray, ts: float, black: bool = False,
+               native: Optional[np.ndarray] = None) -> dict:
+        """한 프레임 판정. `native`를 주면 블록 깨짐은 그 원본 프레임에서 잰다.
+
+        v1.1.3 — 감시 화면은 480p로 줄여 보내도, 블록 노이즈(8×8 경계)는 축소하면
+        뭉개져 보이지 않으므로 원본에서 잰다. 나머지(휘도·차분·편차·채도)는 넘겨받은
+        프레임(프리뷰)을 160×90으로 줄여 재므로 해상도와 무관하게 같은 값을 쓴는다.
+        """
         self.frames += 1
         small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16)
@@ -123,7 +130,8 @@ class FrameAnalyzer:
         smallf = small.astype(np.float32)
         self.sat = float((smallf.max(axis=2) - smallf.min(axis=2)).mean())
         # 블록 깨짐은 원본 해상도에서 잰다 — 축소하면 블록 경계가 뭉개져 보이지 않는다.
-        self.art_ratio = _blockiness(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.int16))
+        art_src = frame if native is None else native
+        self.art_ratio = _blockiness(cv2.cvtColor(art_src, cv2.COLOR_BGR2GRAY).astype(np.int16))
         if self.prev is None:
             diff = 0.0
         else:
@@ -196,16 +204,29 @@ def _blockiness(gray: np.ndarray) -> float:
 
     정상 영상은 경계와 안쪽의 단차가 비슷해 1~2 근처다. 블록이 깨져 8×8 칸이
     서로 다른 단색으로 갈라지면 경계 단차만 커져 값이 크게 올라간다(10 이상).
+
+    v1.1.3 — 1080p 8채널에서도 부담이 없도록 계산을 가볍게 바꿨다(결과는 같다):
+    float32 변환과 큰 배열 복사(np.delete)를 없애고, 안쪽 단차는 열·행 합계의
+    차이로 구해 같은 평균을 낸다.
     """
     g = np.asarray(gray)
     if g.ndim != 2 or g.shape[0] < 16 or g.shape[1] < 16:
         return 1.0
-    g = g.astype(np.float32)
-    h = np.abs(np.diff(g, axis=1))
-    v = np.abs(np.diff(g, axis=0))
-    edge = float(h[:, 7::8].mean()) + float(v[7::8, :].mean())
-    inner = float(np.delete(h, np.s_[7::8], axis=1).mean()) + \
-        float(np.delete(v, np.s_[7::8], axis=0).mean())
+    gi = g.astype(np.int16)
+    dh = np.abs(np.diff(gi, axis=1))             # (h, w-1) 가로 단차
+    dv = np.abs(np.diff(gi, axis=0))             # (h-1, w) 세로 단차
+    if dh.size == 0 or dv.size == 0:
+        return 1.0
+    edge = float(dh[:, 7::8].mean()) + float(dv[7::8, :].mean())
+    col_sum = dh.sum(axis=0, dtype=np.float64)
+    row_sum = dv.sum(axis=1, dtype=np.float64)
+    n_cols = len(range(7, dh.shape[1], 8))
+    n_rows = len(range(7, dv.shape[0], 8))
+    inner_h_n = max(dh.shape[0] * (dh.shape[1] - n_cols), 1)
+    inner_v_n = max(dv.shape[1] * (dv.shape[0] - n_rows), 1)
+    # 가로·세로 ‘안쪽’ 평균을 각각 구해 더한다(경계 열·행만 빼고 계산).
+    inner = ((float(col_sum.sum()) - float(col_sum[7::8].sum())) / inner_h_n
+             + (float(row_sum.sum()) - float(row_sum[7::8].sum())) / inner_v_n)
     if inner <= 1e-6:
         return 1.0 if edge <= 1e-6 else 99.0
     return edge / inner

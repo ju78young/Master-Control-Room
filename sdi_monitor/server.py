@@ -214,6 +214,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "input_kinds": INPUT_KINDS,
                 "issue_items": Config.issue_meta(), "issue_order": ISSUE_ORDER,
                 "exclusion_fields": EXCLUSION_FIELDS,
+                "preview_profiles": Config.preview_meta(),
+                "preview_profile": config.preview_profile(),
                 "local": _is_local(request), "version": VERSION, "web_url": engine.web_url(),
                 "storage": storage_info(),
                 "pick_file": {"available": bool(pick_ok), "hint": pick_hint},
@@ -233,6 +235,21 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         issue_patch = {k: body.pop(k) for k in ("issues", "exclusions", "channel_rules")
                        if isinstance(body.get(k), dict)}
         result: dict = {}
+        # 화질·부하 모드 — 모르는 값이면 400이고 기존 값을 그대로 둔다(원자적).
+        preview_key = None
+        if "preview" in body:
+            prof_patch = body.pop("preview")
+            if not isinstance(prof_patch, dict):
+                raise HTTPException(400, "preview는 {\"profile\": \"low|medium|high\"} 형식입니다")
+            preview_key = prof_patch.get("profile")
+        elif "preview_profile" in body:
+            preview_key = body.pop("preview_profile")
+        if preview_key is not None:
+            try:
+                config.set_preview_profile(preview_key)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            result["preview"] = engine.apply_preview_profile()
         if issue_patch:
             try:
                 config.set_issue_settings(issue_patch)
