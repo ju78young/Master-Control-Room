@@ -13,7 +13,8 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from .analysis import AudioAnalyzer, FrameAnalyzer, Rules, evaluate, status_of
+from .analysis import (AudioAnalyzer, FrameAnalyzer, Rules, evaluate, gray_tone_state,
+                       status_of)
 from . import sources
 from .audio import AudioHub
 from .recorder import FrameRing
@@ -52,6 +53,15 @@ class ChannelWorker(threading.Thread):
             clip=audio_rules.get("clip", False),
         )
         self.rules = rules
+        # v1.1.2 — 항목별 기준·등급과 채널별 제외는 설정에서 바로 읽는다(저장 즉시 apply_settings).
+        self.issue_cfg = config.issue_items()
+        self.ch_exclude = list(config.channel_rules(self.ch).get("exclude") or [])
+        self.test_pattern = False
+        self.gray_tone: dict = {}
+        # 포맷(해상도·프레임레이트) 변경 감지 — 첫 프레임 포맷을 기준으로 잡는다.
+        self._fmt_ref: Optional[tuple] = None
+        self._fmt_since: Optional[float] = None
+        self._fmt_detail = ""
 
         ring_sec = config.settings["alerts"]["clip_pre"] + config.settings["alerts"]["clip_post"] + 6
         self.ring = FrameRing(ring_sec)
@@ -140,8 +150,24 @@ class ChannelWorker(threading.Thread):
         self._frames_ok = False
         self._watchdog_dead = False
         self.error = ""
+        # 포맷 변경 감지 기준 — 새 입력으로 바꾸면 그 입력의 첫 포맷을 기준으로 다시 잡는다.
+        self._fmt_ref: Optional[tuple] = None
+        self._fmt_since: Optional[float] = None
+        self._fmt_detail = ""
         self.frame_meas = {}
         self.audio_meas = {}
+        self._refresh_issues()
+
+    def apply_settings(self) -> None:
+        """설정 화면에서 저장한 장애 기준·제외 규칙을 실행 중인 워커에 바로 반영한다.
+
+        소스를 다시 열지 않고 임계값·지속 시간·등급만 갈아 끼운다(감시가 끊기지 않는다).
+        """
+        self.rules = Rules.from_dict(self.config.rules())
+        self.analyzer.rules = self.rules
+        self.audio_analyzer.rules = self.rules
+        self.issue_cfg = self.config.issue_items()
+        self.ch_exclude = list(self.config.channel_rules(self.ch).get("exclude") or [])
         self._refresh_issues()
 
     def _reset_after_switch(self) -> None:
@@ -432,6 +458,19 @@ class ChannelWorker(threading.Thread):
             self._watchdog_dead = False
             self.error = ""
 
+        # --- 포맷(해상도·프레임레이트) 변경 ---
+        fmt = (int(frame.shape[0]), int(frame.shape[1]), round(float(self.fps), 1))
+        if self._fmt_ref is None:
+            self._fmt_ref = fmt
+        elif fmt != self._fmt_ref:
+            if self._fmt_since is None:
+                self._fmt_since = ts
+                self._fmt_detail = (f"{self._fmt_ref[1]}×{self._fmt_ref[0]} "
+                                    f"{self._fmt_ref[2]:g}fps → {fmt[1]}×{fmt[0]} {fmt[2]:g}fps")
+        else:
+            self._fmt_since = None
+            self._fmt_detail = ""
+
         # --- 강제 장애 주입 ---
         forced_nosignal = "nosignal" in self.faults
         if "black" in self.faults:
@@ -559,10 +598,21 @@ class ChannelWorker(threading.Thread):
                              and "nosignal" not in self.faults and not no_signal)
             fm = dict(self.frame_meas)
             fm["nosignal_sec"] = round(since, 2)
+            if getattr(self, "_fmt_since", None) is not None:
+                fm["format_change"] = True
+                fm["format_sec"] = round(max(0.0, now - self._fmt_since), 2)
+                fm["format_detail"] = self._fmt_detail
             region_kind = "subtitle" if self.cfg.get("subtitle_region") else None
+            # 그레이 화면 + 지속 톤 = 정상 테스트 패턴(장애로 보지 않는다).
+            self.gray_tone = gray_tone_state(fm, self.audio_meas, self.config.exclusions())
+            fresh = bool(self.last_frame_at) and (now - self.last_frame_at) < 1.0
+            self.test_pattern = bool(signal_ok and fresh and self.gray_tone.get("ok"))
             self.issues = evaluate(fm, self.audio_meas, self.rules,
                                    has_region=region_kind, signal_ok=signal_ok,
-                                   audio_available=self.audio_available)
+                                   audio_available=self.audio_available,
+                                   item_cfg=getattr(self, "issue_cfg", None),
+                                   test_pattern=self.test_pattern,
+                                   excluded=getattr(self, "ch_exclude", ()))
             if no_signal and not any(i["type"] == "nosignal" for i in self.issues):
                 # 임계값 설정과 무관하게 1초 이상 미수신은 1등급 무신호로 확정한다.
                 issue = {"type": "nosignal", "label": "무신호", "grade": 1,

@@ -415,8 +415,23 @@ class MonitorEngine:
             return mg >= 2
         return True
 
+    def _alarm_allowed(self, inc: dict) -> bool:
+        """항목별 ‘알림 안 함’·채널별 알림 끄기를 먼저 본다(v1.1.2)."""
+        try:
+            item = (self.config.issue_items().get(inc.get("type")) or {})
+            if not bool(item.get("alarm", True)):
+                return False
+            rules = self.config.channel_rules(inc.get("ch"))
+            if rules.get("alarm_mute"):
+                return False
+            if inc.get("type") in (rules.get("exclude") or []):
+                return False
+        except Exception:
+            return True
+        return True
+
     def _notify_start(self, inc: dict) -> None:
-        if not self._grade_allowed(inc["grade"]):
+        if not self._alarm_allowed(inc) or not self._grade_allowed(inc["grade"]):
             inc["notified"] = "filtered"
             return
         key = (inc["ch"], inc["type"])
@@ -507,6 +522,10 @@ class MonitorEngine:
                 "demo_cut": bool(getattr(w, "demo_cut", False)),
                 "audio_available": w.audio_available,
                 "issues": w.issues,
+                # 그레이 화면 + 지속 톤 = 정상 테스트 패턴(장애 아님)
+                "test_pattern": bool(getattr(w, "test_pattern", False)),
+                "gray_tone": getattr(w, "gray_tone", {}) or {},
+                "excluded": list(getattr(w, "ch_exclude", []) or []),
                 "forced": sorted(w.faults),
                 "metrics": {
                     **(w.frame_meas or {}),
@@ -604,6 +623,20 @@ class MonitorEngine:
             pass
 
     # ---------------- 제어 ----------------
+    def apply_issue_settings(self) -> dict:
+        """장애 기준 저장 직후 — 실행 중인 모든 채널 워커에 새 기준을 바로 반영한다."""
+        applied: list[int] = []
+        errors: list[dict] = []
+        for ch, w in list(self.workers.items()):
+            try:
+                w.apply_settings()
+                applied.append(ch)
+            except Exception as exc:                 # noqa: BLE001 — 한 채널 실패가 나머지를 막지 않게
+                errors.append({"ch": ch, "error": str(exc)[:200]})
+        self._log({"event": "issue_settings_applied", "channels": applied,
+                   "errors": errors})
+        return {"ok": not errors, "applied": applied, "errors": errors}
+
     def set_fault(self, ch: int, kind: str, on: bool) -> dict:
         w = self.workers.get(ch)
         if not w:

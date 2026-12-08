@@ -24,8 +24,9 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from .config import (APP_TITLE, INPUT_KINDS, MAX_CHANNELS, SAMPLES_DIR, STATIC_DIR, STORAGE,
-                     VERSION, Config, open_folder, pointer_path, set_data_dir)
+from .config import (APP_TITLE, EXCLUSION_FIELDS, INPUT_KINDS, ISSUE_ORDER, MAX_CHANNELS,
+                     SAMPLES_DIR, STATIC_DIR, STORAGE, VERSION, Config, open_folder,
+                     pointer_path, set_data_dir)
 from . import diagram, filepick
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
@@ -211,6 +212,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         pick_ok, pick_hint = filepick.available()
         return {"settings": s, "samples": sorted(p.name for p in SAMPLES_DIR.glob("*.mp4")),
                 "input_kinds": INPUT_KINDS,
+                "issue_items": Config.issue_meta(), "issue_order": ISSUE_ORDER,
+                "exclusion_fields": EXCLUSION_FIELDS,
                 "local": _is_local(request), "version": VERSION, "web_url": engine.web_url(),
                 "storage": storage_info(),
                 "pick_file": {"available": bool(pick_ok), "hint": pick_hint},
@@ -219,15 +222,34 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.post("/api/settings")
     def save_settings(request: Request, body: dict) -> dict:
         require_control(request)
+        body = dict(body or {})
         tg_patch = body.get("telegram") or {}
         if tg_patch.get("bot_token") == "***":
             tg_patch.pop("bot_token", None)
         if tg_patch:
             config.set_telegram(tg_patch)
             body = {k: v for k, v in body.items() if k != "telegram"}
+        # 장애 기준·제외 규칙 — 검증에 실패하면 기존 값을 그대로 둔다(원자적).
+        issue_patch = {k: body.pop(k) for k in ("issues", "exclusions", "channel_rules")
+                       if isinstance(body.get(k), dict)}
+        result: dict = {}
+        if issue_patch:
+            try:
+                config.set_issue_settings(issue_patch)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            result["applied"] = engine.apply_issue_settings()
         if body:
             config.update_settings(body)
-        return {"ok": True, "settings": config.settings}
+        return {"ok": True, "settings": config.settings, **result}
+
+    @app.post("/api/settings/issue-defaults")
+    def issue_defaults(request: Request) -> dict:
+        """기본값 복원 — 항목별 기준·제외 규칙을 배포 기본값으로 되돌리고 바로 반영한다."""
+        require_control(request)
+        data = config.reset_issue_settings()
+        applied = engine.apply_issue_settings()
+        return {"ok": True, "applied": applied, **data}
 
     # ---------- 채널 소스·이름 ----------
     @app.post("/api/channels/{ch}/meta")

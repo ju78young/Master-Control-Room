@@ -55,7 +55,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.1</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.2</span>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
@@ -154,6 +154,7 @@
       <button class="dtab" data-panel="input">입력</button>
       <button class="dtab" data-panel="channels">채널</button>
       <button class="dtab" data-panel="history">이력</button>
+      <button class="dtab" data-panel="rules" title="장애 항목별 지속 시간·등급·제외 규칙">장애 기준</button>
       <button class="dtab" data-panel="settings">설정</button>
     </div>
     <button class="x" id="drawer-close" aria-label="닫기">×</button>
@@ -163,6 +164,7 @@
     <section class="panel" id="panel-input"></section>
     <section class="panel" id="panel-channels"></section>
     <section class="panel" id="panel-history"></section>
+    <section class="panel" id="panel-rules"></section>
     <section class="panel" id="panel-settings"></section>
   </div>
 </aside>

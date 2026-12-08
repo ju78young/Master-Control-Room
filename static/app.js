@@ -13,6 +13,8 @@ const S = {
   // v1.1.0 — 파일 찾기·일괄 넣기·텔레그램 창
   pick: { paths: [], channels: [] }, demoMsg: { text: '', ok: true },
   tg: { open: false, timer: 0 },
+  // v1.1.2 — 장애 기준 표(항목 정의·제외 세부 기준)
+  issueMeta: [], exclFields: [], rulesMsg: { text: '', ok: true },
 };
 const STORE = { current: '', meta: '', note: '' };
 const canvases = {};   // ch -> [canvas...]
@@ -305,13 +307,19 @@ function renderCell(ch) {
   role.textContent = ch.role;
   role.className = 'role' + (ch.role === '예비' ? ' spare' : '');
   $('.tc', el).textContent = ch.timecode;
-  $('.st-text', el).textContent = p ? p.label : (ch.status === 'warn' ? '주의' : '정상');
+  const tp = !!ch.test_pattern && !p;      // 그레이+톤 = 정상 테스트 패턴
+  $('.st-text', el).textContent = p ? p.label
+    : (tp ? '테스트 패턴' : (ch.status === 'warn' ? '주의' : '정상'));
 
   const wm = $('.wm', el);
   if (p) {
     wm.hidden = false;
     wm.textContent = (ch.forced && ch.forced.length ? '[시험] ' : '') + p.label;
     wm.className = 'wm' + (p.grade === 2 ? ' amber' : '');
+  } else if (tp) {
+    wm.hidden = false;
+    wm.textContent = '테스트 패턴 (그레이+톤)';
+    wm.className = 'wm ok';
   } else if (!ch.signal) {
     wm.hidden = false; wm.textContent = '신호 대기'; wm.className = 'wm amber';
   } else wm.hidden = true;
@@ -335,7 +343,8 @@ function renderCell(ch) {
     iss.textContent = `${ch.forced && ch.forced.length ? '[시험] ' : ''}${p.label} ${Number(p.sec).toFixed(1)}초 — ${causeFor(ch.ch) || ch.node}`;
   } else {
     iss.className = 'i-issue';
-    iss.textContent = `정상 · ${ch.fps}p · ${ch.source || '소스 없음'}`;
+    iss.textContent = (tp ? '정상 · 테스트 패턴(그레이+톤)' : '정상')
+      + ` · ${ch.fps}p · ${ch.source || '소스 없음'}`;
   }
 
   const segs = timelines[ch.ch];
@@ -389,7 +398,7 @@ function renderNode(ch) {
   $('.node-sub', nd).textContent = ch.sub;
   const st = $('.node-state', nd);
   const head = p ? `${p.label} ${Number(p.sec).toFixed(1)}초`
-    : (ch.status === 'warn' ? '주의' : '정상');
+    : (ch.test_pattern ? '테스트 패턴' : (ch.status === 'warn' ? '주의' : '정상'));
   st.textContent = `${head} · ${(ch.timecode || '').slice(0, 8)}`
     + (ch.source ? ` · ${ch.source}` : ' · 소스 없음');
   st.className = 'node-state ' + ch.status;
@@ -989,12 +998,15 @@ function closeDrawer() {
 }
 function switchPanel(p) {
   S.drawer = p;
+  // 장애 기준 표는 칸이 많아 드로어를 넓게 연다(폰에서는 그대로 전체 폭).
+  document.body.classList.toggle('rules-wide', p === 'rules');
   $$('.panel').forEach(x => x.classList.toggle('on', x.id === 'panel-' + p));
   $$('.dtab').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
   if (p === 'fault') renderFaultPanel();
   if (p === 'input') { renderInputPanel(); if (!S.dl) scanDecklink(); }
   if (p === 'channels') renderChannelPanel();
   if (p === 'history') renderHistory();
+  if (p === 'rules') renderRules();
   if (p === 'settings') renderSettings();
 }
 
@@ -1110,6 +1122,210 @@ function renderHistory() {
     const inc = incs.find(i => i.id === a.dataset.clip);
     if (inc) openClip(inc);
   });
+}
+
+/* ---------------- 장애 기준 (v1.1.2) --------------
+   사용자가 “몇 초 이상이면 1등급/2등급인지”를 항목별로 정하고, 그레이+톤 같은
+   정상 화면은 장애로 보지 않게 제외 규칙을 둔다. 저장하면 실행 중인 채널에 바로 반영된다. */
+const GRADE_TEXT = { 1: '1등급', 2: '2등급', 0: '경고' };
+let ruleSaveTimer = 0;
+
+function readRulesFromDom() {
+  const issues = {}, exclusions = {}, channel_rules = {};
+  $$('#panel-rules [data-key]').forEach(el => {
+    const o = {
+      enabled: $('[data-on]', el).checked,
+      grade: Number($('[data-grade]', el).value),
+      alarm: $('[data-alarm]', el).checked,
+    };
+    const sec = $('[data-sec]', el);
+    if (sec) o.sec = Number(sec.value);
+    $$('[data-f]', el).forEach(i => { o[i.dataset.f] = Number(i.value); });
+    issues[el.dataset.key] = o;
+  });
+  const gt = $('#ex-gray-tone');
+  if (gt) exclusions.ignore_gray_tone = gt.checked;
+  $$('#panel-rules [data-ex]').forEach(i => { exclusions[i.dataset.ex] = Number(i.value); });
+  $$('#panel-rules .rch').forEach(row => {
+    channel_rules[row.dataset.ch] = {
+      exclude: $$('.rchip.on', row).map(b => b.dataset.exKey),
+      alarm_mute: $('[data-mute]', row).checked,
+    };
+  });
+  return { issues, exclusions, channel_rules };
+}
+
+function renderRuleSummary(issues) {
+  const box = $('#rule-sum');
+  if (!box) return;
+  const by = { 1: [], 2: [], 0: [] };
+  (S.issueMeta || []).forEach(m => {
+    const v = (issues || {})[m.key] || {};
+    if (!v.enabled) return;
+    const g = Number(v.grade);
+    if (!by[g]) return;
+    const t = m.no_sec ? ' (횟수)' : ` ${Number(v.sec || 0).toFixed(1)}초`;
+    by[g].push(m.label + t);
+  });
+  const line = (g, cls) => `<div class="rsl ${cls}"><b>${GRADE_TEXT[g]}</b>` +
+    `<span>${by[g].length ? by[g].join(' · ') : '없음'}</span></div>`;
+  box.innerHTML = line(1, 'g1') + line(2, 'g2') + line(0, 'g0') +
+    `<div class="rsl info"><b>알림</b><span>텔레그램은 설정한 알림 등급 이상만 발송합니다 — 지금: ${
+      ({ 1: '1등급만', 2: '1·2등급', 3: '경고까지' })[(S.settings?.telegram || {}).min_grade] || '1·2등급'}</span></div>`;
+}
+
+function renderRules() {
+  const box = $('#panel-rules');
+  const s = S.settings;
+  if (!s || !(S.issueMeta || []).length) {
+    box.innerHTML = '<p class="note">설정을 불러오는 중…</p>';
+    return;
+  }
+  const iss = s.issues || {};
+  const ex = s.exclusions || {};
+  const cr = s.channel_rules || {};
+  const rows = S.issueMeta.map(m => {
+    const v = Object.assign({}, m.default, iss[m.key] || {});
+    const secCell = m.no_sec
+      ? '<span class="rna" title="클리핑은 초가 아니라 60초 안 발생 횟수로 판정합니다">횟수 기준</span>'
+      : `<label class="rfld"><span>지속</span><input class="rnum" type="number" data-sec min="0" max="3600" step="0.1" value="${Number(v.sec).toFixed(1)}" aria-label="${m.label} 지속 시간(초)"><em>초 이상</em></label>`;
+    const fields = (m.fields || []).map(f => `
+      <label class="rfld" title="${escapeAttr(f.label)} ${escapeAttr(f.unit)}">
+        <span>${escapeAttr(f.label)}</span>
+        <input class="rnum" type="number" data-f="${f.k}" min="${f.min}" max="${f.max}" step="${f.step}"
+          value="${v[f.k] ?? m.default[f.k] ?? ''}" aria-label="${m.label} ${escapeAttr(f.label)}">
+        <em>${escapeAttr(f.unit)}</em>
+      </label>`).join('');
+    const g = Number(v.grade);
+    return `<div class="rule ${v.enabled ? '' : 'off'}" data-key="${m.key}">
+      <div class="rl-top">
+        <b>${m.label}</b><small>${m.help}</small>
+        <label class="rsw" title="이 항목을 감시할지"><input type="checkbox" data-on ${v.enabled ? 'checked' : ''}> 사용</label>
+      </div>
+      <div class="rl-row">
+        ${secCell}
+        <label class="rfld"><span>등급</span><select data-grade aria-label="${m.label} 등급">
+          <option value="1" ${g === 1 ? 'selected' : ''}>1등급</option>
+          <option value="2" ${g === 2 ? 'selected' : ''}>2등급</option>
+          <option value="0" ${g === 0 ? 'selected' : ''}>경고</option>
+        </select></label>
+        <label class="rsw" title="텔레그램 알림을 보낼지"><input type="checkbox" data-alarm ${v.alarm ? 'checked' : ''}> 알림</label>
+      </div>
+      ${fields ? `<div class="rl-fx">${fields}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  const exFields = (S.exclFields || []).map(f => `
+    <label class="rfld"><span>${escapeAttr(f.label)}</span>
+      <input class="rnum" type="number" data-ex="${f.k}" min="${f.min}" max="${f.max}" step="${f.step}"
+        value="${ex[f.k] ?? ''}" aria-label="${escapeAttr(f.label)}"><em>${escapeAttr(f.unit)}</em></label>`).join('');
+
+  const chRows = (S.data?.channels || []).map(ch => {
+    const cur = cr[String(ch.ch)] || {};
+    const list = cur.exclude || [];
+    return `<div class="rch" data-ch="${ch.ch}">
+      <div class="rch-h"><span class="bd">${ch.badge}</span><b>${escapeAttr(ch.title)}</b>
+        <label class="rch-mute" title="이 채널의 장애는 계속 판정하되 텔레그램 알림만 보내지 않습니다">
+          <input type="checkbox" data-mute ${cur.alarm_mute ? 'checked' : ''}> 알림 끄기</label></div>
+      <div class="rch-chips">${S.issueMeta.map(m =>
+        `<button type="button" class="rchip${list.includes(m.key) ? ' on' : ''}" data-ex-key="${m.key}"
+           title="${m.label} — 이 채널에서는 감시·알람에서 뺍니다">${m.label}</button>`).join('')}</div>
+    </div>`;
+  }).join('');
+
+  box.innerHTML = `
+    <h4>장애 기준 <span class="rsum-cap">항목별 지속 시간(초)·등급·알림</span></h4>
+    <p class="note">측정값이 <b>정한 시간 이상</b> 이어질 때만 장애로 확정합니다. 등급은 <b>1등급(긴급)</b>·
+      <b>2등급(주의)</b>·<b>경고(상태만 표시)</b> 중에서 고르고, 알림을 꺼 두면 기록만 하고 텔레그램은 보내지 않습니다.</p>
+    <div class="rsum" id="rule-sum"></div>
+    <div class="rules-list">${rows}</div>
+
+    <h4 style="margin-top:16px">제외 규칙 — 정상 신호를 장애로 보지 않기</h4>
+    <label class="rgt" title="그레이(회색 단색) 화면에 지속 톤이 함께 나오면 장비 점검용 정파 화면으로 봐 프리즈·화면깨짐·블랙으로 판정하지 않습니다">
+      <input type="checkbox" id="ex-gray-tone" ${ex.ignore_gray_tone ? 'checked' : ''}>
+      <span><b>그레이 화면 + 톤 신호는 정상</b><small>회색 단색 화면에 1kHz 같은 지속 톤이 들어오면 ‘정상(테스트 패턴)’으로 표시하고 장애·알람에서 뺍니다. 톤이 없으면(무음) 그대로 장애로 잡습니다.</small></span>
+    </label>
+    <details class="rex" ${''}>
+      <summary>제외 판정 세부 기준 (그레이 밝기·편차·톤 레벨)</summary>
+      <div class="rflds">${exFields}</div>
+      <p class="note">기본값은 50% 회색(밝기 40~215, 편차 8 이내, 채도 14 이하) + −30~−4dBFS에서 거의 변하지 않는 톤입니다.</p>
+    </details>
+
+    <h4 style="margin-top:16px">채널별 제외 — 예비·보조 채널 정리</h4>
+    <p class="note">항목 칩을 누르면 그 채널에서 그 항목을 <b>감시·알람 모두에서</b> 뺍니다. 알림 끄기는 판정·기록은 그대로 두고 텔레그램만 보내지 않습니다.</p>
+    <div class="rchs">${chRows}</div>
+
+    <div class="inline" style="margin-top:12px">
+      <button class="btn primary" id="rules-save">저장</button>
+      <button class="btn" id="rules-reset" title="항목별 기준·제외 규칙을 배포 기본값으로 되돌립니다">기본값 복원</button>
+      <span class="msg" id="rules-msg"></span>
+    </div>`;
+
+  renderRuleSummary(iss);
+  const msg = $('#rules-msg');
+  if (S.rulesMsg.text) {
+    msg.className = 'msg' + (S.rulesMsg.ok ? '' : ' err');
+    msg.textContent = S.rulesMsg.text;
+  }
+  // 사용 체크를 풀면 그 줄을 흐리게 — 어떤 항목이 꺼져 있는지 한눈에
+  $$('#panel-rules [data-key] [data-on]').forEach(cb => {
+    cb.onchange = () => {
+      cb.closest('[data-key]').classList.toggle('off', !cb.checked);
+      renderRuleSummary(readRulesFromDom().issues);
+    };
+  });
+  $$('#panel-rules [data-key] select, #panel-rules [data-key] input[type=number], #panel-rules [data-ex], #ex-gray-tone')
+    .forEach(el => { el.onchange = () => renderRuleSummary(readRulesFromDom().issues); });
+  $$('#panel-rules .rchip').forEach(b => {
+    b.onclick = () => b.classList.toggle('on');
+  });
+  $('#rules-save').onclick = saveRules;
+  $('#rules-reset').onclick = resetRules;
+}
+
+async function saveRules() {
+  const msg = $('#rules-msg');
+  if (S.readOnly) {
+    msg.className = 'msg err';
+    msg.textContent = '원격 화면은 읽기 전용입니다 — 조정실 PC에서 바꾸세요.';
+    return;
+  }
+  const body = readRulesFromDom();
+  msg.className = 'msg';
+  msg.textContent = '저장하는 중…';
+  try {
+    const r = await fetch('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    S.rulesMsg = { text: '저장했습니다 — 실행 중인 채널에 바로 반영했습니다.', ok: true };
+    await loadSettings();
+    renderRules();
+    await fetchState();
+    clearTimeout(ruleSaveTimer);
+    ruleSaveTimer = setTimeout(() => { S.rulesMsg = { text: '', ok: true }; }, 6000);
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = '저장하지 못했습니다: ' + (e && e.message ? e.message : e);
+  }
+}
+
+async function resetRules() {
+  if (!confirm('장애 기준과 제외 규칙을 배포 기본값으로 되돌릴까요?')) return;
+  const msg = $('#rules-msg');
+  try {
+    const r = await fetch('/api/settings/issue-defaults', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    S.rulesMsg = { text: '기본값으로 되돌렸습니다.', ok: true };
+    await loadSettings();
+    renderRules();
+    await fetchState();
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = '되돌리지 못했습니다: ' + (e && e.message ? e.message : e);
+  }
 }
 
 function renderSettings() {
@@ -2436,6 +2652,8 @@ async function loadSettings() {
   try {
     const j = await (await fetch('/api/settings', { cache: 'no-store' })).json();
     S.settings = j.settings; S.local = j.local;
+    S.issueMeta = j.issue_items || [];
+    S.exclFields = j.exclusion_fields || [];
     S.readOnly = !j.local || new URLSearchParams(location.search).get('view') === 'remote';
     const st = j.storage || {};
     STORE.current = st.current || '';

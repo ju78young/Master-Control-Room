@@ -779,3 +779,55 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   padding:5px 8px;font-size:11px;font-family:inherit;
 }
 .pick-box select:focus{outline:none;border-color:#3d6f92}
+
+/* ---------- 장애 기준 (v1.1.2) — 항목별 지속 시간·등급·알림, 제외 규칙 ---------- */
+.rsum-cap{font-size:10px;font-weight:400;color:var(--dim);margin-left:6px;letter-spacing:0;text-transform:none}
+.rsum{display:grid;gap:5px;margin:0 0 11px}
+.rsl{display:flex;gap:9px;align-items:flex-start;font-size:12px;line-height:1.5;background:#0b1117;
+  border:1px solid #1d2833;border-left:3px solid #3d5a6e;border-radius:5px;padding:7px 9px}
+.rsl b{min-width:46px;color:#9fb0bf;font-size:11.5px}
+.rsl span{color:#c3d3e0;flex:1}
+.rsl.g1{border-left-color:#ff4d4f}.rsl.g1 b{color:#ff9a9b}
+.rsl.g2{border-left-color:#ffc53d}.rsl.g2 b{color:#ffd27a}
+.rsl.g0{border-left-color:#4d6b80}.rsl.g0 b{color:#a9c0d2}
+.rsl.info{border-left-color:#3d78b8}.rsl.info b{color:#8cc4f5}
+.rules-list{display:grid;gap:6px}
+.rule{border:1px solid #1d2833;border-radius:6px;background:#0b1117;padding:8px 9px}
+.rule.off{opacity:.45}
+.rl-top{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
+.rl-top b{font-size:13px;color:#eef5fc}
+.rl-top small{flex:1;font-size:10.5px;color:#7690a4;line-height:1.35;min-width:120px}
+.rl-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:7px}
+.rl-fx{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;padding-top:7px;border-top:1px dashed #1c2833}
+.rfld{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#8ea3b4}
+.rfld em{font-style:normal;color:#5f7385;font-size:10px}
+.rfld select{background:#0b1117;border:1px solid #26333f;color:#eaf4ff;border-radius:3px;
+  padding:3px 4px;font-size:11.5px}
+.rnum{width:64px;background:#060a0e;border:1px solid #26333f;color:#eaf4ff;border-radius:3px;
+  padding:3px 5px;font-size:12px;text-align:right}
+.rsw{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#9fb3c4;white-space:nowrap}
+.rna{font-size:10.5px;color:#6f8192}
+.rgt{display:flex;gap:9px;align-items:flex-start;background:#0b1117;border:1px solid #1d2833;
+  border-radius:6px;padding:9px 10px;font-size:12.5px;color:#dbe7f2;cursor:pointer}
+.rgt input{margin-top:3px;flex:none}
+.rgt b{display:block;font-size:12.5px}
+.rgt small{display:block;margin-top:4px;color:#7e93a5;font-size:10.5px;line-height:1.5}
+details.rex{margin-top:8px;border:1px solid #1d2833;border-radius:6px;background:#0b1117;padding:7px 9px}
+details.rex summary{cursor:pointer;font-size:11px;color:#9fb8cc}
+.rflds{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:7px;margin-top:9px}
+.rchs{display:grid;gap:6px}
+.rch{border:1px solid #1d2833;border-radius:6px;background:#0b1117;padding:7px 9px}
+.rch-h{display:flex;align-items:center;gap:7px;font-size:12px;color:#dfe9f3}
+.rch-h b{font-weight:600}
+.rch-h .bd{font-size:9.5px;font-weight:700;color:#0b0e11;background:#4b6b85;border-radius:3px;padding:1px 4px}
+.rch-mute{margin-left:auto;display:flex;align-items:center;gap:4px;font-size:10.5px;color:#93a7b8;white-space:nowrap}
+.rch-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:7px}
+.rchip{font-size:10.5px;color:#8ea3b4;background:#101a23;border:1px solid #24323f;border-radius:11px;
+  padding:3px 9px;cursor:pointer;line-height:1.2}
+.rchip:hover{border-color:#3a5568;color:#cfe2f1}
+.rchip.on{background:#3a1b1d;border-color:#7d3a3d;color:#ffc9ca}
+.wm.ok{background:rgba(16,72,44,.78);border-color:#3ddc84;color:#c9ffdf}
+
+/* 장애 기준 탭은 드로어를 넓게 — 항목 카드가 한눈에 들어오게 */
+body.rules-wide .drawer{width:620px}
+@media (max-width:760px){ body.rules-wide .drawer{width:100%;max-width:100%} }

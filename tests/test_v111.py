@@ -65,7 +65,7 @@ def store(tmp_path, monkeypatch):
 
 # ------------------------------------------------------------------ 1) 버전·포장
 def test_version_bumped_to_1_1_1():
-    assert VERSION == "1.1.1"
+    assert VERSION == "1.1.2"
 
 
 def test_requirements_has_imageio_ffmpeg():
@@ -81,12 +81,12 @@ def test_spec_bundles_imageio_ffmpeg():
     assert m and "imageio_ffmpeg" in m.group(1)
 
 
-def test_packaging_versions_match_1_1_1():
+def test_packaging_versions_match_current():
     vi = (BASE_DIR / "packaging" / "windows" / "version_info.txt").read_text(encoding="utf-8")
     iss = (BASE_DIR / "packaging" / "windows" / "SDI_Monitor.iss").read_text(encoding="utf-8")
-    assert "StringStruct('FileVersion', '1.1.1')" in vi
-    assert "StringStruct('ProductVersion', '1.1.1')" in vi
-    assert '#define MyAppVersion "1.1.1"' in iss
+    assert f"StringStruct('FileVersion', '{VERSION}')" in vi
+    assert f"StringStruct('ProductVersion', '{VERSION}')" in vi
+    assert f'#define MyAppVersion "{VERSION}"' in iss
 
 
 # ------------------------------------------------------------------ 2) FFmpeg 찾기
@@ -287,7 +287,7 @@ def test_api_reports_ffmpeg(store):
     c = TestClient(app)
     j = c.get("/api/system/ffmpeg").json()
     assert set(j) >= {"path", "source", "version", "bundled", "decklink_hint"}
-    assert VERSION == "1.1.1"
+    assert VERSION == "1.1.2"
 
 
 # ------------------------------------------------------------------ 5) DeckLink 안내

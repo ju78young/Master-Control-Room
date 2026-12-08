@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
@@ -313,6 +313,78 @@ def extra_channel_template(ch: int, title: str, kind: str, source: str,
     }
 
 
+# ---------------------------------------------------------------- 장애 기준(v1.1.2)
+# 화면 ‘장애 기준’ 표가 이 순서와 이름을 그대로 쓴다. 항목별로 사용 여부·지속 시간(초)·
+# 등급(1·2·경고)·알림 여부·세부 임계값을 사용자가 직접 정한다.
+ISSUE_ORDER = ["nosignal", "black", "freeze", "artifact", "silence",
+               "subtitle", "clip", "loudness", "format"]
+
+ISSUE_LABELS = {
+    "nosignal": "무신호", "black": "블랙", "freeze": "프리즈",
+    "artifact": "화면깨짐", "silence": "무음", "subtitle": "자막 정지",
+    "clip": "클리핑", "loudness": "라우드니스 이탈", "format": "포맷 변경",
+}
+ISSUE_HELP = {
+    "nosignal": "프레임이 들어오지 않는 상태",
+    "black": "화면 전체가 검정에 가까움",
+    "freeze": "화면이 거의 변하지 않음(정지)",
+    "artifact": "블록 노이즈·깨진 화면",
+    "silence": "오디오 레벨이 기준 아래",
+    "subtitle": "자막 영역이 오래 멈춤",
+    "clip": "소리가 찢어질 만큼 과입력(횟수 기준)",
+    "loudness": "LUFS가 목표에서 허용 편차를 넘음",
+    "format": "해상도·프레임레이트가 바뀜",
+}
+# 세부 임계값 입력칸 — 화면이 이 정의로 그대로 그린다.
+ISSUE_FIELDS = {
+    "black": [{"k": "luma", "label": "밝기 기준", "unit": "0~255", "min": 0, "max": 120, "step": 1}],
+    "freeze": [{"k": "pct", "label": "화면 변화", "unit": "% 미만", "min": 0, "max": 20, "step": 0.1}],
+    "artifact": [{"k": "ratio", "label": "블록 경계", "unit": "배", "min": 1.05, "max": 30.0, "step": 0.1},
+                 {"k": "spike", "label": "평소 대비", "unit": "배", "min": 1.0, "max": 5.0, "step": 0.1}],
+    "silence": [{"k": "dbfs", "label": "무음 기준", "unit": "dBFS", "min": -90, "max": -10, "step": 1}],
+    "clip": [{"k": "dbfs", "label": "클립 기준", "unit": "dBFS", "min": -6, "max": 0, "step": 0.1},
+             {"k": "events", "label": "60초 내", "unit": "회", "min": 1, "max": 20, "step": 1}],
+    "loudness": [{"k": "target", "label": "목표", "unit": "LUFS", "min": -40, "max": -10, "step": 0.5},
+                 {"k": "tol", "label": "허용 편차", "unit": "±LU", "min": 0.5, "max": 10, "step": 0.5}],
+}
+# 지속 시간(초) 입력이 의미 없는 항목 — 화면은 ‘—’로 두고 설명을 붙인다.
+ISSUE_NO_SEC = ("clip",)
+
+ISSUE_DEFAULTS = {
+    "nosignal": {"enabled": True, "grade": 1, "sec": 1.0, "alarm": True},
+    "black": {"enabled": True, "grade": 1, "sec": 3.0, "alarm": True, "luma": 16.0},
+    "freeze": {"enabled": True, "grade": 1, "sec": 2.0, "alarm": True, "pct": 0.5},
+    "artifact": {"enabled": True, "grade": 2, "sec": 1.5, "alarm": True,
+                 "ratio": 4.0, "spike": 1.8},
+    "silence": {"enabled": True, "grade": 2, "sec": 2.0, "alarm": True, "dbfs": -50.0},
+    "subtitle": {"enabled": True, "grade": 2, "sec": 60.0, "alarm": True},
+    "clip": {"enabled": True, "grade": 0, "sec": 0.0, "alarm": True,
+             "dbfs": -0.5, "events": 3},
+    "loudness": {"enabled": True, "grade": 0, "sec": 10.0, "alarm": True,
+                 "target": -24.0, "tol": 2.0},
+    "format": {"enabled": True, "grade": 1, "sec": 0.5, "alarm": True},
+}
+
+# 제외(예외) 규칙 — 그레이 화면 + 지속 톤은 정상 테스트 패턴으로 본다.
+EXCLUSION_DEFAULTS = {
+    "ignore_gray_tone": True,
+    "gray_luma_min": 40.0, "gray_luma_max": 215.0,
+    "gray_std": 8.0, "gray_saturation": 14.0,
+    "tone_dbfs_min": -30.0, "tone_dbfs_max": -4.0,
+    "tone_flat_db": 1.5, "tone_lr_db": 3.0, "tone_purity": 0.7,
+    "tone_freq_min": 100.0, "tone_freq_max": 12000.0,
+}
+EXCLUSION_FIELDS = [
+    {"k": "gray_luma_min", "label": "그레이 밝기 하한", "unit": "0~255", "min": 0, "max": 255, "step": 1},
+    {"k": "gray_luma_max", "label": "그레이 밝기 상한", "unit": "0~255", "min": 0, "max": 255, "step": 1},
+    {"k": "gray_std", "label": "밝기 편차 한계", "unit": "표준편차", "min": 1, "max": 40, "step": 0.5},
+    {"k": "gray_saturation", "label": "채도 한계", "unit": "0~255", "min": 0, "max": 80, "step": 1},
+    {"k": "tone_dbfs_min", "label": "톤 레벨 하한", "unit": "dBFS", "min": -60, "max": 0, "step": 1},
+    {"k": "tone_dbfs_max", "label": "톤 레벨 상한", "unit": "dBFS", "min": -60, "max": 0, "step": 1},
+    {"k": "tone_flat_db", "label": "톤 레벨 변동", "unit": "dB 이내", "min": 0.2, "max": 12, "step": 0.1},
+    {"k": "tone_lr_db", "label": "좌우 차이", "unit": "dB 이내", "min": 0.5, "max": 20, "step": 0.5},
+]
+
 DEFAULT_SETTINGS = {
     "telegram": {
         "enabled": True,
@@ -338,6 +410,10 @@ DEFAULT_SETTINGS = {
         "loud_target": -24.0, "loud_tol": 2.0, "loud_sec": 10.0,
         "subtitle_sec": 60.0,
     },
+    # v1.1.2 — 항목별 장애 기준·등급/알림과 제외 규칙 (사용자가 화면에서 고친다)
+    "issues": copy.deepcopy(ISSUE_DEFAULTS),
+    "exclusions": dict(EXCLUSION_DEFAULTS),
+    "channel_rules": {},         # { "5": {"exclude": ["silence"], "alarm_mute": true} }
     "retention_days": 30,
     "view": "multiview",        # multiview | diagram
     "decklink": {"ffmpeg_path": "", "width": 640, "height": 360, "fps": 15,
@@ -380,7 +456,8 @@ class Config:
     def __init__(self) -> None:
         self.settings_file = STORAGE.runtime / "settings.json"
         self.channels_file = STORAGE.runtime / "channels.json"
-        self.settings = _deep_merge(DEFAULT_SETTINGS, load_json(self.settings_file, {}))
+        self.settings = self._load_settings()
+        self._sync_rules()
         self.sources = self._default_sources()
         self.meta = {c["ch"]: {"title": c["title"], "sub": c["sub"], "desc": c["desc"]}
                      for c in CHANNELS}
@@ -781,3 +858,232 @@ class Config:
 
     def rules(self) -> dict:
         return self.settings["rules"]
+
+    # ------------------------------------------------------------ 장애 기준(v1.1.2)
+    def _load_settings(self) -> dict:
+        """저장된 설정을 읽어 지금 형식으로 맞춘다.
+
+        v1.1.1 이하 파일에는 항목별 기준(`issues`)이 없으므로 쓰던 `rules` 값을
+        항목별 기준으로 옮겨 사용자의 조정값을 잃지 않는다.
+        """
+        raw = load_json(self.settings_file, {})
+        if not isinstance(raw, dict):
+            raw = {}
+        if not isinstance(raw.get("issues"), dict):
+            raw["issues"] = self._issues_from_rules(raw.get("rules") or {})
+        merged = _deep_merge(DEFAULT_SETTINGS, raw)
+        issues = {}
+        for key in ISSUE_ORDER:
+            base = copy.deepcopy(ISSUE_DEFAULTS[key])
+            cur = (merged.get("issues") or {}).get(key)
+            if isinstance(cur, dict):
+                base.update({k: v for k, v in cur.items() if k in base})
+            try:
+                base["grade"] = int(base["grade"])
+            except (TypeError, ValueError):
+                base["grade"] = ISSUE_DEFAULTS[key]["grade"]
+            if base["grade"] not in (0, 1, 2):
+                base["grade"] = ISSUE_DEFAULTS[key]["grade"]
+            issues[key] = base
+        merged["issues"] = issues
+        merged["exclusions"] = {**EXCLUSION_DEFAULTS,
+                                **(merged.get("exclusions") if isinstance(merged.get("exclusions"), dict) else {})}
+        if not isinstance(merged.get("channel_rules"), dict):
+            merged["channel_rules"] = {}
+        return merged
+
+    @staticmethod
+    def _issues_from_rules(rules: dict) -> dict:
+        """예전 `rules`(초 단위 임계값 한 벌) → 항목별 기준."""
+        out = copy.deepcopy(ISSUE_DEFAULTS)
+        pairs = {
+            ("black", "sec"): "black_sec", ("black", "luma"): "black_luma",
+            ("freeze", "sec"): "freeze_sec", ("freeze", "pct"): "freeze_pct",
+            ("nosignal", "sec"): "nosignal_sec",
+            ("silence", "sec"): "silence_sec", ("silence", "dbfs"): "silence_dbfs",
+            ("loudness", "sec"): "loud_sec", ("loudness", "target"): "loud_target",
+            ("loudness", "tol"): "loud_tol", ("subtitle", "sec"): "subtitle_sec",
+            ("clip", "dbfs"): "clip_dbfs", ("clip", "events"): "clip_events",
+            ("artifact", "sec"): "artifact_sec", ("artifact", "ratio"): "artifact_ratio",
+            ("artifact", "spike"): "artifact_spike",
+        }
+        for (item, field), key in pairs.items():
+            if key in (rules or {}):
+                try:
+                    out[item][field] = float(rules[key])
+                except (TypeError, ValueError):
+                    pass
+        try:
+            out["clip"]["events"] = int(out["clip"].get("events") or 3)
+        except (TypeError, ValueError):
+            out["clip"]["events"] = 3
+        return out
+
+    def _sync_rules(self) -> None:
+        """항목별 기준 → 분석기용 rules. 한 곳(issues)만 고치면 둘이 어긋나지 않는다."""
+        iss = self.settings.get("issues") or {}
+        r = self.settings.setdefault("rules", {})
+
+        def val(key: str, field: str, default: float) -> float:
+            try:
+                return float((iss.get(key) or {})[field])
+            except (KeyError, TypeError, ValueError):
+                return float(default)
+
+        r["black_sec"] = val("black", "sec", 3.0)
+        r["black_luma"] = val("black", "luma", 16.0)
+        r["freeze_sec"] = val("freeze", "sec", 2.0)
+        r["freeze_pct"] = val("freeze", "pct", 0.5)
+        r["nosignal_sec"] = val("nosignal", "sec", 1.0)
+        r["silence_sec"] = val("silence", "sec", 2.0)
+        r["silence_dbfs"] = val("silence", "dbfs", -50.0)
+        r["subtitle_sec"] = val("subtitle", "sec", 60.0)
+        r["loud_sec"] = val("loudness", "sec", 10.0)
+        r["loud_target"] = val("loudness", "target", -24.0)
+        r["loud_tol"] = val("loudness", "tol", 2.0)
+        r["clip_dbfs"] = val("clip", "dbfs", -0.5)
+        try:
+            r["clip_events"] = int(val("clip", "events", 3))
+        except (TypeError, ValueError):
+            r["clip_events"] = 3
+        r["artifact_sec"] = val("artifact", "sec", 1.5)
+        r["artifact_ratio"] = val("artifact", "ratio", 4.0)
+        r["artifact_spike"] = val("artifact", "spike", 1.8)
+
+    def issue_items(self) -> dict:
+        """항목별 기준(워커가 판정에 쓰는 값)."""
+        iss = self.settings.get("issues") or {}
+        return {k: dict(iss.get(k) or ISSUE_DEFAULTS[k]) for k in ISSUE_ORDER}
+
+    @staticmethod
+    def issue_meta() -> list[dict]:
+        """화면이 표를 그릴 때 쓰는 정의(이름·설명·입력칸·기본값)."""
+        return [{"key": k, "label": ISSUE_LABELS[k], "help": ISSUE_HELP[k],
+                 "fields": ISSUE_FIELDS.get(k, []), "no_sec": k in ISSUE_NO_SEC,
+                 "default": copy.deepcopy(ISSUE_DEFAULTS[k])} for k in ISSUE_ORDER]
+
+    def exclusions(self) -> dict:
+        cur = self.settings.get("exclusions") or {}
+        out = dict(EXCLUSION_DEFAULTS)
+        out.update({k: v for k, v in cur.items() if k in EXCLUSION_DEFAULTS})
+        return out
+
+    def channel_rules(self, ch) -> dict:
+        """채널별 제외 — {"exclude": [항목], "alarm_mute": 알림만 끄기}."""
+        try:
+            key = str(int(ch))
+        except (TypeError, ValueError):
+            return {"exclude": [], "alarm_mute": False}
+        cur = (self.settings.get("channel_rules") or {}).get(key) or {}
+        excl = [t for t in (cur.get("exclude") or []) if t in ISSUE_ORDER]
+        return {"exclude": excl, "alarm_mute": bool(cur.get("alarm_mute"))}
+
+    @staticmethod
+    def _clamp(value, f: dict):
+        num = float(value)
+        lo, hi = float(f.get("min", -1e9)), float(f.get("max", 1e9))
+        if num != num:                            # NaN
+            raise ValueError(f"{f.get('label')} 값이 올바르지 않습니다")
+        num = max(lo, min(hi, num))
+        step = float(f.get("step", 0.0) or 0.0)
+        if step >= 1.0 and abs(step - round(step)) < 1e-9:
+            return int(round(num))
+        return round(num, 2)
+
+    def _clean_issues(self, patch: dict) -> dict:
+        cur = self.issue_items()
+        for key, val in (patch or {}).items():
+            if key not in ISSUE_ORDER or not isinstance(val, dict):
+                continue
+            item = cur[key]
+            if "enabled" in val:
+                item["enabled"] = bool(val["enabled"])
+            if "alarm" in val:
+                item["alarm"] = bool(val["alarm"])
+            if "grade" in val:
+                try:
+                    grade = int(val["grade"])
+                except (TypeError, ValueError):
+                    raise ValueError("등급은 1등급·2등급·경고(0) 중 하나여야 합니다")
+                if grade not in (0, 1, 2):
+                    raise ValueError("등급은 1등급·2등급·경고(0) 중 하나여야 합니다")
+                item["grade"] = grade
+            if "sec" in val and key not in ISSUE_NO_SEC:
+                try:
+                    sec = float(val["sec"])
+                except (TypeError, ValueError):
+                    raise ValueError(f"{ISSUE_LABELS[key]} 지속 시간은 숫자(초)여야 합니다")
+                if not (0.0 <= sec <= 3600.0):
+                    raise ValueError(f"{ISSUE_LABELS[key]} 지속 시간은 0~3600초 사이여야 합니다")
+                item["sec"] = round(sec, 2)
+            for f in ISSUE_FIELDS.get(key, []):
+                k = f["k"]
+                if k in val:
+                    try:
+                        item[k] = self._clamp(val[k], f)
+                    except (TypeError, ValueError):
+                        raise ValueError(f"{ISSUE_LABELS[key]} {f['label']} 값이 올바르지 않습니다")
+        return cur
+
+    def _clean_exclusions(self, patch: dict) -> dict:
+        cur = self.exclusions()
+        for key, val in (patch or {}).items():
+            if key == "ignore_gray_tone":
+                cur[key] = bool(val)
+                continue
+            f = next((x for x in EXCLUSION_FIELDS if x["k"] == key), None)
+            if f is None or isinstance(val, bool):
+                continue
+            try:
+                cur[key] = self._clamp(val, f)
+            except (TypeError, ValueError):
+                raise ValueError(f"{f['label']} 값이 올바르지 않습니다")
+        if float(cur.get("gray_luma_min", 0)) > float(cur.get("gray_luma_max", 255)):
+            raise ValueError("그레이 밝기 하한이 상한보다 큽니다")
+        return cur
+
+    def _clean_channel_rules(self, patch: dict) -> dict:
+        cur = {k: dict(v) for k, v in (self.settings.get("channel_rules") or {}).items()
+               if isinstance(v, dict)}
+        for key, val in (patch or {}).items():
+            try:
+                ch = int(key)
+            except (TypeError, ValueError):
+                continue
+            if not (1 <= ch <= MAX_CHANNELS) or not isinstance(val, dict):
+                continue
+            excl = [t for t in (val.get("exclude") or []) if t in ISSUE_ORDER]
+            cur[str(ch)] = {"exclude": sorted(set(excl)),
+                            "alarm_mute": bool(val.get("alarm_mute"))}
+        return cur
+
+    def set_issue_settings(self, patch: dict) -> dict:
+        """장애 기준·제외 규칙 저장 — 검증 → rules 동기 → 파일 저장(실패하면 되돌림)."""
+        patch = patch or {}
+        old = copy.deepcopy({k: self.settings.get(k)
+                             for k in ("issues", "exclusions", "channel_rules", "rules")})
+        if isinstance(patch.get("issues"), dict):
+            self.settings["issues"] = self._clean_issues(patch["issues"])
+        if isinstance(patch.get("exclusions"), dict):
+            self.settings["exclusions"] = self._clean_exclusions(patch["exclusions"])
+        if isinstance(patch.get("channel_rules"), dict):
+            self.settings["channel_rules"] = self._clean_channel_rules(patch["channel_rules"])
+        self._sync_rules()
+        try:
+            save_json(self.settings_file, self.settings)
+        except Exception:
+            self.settings.update(old)
+            raise
+        return {"issues": self.issue_items(), "exclusions": self.exclusions(),
+                "channel_rules": self.settings["channel_rules"]}
+
+    def reset_issue_settings(self) -> dict:
+        """기본값 복원 — 항목 기준·제외 규칙을 처음 배포 상태로 되돌린다."""
+        self.settings["issues"] = copy.deepcopy(ISSUE_DEFAULTS)
+        self.settings["exclusions"] = dict(EXCLUSION_DEFAULTS)
+        self.settings["channel_rules"] = {}
+        self._sync_rules()
+        save_json(self.settings_file, self.settings)
+        return {"issues": self.issue_items(), "exclusions": self.exclusions(),
+                "channel_rules": {}}
+
