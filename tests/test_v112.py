@@ -585,3 +585,22 @@ def test_snapshot_exposes_test_pattern(config):
         ch = j["channels"][0]
         assert "test_pattern" in ch and "gray_tone" in ch and "excluded" in ch
         assert ch["test_pattern"] is False      # 시료 영상은 테스트 패턴이 아니다
+
+
+def test_worker_detects_format_change(config):
+    """해상도·프레임레이트가 바뀌면 포맷 변경으로 잡는다(새 소스로 바꿀 때는 기준을 다시 잡음)."""
+    w = ChannelWorker(config.channel(1), config)
+    frame = np.zeros((360, 640, 3), np.uint8)
+    w.fps = 15.0
+    w._process(frame, time.time())
+    assert w._fmt_ref == (360, 640, 15.0)
+    w.fps = 25.0                       # 프레임레이트가 바뀜
+    w._process(frame, time.time())
+    assert w._fmt_since is not None and "15fps" in w._fmt_detail
+    items = config.issue_items()
+    rules = Rules.from_dict(config.rules())
+    hit = evaluate(_fm(format_change=True, format_sec=0.6, format_detail=w._fmt_detail),
+                   None, rules, item_cfg=items)
+    assert any(i["type"] == "format" and i["grade"] == 1 for i in hit)
+    w._reset_signal_clock()            # 소스를 바꾸면 기준을 새로 잡는다
+    assert w._fmt_ref is None and w._fmt_since is None
