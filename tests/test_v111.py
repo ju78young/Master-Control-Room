@@ -65,7 +65,7 @@ def store(tmp_path, monkeypatch):
 
 # ------------------------------------------------------------------ 1) 버전·포장
 def test_version_bumped_to_1_1_1():
-    assert VERSION == "1.1.3"
+    assert VERSION == "1.1.4"
 
 
 def test_requirements_has_imageio_ffmpeg():
@@ -287,7 +287,7 @@ def test_api_reports_ffmpeg(store):
     c = TestClient(app)
     j = c.get("/api/system/ffmpeg").json()
     assert set(j) >= {"path", "source", "version", "bundled", "decklink_hint"}
-    assert VERSION == "1.1.3"
+    assert VERSION == "1.1.4"
 
 
 # ------------------------------------------------------------------ 5) DeckLink 안내

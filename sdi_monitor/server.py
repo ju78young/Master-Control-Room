@@ -183,8 +183,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.get("/api/channels")
     def channels() -> dict:
-        snap = engine.snapshot()
-        return {"channels": snap["channels"], "summary": snap["summary"]}
+        # v1.1.4 — 전체 스냅샷(장애 이력 30건·텔레그램·웹 정보까지)을 만들고
+        # 대부분을 버리던 것을, 채널 상태만 만드는 경량 경로로 바꿨다(P5).
+        return engine.channels_light()
 
     @app.get("/api/incidents")
     def incidents(limit: int = 100) -> dict:
@@ -817,12 +818,18 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             raise HTTPException(404, "없는 채널")
 
         async def gen():
+            # v1.1.4 — 바뀐 JPEG만 보낸다(P4). 정지 화면이어도 0.12초마다 같은
+            # 바이트를 반복 전송하던 것을 없애고, 안 바뀌면 0.5초 간격으로만 확인한다.
+            last_sent = -1.0
             while True:
-                jpg = w.jpeg
-                if jpg:
+                ts, jpg = w.jpeg_snapshot()
+                if jpg and ts != last_sent:
+                    last_sent = ts
                     yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                            + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
-                await asyncio.sleep(0.12)
+                    await asyncio.sleep(0.12)
+                else:
+                    await asyncio.sleep(0.5)
 
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})
@@ -867,9 +874,17 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         await ws.accept()
         engine.client_connected()
         last = {ch: 0.0 for ch in list(engine.workers)}
+        dropped = 0
         try:
             while True:
+                # v1.1.4 — 한 틱의 전송 예산은 50ms(P4). 느린 클라이언트에 오래된
+                # 프레임을 무한정 쌓지 않고, 이번 틱에 못 보낸 채널은 다음 틱에
+                # 최신 프레임만 보낸다(오래된 건 버린다).
+                tick_start = time.monotonic()
                 for ch, w in list(engine.workers.items()):
+                    if time.monotonic() - tick_start > 0.05:
+                        dropped += 1
+                        break
                     ts, jpg = w.jpeg_snapshot()
                     if jpg and ts > last[ch]:
                         last[ch] = ts

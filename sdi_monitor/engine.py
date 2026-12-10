@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import itertools
 import json
+import queue
 import re
 import threading
 import time
@@ -91,6 +93,15 @@ class MonitorEngine:
         self._loop_thread: threading.Thread | None = None
         self._timers: list[threading.Timer] = []
         self._watchdog_logged: dict[int, bool] = {}
+        # v1.1.4 — 클립·그래프 작업 큐(P7): 장애마다 Timer 스레드가 따로 인코딩하던
+        # 것을 워커 1개가 1등급 먼저 차례로 처리한다. 동시 장애 때 CPU·디스크 경합이 없다.
+        self._clip_queue: queue.PriorityQueue = queue.PriorityQueue()
+        self._clip_seq = itertools.count()
+        self._clip_thread: threading.Thread | None = None
+        # v1.1.4 — 이력·리포트 저장 디바운스(P7): 장애 열림·닫힘·알림마다 전체를
+        # 다시 쓰던 것을 0.75초(리포트 1초)로 합쳐 쓴다. 종료 시에는 즉시 저장한다.
+        self._save_due: float | None = None
+        self._report_due: float | None = None
         self._today = datetime.now().strftime("%Y-%m-%d")
         self._event_log = STORAGE.logs / "events.jsonl"
 
@@ -102,6 +113,10 @@ class MonitorEngine:
         # 오래된 클립·이력 정리는 화면·수신을 막지 않도록 백그라운드에서 한다(시작 지연 제거).
         threading.Thread(target=self._cleanup, name="cleanup", daemon=True).start()
         threading.Thread(target=warm_up, name="mpl-warmup", daemon=True).start()
+        # v1.1.4 — 클립·그래프 작업 큐 워커(P7).
+        self._clip_thread = threading.Thread(target=self._clip_worker, name="clip-queue",
+                                             daemon=True)
+        self._clip_thread.start()
         self._loop_thread = threading.Thread(target=self._loop, name="engine", daemon=True)
         self._loop_thread.start()
 
@@ -174,6 +189,12 @@ class MonitorEngine:
         with self._lock:                                     # ③ 장애는 상태만 바꾼다
             for inc in list(self.open_incidents.values()):
                 self._close_incident(inc, datetime.now().astimezone(), persist=False)
+        # v1.1.4 — 클립 큐 워커도 멈춘다(대기 중인 클립은 버린다 — 종료를 안 늦춘다).
+        try:
+            if self._clip_thread is not None and self._clip_thread.is_alive():
+                self._clip_thread.join(1.0)
+        except Exception:
+            pass
         self._save_incidents()                               # 저장은 한 번
         if not again:
             self._write_report()                             # 리포트도 한 번
@@ -203,6 +224,8 @@ class MonitorEngine:
             time.sleep(0.2)
 
     def _tick(self) -> None:
+        # v1.1.4 — 디바운스된 이력·리포트 저장을 마감이 지난 것만 한 번에 쓴다(P7).
+        self._flush_pending()
         today = datetime.now().strftime("%Y-%m-%d")
         if today != self._today:
             self._roll_day(today)
@@ -293,8 +316,8 @@ class MonitorEngine:
                     changed = True
                     self._log({"event": "verdict_update", "id": inc["id"], "verdict": d})
         if changed:
-            self._save_incidents()
-            self._write_report()
+            self._request_save()
+            self._request_report()
 
     # ---------------- 장애 이력 ----------------
     def _open_incident(self, ch: int, issues: list[dict], states: dict[int, str]) -> dict:
@@ -342,10 +365,11 @@ class MonitorEngine:
         self.open_incidents[ch] = inc
         self._log({"event": "incident_open", "id": inc_id, "ch": ch, "type": primary["type"],
                    "grade": primary["grade"], "verdict": verdict.as_dict()})
+        # 장애 열림은 한 번뿐이라 즉시 저장한다 — 디바운스는 빈번한 판정 변경·알림에만 쓴다.
         self._save_incidents()
 
         post = float(self.config.settings["alerts"].get("clip_post", 10))
-        timer = threading.Timer(post, self._finish_clip, args=(inc_id,))
+        timer = threading.Timer(post, self._enqueue_clip, args=(inc_id,))
         timer.daemon = True
         self._timers = [t for t in self._timers if t.is_alive()]
         self._timers.append(timer)
@@ -367,8 +391,66 @@ class MonitorEngine:
         self.open_incidents.pop(inc["ch"], None)
         self._log({"event": "incident_close", "id": inc["id"], "duration": inc["duration_sec"]})
         if persist:
+            # 장애 닫힘도 한 번뿐이라 즉시 저장한다(닫자마자 파일을 읽는 쪽이 바로 봐야 한다).
             self._save_incidents()
             self._write_report()
+
+    # ---------------- 저장 디바운스·클립 큐 (v1.1.4, P7) ----------------
+    def _request_save(self) -> None:
+        """이력 저장을 0.75초 뒤로 미룬다 — 그 사이 또 오면 한 번으로 합친다.
+
+        장애 열림·닫힘·판정 변경·알림마다 날짜 파일 전체를 다시 쓰던 것을,
+        틱(0.2초)에서 마감이 지난 것만 한 번에 쓴다. 종료 시에는 stop()이
+        _save_incidents()를 직접 불러 즉시 저장한다.
+        """
+        if self._stop.is_set():
+            self._save_incidents()
+            return
+        if self._save_due is None:
+            self._save_due = time.time() + 0.75
+
+    def _request_report(self) -> None:
+        """리포트 다시 쓰기를 1초 뒤로 미룬다(저장과 같은 방식)."""
+        if self._stop.is_set():
+            self._write_report()
+            return
+        if self._report_due is None:
+            self._report_due = time.time() + 1.0
+
+    def _flush_pending(self) -> None:
+        now = time.time()
+        if self._save_due is not None and now >= self._save_due:
+            self._save_due = None
+            self._save_incidents()
+        if self._report_due is not None and now >= self._report_due:
+            self._report_due = None
+            self._write_report()
+
+    def _enqueue_clip(self, inc_id: str) -> None:
+        """클립 작업을 큐에 넣는다 — 1등급 먼저, 같은 등급은 먼저 온 순서대로."""
+        with self._lock:
+            inc = next((i for i in self.incidents if i["id"] == inc_id), None)
+            grade = int(inc.get("grade", 2)) if inc else 2
+        self._clip_queue.put((grade, next(self._clip_seq), inc_id))
+
+    def _clip_worker(self) -> None:
+        """클립·그래프 워커 — 한 번에 하나씩, 1등급 먼저 처리한다.
+
+        지금까지는 장애마다 Timer 스레드가 JPEG 140장 디코딩 + MP4 인코딩 +
+        matplotlib 그래프를 동시에 돌려, 8채널이 동시에 터지면 8개가 겹쳤다.
+        이제는 큐 하나로 직렬화해 CPU·디스크 경합이 없다.
+        """
+        while not self._stop.is_set():
+            try:
+                _grade, _seq, inc_id = self._clip_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                self._finish_clip(inc_id)
+            except Exception as exc:  # 클립 하나가 실패해도 큐는 계속 돈다
+                self._log({"event": "clip_error", "id": inc_id, "error": str(exc)[:200]})
+            finally:
+                self._clip_queue.task_done()
 
     def _finish_clip(self, inc_id: str) -> None:
         with self._lock:
@@ -397,8 +479,8 @@ class MonitorEngine:
                             marks=[(inc["started_ts"], "장애")])
         if gp:
             inc["graph"] = graph_rel
-        self._save_incidents()
-        self._write_report()
+        self._request_save()
+        self._request_report()
         self._notify_evidence(inc)
 
     # ---------------- 알림 ----------------
@@ -446,7 +528,7 @@ class MonitorEngine:
         inc["notified"] = "발송" if res.get("ok") else "실패"
         inc["notify_result"] = {k: v for k, v in res.items() if k != "text"}
         self._log({"event": "telegram_text", "id": inc["id"], "result": res})
-        self._save_incidents()
+        self._request_save()
 
     def _notify_evidence(self, inc: dict) -> None:
         if inc.get("notified") in ("filtered", "묶음(중복 억제)"):
@@ -465,7 +547,7 @@ class MonitorEngine:
         if inc.get("graph"):
             results["graph"] = self.notifier.send_photo(STORAGE.runtime / inc["graph"], caption + " · 라우드니스")
         inc["evidence_result"] = results
-        self._save_incidents()
+        self._request_save()
 
     # ---------------- 조회 ----------------
     def _timecode(self, w: ChannelWorker) -> str:
@@ -473,12 +555,15 @@ class MonitorEngine:
         frame_no = int((w.position % 1.0) * max(w.fps, 1))
         return f"{d:%H:%M:%S}:{frame_no:02d}"
 
-    def public_incident(self, inc: dict) -> dict:
+    def public_incident(self, inc: dict, cfg: Optional[dict] = None) -> dict:
         out = {k: v for k, v in inc.items() if not k.startswith("_")}
         # 예전 파일(v1.0.2 이하)에 ‘이상 없음’으로 저장된 건도 발생 당시 판정으로 보여 준다.
         if is_normal_verdict(out.get("verdict")) and out.get("verdict_open"):
             out["verdict"] = dict(out["verdict_open"])
-        cfg = self.config.channel(inc["ch"])
+        # v1.1.4 — cfg를 주면 config.channel()의 deepcopy를 다시 하지 않는다(P5).
+        # 스냅샷이 채널 정의를 한 번만 만들어 30건 이력에 나눠 쓴다.
+        if cfg is None:
+            cfg = self.config.channel(inc["ch"])
         out["title"] = cfg["title"]
         out["badge"] = cfg["badge"]
         out["grade_text"] = GRADE_TEXT.get(inc.get("grade", 2), "2등급")
@@ -491,12 +576,20 @@ class MonitorEngine:
         }
         return out
 
-    def snapshot(self) -> dict:
+    def _channels_state(self) -> tuple[list[dict], dict, dict]:
+        """채널별 상태 목록 + 요약 수 + 채널 정의 맵 (v1.1.4, P5).
+
+        snapshot()과 channels_light()가 함께 쓴다. 채널 정의(config.channel(),
+        deepcopy 포함)는 여기서 한 번만 만들고, 이력 변환(public_incident)에도
+        같은 맵을 나눠 써서 1초 스냅샷마다 30번씩 deepcopy하던 것을 없앤다.
+        """
         chs = []
         now = time.time()
+        cfg_by_ch: dict[int, dict] = {}
         for ch in sorted(self.workers):
             w = self.workers[ch]
             cfg = self.config.channel(ch)
+            cfg_by_ch[ch] = cfg
             chs.append({
                 "ch": ch,
                 "badge": cfg["badge"],
@@ -540,14 +633,29 @@ class MonitorEngine:
         counts = {"ok": 0, "warn": 0, "fault": 0}
         for c in chs:
             counts[c["status"]] = counts.get(c["status"], 0) + 1
+        return chs, counts, cfg_by_ch
+
+    def channels_light(self) -> dict:
+        """채널 상태만 담은 가벼운 스냅샷 (v1.1.4, P5).
+
+        /api/channels 전용 — 전체 스냅샷(장애 이력 30건·텔레그램·웹 정보)을
+        만들고 대부분 버리던 것을 없앤다. 돌려주는 모양은 기존과 같다.
+        """
+        chs, counts, _cfg = self._channels_state()
+        return {"channels": chs, "summary": counts}
+
+    def snapshot(self) -> dict:
+        chs, counts, cfg_by_ch = self._channels_state()
         with self._lock:
             ongoing = [i for i in self.incidents if i.get("status") == "진행"]
-            latest = self.public_incident(ongoing[-1]) if ongoing else None
+            latest = (self.public_incident(ongoing[-1], cfg_by_ch.get(ongoing[-1]["ch"]))
+                      if ongoing else None)
             # [시험] 주입 건은 실제 장애 건수에서 빼고 따로 센다.
             today_count = sum(1 for i in self.incidents
                               if i.get("grade") in (1, 2) and not i.get("test"))
             today_test_count = sum(1 for i in self.incidents if i.get("test"))
-            recent = [self.public_incident(i) for i in self.incidents[-30:]][::-1]
+            recent = [self.public_incident(i, cfg_by_ch.get(i["ch"]))
+                      for i in self.incidents[-30:]][::-1]
         web = self.config.settings["web"]
         return {
             "version": VERSION,
@@ -576,8 +684,20 @@ class MonitorEngine:
         }
 
     def incidents_public(self, limit: int = 100) -> list[dict]:
+        # v1.1.4 — 채널 정의는 채널마다 한 번만 만든다(P5).
         with self._lock:
-            return [self.public_incident(i) for i in self.incidents[::-1][:limit]]
+            items = list(self.incidents[::-1][:limit])
+        cfg_cache: dict[int, dict] = {}
+        out = []
+        for i in items:
+            ch = i.get("ch")
+            if ch not in cfg_cache:
+                try:
+                    cfg_cache[ch] = self.config.channel(ch)
+                except Exception:
+                    cfg_cache[ch] = {}
+            out.append(self.public_incident(i, cfg_cache[ch]))
+        return out
 
     def report_markdown(self, date: str | None = None) -> str:
         date = date or datetime.now().strftime("%Y-%m-%d")
@@ -825,10 +945,14 @@ class MonitorEngine:
     def _cleanup(self) -> None:
         days = int(self.config.settings.get("retention_days", 30))
         cutoff = time.time() - days * 86400
+        # v1.1.4 — 폴더당 한 번에 최대 2000개까지만 훑는다. 파일이 수천 개 쌓여도
+        # 시작·자정 정리가 느려지지 않게 하고, 나머지는 다음 정리 때 본다.
         for folder in (STORAGE.clips, STORAGE.snapshots, STORAGE.graphs,
                        STORAGE.reports, STORAGE.incidents):
             try:
-                for p in folder.iterdir():
+                for n, p in enumerate(folder.iterdir()):
+                    if n >= 2000:
+                        break
                     if p.is_file() and p.stat().st_mtime < cutoff:
                         p.unlink()
             except Exception:

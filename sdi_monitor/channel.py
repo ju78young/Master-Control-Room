@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import deque
@@ -67,7 +68,9 @@ class ChannelWorker(threading.Thread):
         self._fmt_detail = ""
 
         ring_sec = config.settings["alerts"]["clip_pre"] + config.settings["alerts"]["clip_post"] + 6
+        # v1.1.4 — 링버퍼 바이트 상한(기본 40MB): 고화질 모드 메모리 고정(P2).
         self.ring = FrameRing(ring_sec)
+        self._last_ring = 0.0               # 링에는 클립용 7fps까지만 쌓는다(P2)
 
         self.frame: Optional[np.ndarray] = None
         self.jpeg: Optional[bytes] = None
@@ -115,6 +118,7 @@ class ChannelWorker(threading.Thread):
         self._reconnect_delay = 1.0         # 끊긴 스트림 재연걸 대기(초)
         self._audio_thread: Optional[threading.Thread] = None
         self._audio_gain = 1.0
+        self._unified_failed = False   # v1.1.4 — 통합 디코딩 실패 시 기존 이중 디코딩으로 폴백(P1)
         self._last_jpeg = 0.0
         self._last_analysis = 0.0
         self._last_history = 0.0
@@ -197,7 +201,7 @@ class ChannelWorker(threading.Thread):
     def _reset_after_switch(self) -> None:
         """영상 스레드가 전환을 받았을 때 — 분석기·링버퍼·화면을 버리고 새 입력으로 시작."""
         self.analyzer.reset()
-        self.ring = FrameRing(self.ring.seconds)
+        self.ring = FrameRing(self.ring.seconds, max_bytes=self.ring.max_bytes)
         self._hold = None
         self._sub_patch = None
         self.frame = None
@@ -332,7 +336,142 @@ class ChannelWorker(threading.Thread):
             if self.mode == "decklink":
                 self._decklink_loop()
                 continue
+            # v1.1.4 — 로컬 파일은 PyAV 하나로 영상+오디오를 함께 디코딩한다(P1).
+            # 안 되면(라이브러리 없음·열기 실패) 기존 cv2+PyAV 이중 디코딩으로 폴백한다.
+            if self._use_unified_source() and not self._unified_failed:
+                if self._av_loop():
+                    continue
+                self._unified_failed = True
             self._file_loop()
+
+    def _use_unified_source(self) -> bool:
+        """통합 디코딩 대상인지 — 로컬 파일만. 원격 스트림은 기존 경로 그대로."""
+        return bool(self.mode == "file" and self.path
+                    and not sources.is_remote(self.path)
+                    and os.path.isfile(self.path))
+
+    def _av_loop(self) -> bool:
+        """로컬 파일의 영상+오디오를 PyAV 컨테이너 하나로 함께 디코딩한다(P1).
+
+        지금까지는 영상(cv2.VideoCapture)과 오디오(PyAV av.open)가 같은 파일을
+        각각 처음부터 끝까지 디코딩했다(8채널이면 디코더 16개). 하나로 합치면
+        파일 모드 디코딩이 절반으로 줄고, 영상·오디오 위치도 항상 함께 간다.
+        끝까지 돌면 처음으로 되돌리고, 멈춤·전환 신호를 받으면 True로 돌아간다.
+        쓸 수 없으면 False — 부르는 쪽이 기존 cv2 경로로 간다.
+        """
+        try:
+            import av
+        except Exception:
+            return False
+        path = self.path
+        if not path or sources.is_remote(path) or not os.path.isfile(path):
+            return False
+        try:
+            container = av.open(path)
+        except Exception:
+            return False
+        try:
+            vstream = next((s for s in container.streams.video), None)
+            if vstream is None:
+                return False
+            astream = next((s for s in container.streams.audio), None)
+            try:
+                fps = float(vstream.average_rate) if vstream.average_rate else 15.0
+            except Exception:
+                fps = 15.0
+            if not (1 < fps <= 120):
+                fps = 15.0
+            self.fps = float(fps)
+            self.error = ""
+            resampler = None
+            if astream is not None:
+                try:
+                    resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48000)
+                except Exception:
+                    resampler = None
+                self.audio_available = True
+            else:
+                self.audio_available = False
+            self._audio_path = path
+            skip = self._skip_frames()
+            step = (skip + 1) / self.fps
+            keep_every = skip + 1
+            self.stats["skipped_frames"] = skip
+            self.stats["target_fps"] = round(1.0 / step, 2)
+            self.stats["unified_av"] = True
+            self.stream_start = time.time()
+            self.position = 0.0
+            next_t = time.monotonic()
+            vcount = 0
+            gen = self._profile_gen
+            while not self._stop_evt.is_set() and not self._reload_video.is_set():
+                if self._profile_gen != gen:
+                    gen = self._profile_gen
+                    skip = self._skip_frames()
+                    step = (skip + 1) / self.fps
+                    keep_every = skip + 1
+                    self.stats["skipped_frames"] = skip
+                    self.stats["target_fps"] = round(1.0 / step, 2)
+                try:
+                    streams = [vstream] + ([astream] if astream is not None else [])
+                    for packet in container.demux(*streams):
+                        if self._stop_evt.is_set() or self._reload_video.is_set():
+                            break
+                        for frame in packet.decode():
+                            if self._stop_evt.is_set() or self._reload_video.is_set():
+                                break
+                            if isinstance(frame, av.VideoFrame):
+                                vcount += 1
+                                if vcount % keep_every != 0:
+                                    self.stats["skipped"] = int(self.stats.get("skipped", 0)) + 1
+                                    continue
+                                img = frame.to_ndarray(format="bgr24")
+                                now = time.monotonic()
+                                if next_t > now:
+                                    time.sleep(min(next_t - now, 0.25))
+                                next_t += step
+                                if next_t < now - 0.5:
+                                    next_t = now + step
+                                self.position += step
+                                self._frames_ok = True
+                                self.error = ""
+                                self._process(img, time.time())
+                            elif isinstance(frame, av.AudioFrame):
+                                if self.demo_cut:
+                                    self.audio_available = False
+                                    continue
+                                if resampler is None:
+                                    continue
+                                for rf in resampler.resample(frame):
+                                    arr = rf.to_ndarray()
+                                    if arr.ndim == 1:
+                                        arr = np.stack([arr, arr], axis=0)
+                                    block = np.ascontiguousarray(arr.T, dtype=np.float32)
+                                    gain = self._audio_gain
+                                    if gain != 1.0:
+                                        block = np.clip(block * gain, -1.0, 1.0)
+                                    self.audio_hub.publish_block(block)
+                                    self.audio_meas = self.audio_analyzer.push(block, time.time())
+                except av.AVError:
+                    # 손상된 패킷 등은 건너뛰고 계속 간다.
+                    continue
+                except Exception:
+                    return False
+                # 파일 끝 — 처음으로 되돌린다(무한 반복).
+                try:
+                    container.seek(0)
+                except Exception:
+                    return False
+                self.stream_start = time.time()
+                self.position = 0.0
+                vcount = 0
+                next_t = time.monotonic()
+            return True
+        finally:
+            try:
+                container.close()
+            except Exception:
+                pass
 
     def _file_loop(self) -> None:
         """한 번의 연결 수명 — 파일은 끝까지 돌면 처음으로, 스트림은 끊기면 새로 연결."""
@@ -343,7 +482,7 @@ class ChannelWorker(threading.Thread):
             self._sleep_or_stop(0.5)
             return
         remote = sources.is_remote(path)
-        cap = cv2.VideoCapture(path)
+        cap = self._open_capture(path)
         if not cap.isOpened():
             self.error = "스트림에 연결할 수 없습니다" if remote else "영상 파일을 열 수 없습니다"
             self._frames_ok = False
@@ -432,6 +571,25 @@ class ChannelWorker(threading.Thread):
         if target <= 0 or src <= target * 1.1:
             return 0
         return max(0, int(round(src / target)) - 1)
+
+    def _open_capture(self, path: str):
+        """v1.1.4 — 하드웨어 가속을 먼저 시도하고 안 되면 일반 열기로 폴백한다(P6).
+
+        플랫폼·OpenCV 빌드에 따라 가속이 안 될 수 있어, 실패해도 감시는
+        그대로 돈다. 가속 성공 여부는 stats["hw_accel"]에 남긴다.
+        """
+        try:
+            cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG,
+                                   [cv2.CAP_PROP_HW_ACCELERATION,
+                                    cv2.VIDEO_ACCELERATION_ANY])
+            if cap.isOpened():
+                self.stats["hw_accel"] = True
+                return cap
+            cap.release()
+        except Exception:
+            pass
+        self.stats["hw_accel"] = False
+        return cv2.VideoCapture(path)
 
     def _read_frame(self, cap, skip: int) -> tuple[bool, Optional[np.ndarray]]:
         """필요한 프레임만 꺼낸다 — 사이 프레임은 grab()으로 버린다(디코딩만, 색변환·복사 없음)."""
@@ -598,7 +756,11 @@ class ChannelWorker(threading.Thread):
             if ok:
                 self.jpeg = buf.tobytes()
                 self.jpeg_ts = ts
-                self.ring.add(ts, self.jpeg)
+                # v1.1.4 — 링에는 클립용 7fps까지만 쌓는다. 고화질 모드(30fps)에서는
+                # 26초 링이 780장에서 182장으로 줄고, 바이트 상한과 함께 메모리가 고정된다.
+                if ts - self._last_ring >= 1.0 / 7.0:
+                    self.ring.add(ts, self.jpeg)
+                    self._last_ring = ts
                 self.stats["jpeg"] = int(self.stats.get("jpeg", 0)) + 1
             self._last_jpeg = ts
 
@@ -756,6 +918,12 @@ class ChannelWorker(threading.Thread):
             path = self.path
             if self.mode == "decklink" or not path:
                 self.audio_available = False
+                self._sleep_audio(0.5)
+                continue
+            # v1.1.4 — 통합 디코딩 중이면 영상 스레드가 PyAV 하나로 영상+오디오를
+            # 함께 디코딩한다(P1). 오디오 스레드는 같은 파일을 두 번 열지 않고 쉰다.
+            # 통합이 실패하면(_unified_failed) 아래 기존 오디오 루프가 다시 돈다.
+            if self._use_unified_source() and not self._unified_failed:
                 self._sleep_audio(0.5)
                 continue
             self._audio_path = path

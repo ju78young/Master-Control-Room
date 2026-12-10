@@ -110,6 +110,7 @@ class FrameAnalyzer:
         self.pix_std = 0.0        # 화면 밝기 편차(그레이 판정)
         self.sat = 0.0            # 평균 채도(그레이 판정)
         self.art_ratio = 1.0      # 블록 경계 불연속 비율
+        self._last_art_ts = -1e9    # v1.1.4 — 블록 깨짐 재측정 시각(0.4초 캐시, P3)
         self.art_base: Optional[float] = None
         self._art_hist: deque[float] = deque(maxlen=40)
         self.frames = 0
@@ -130,8 +131,12 @@ class FrameAnalyzer:
         smallf = small.astype(np.float32)
         self.sat = float((smallf.max(axis=2) - smallf.min(axis=2)).mean())
         # 블록 깨짐은 원본 해상도에서 잰다 — 축소하면 블록 경계가 뭉개져 보이지 않는다.
+        # v1.1.4 — 0.4초에 한 번만 다시 잰다. 5fps 분석 × 8채널의 풀 해상도 전수 검사가
+        # 2.5배로 줄고, 그 사이에는 직전 값을 쓴다(지속시간 판정에는 0.4초 지연이 생긴다).
         art_src = frame if native is None else native
-        self.art_ratio = _blockiness(cv2.cvtColor(art_src, cv2.COLOR_BGR2GRAY).astype(np.int16))
+        if self.frames <= 1 or ts - self._last_art_ts >= 0.4:
+            self.art_ratio = _blockiness(cv2.cvtColor(art_src, cv2.COLOR_BGR2GRAY))
+            self._last_art_ts = ts
         if self.prev is None:
             diff = 0.0
         else:
@@ -208,25 +213,27 @@ def _blockiness(gray: np.ndarray) -> float:
     v1.1.3 — 1080p 8채널에서도 부담이 없도록 계산을 가볍게 바꿨다(결과는 같다):
     float32 변환과 큰 배열 복사(np.delete)를 없애고, 안쪽 단차는 열·행 합계의
     차이로 구해 같은 평균을 낸다.
+
+    v1.1.4 — 안쪽 평균은 4칸마다 샘플링으로 어림한다. 경계 열·행(≡7 mod 8)은
+    표본(0,4,8,…칸)에 들어가지 않으므로 '안쪽' 추정이 그대로 유지되고,
+    열·행 합계(float64 배열) 전체를 만드는 비용이 사라진다. uint8이면
+    cv2.absdiff로 단차를 재 int16 변환·복사도 없앤다. 정상 화면(1~2)과
+    블록 깨짐(10 이상)의 간격이 커서 샘플링 오차로 판정이 뒤집히지 않는다.
     """
     g = np.asarray(gray)
     if g.ndim != 2 or g.shape[0] < 16 or g.shape[1] < 16:
         return 1.0
-    gi = g.astype(np.int16)
-    dh = np.abs(np.diff(gi, axis=1))             # (h, w-1) 가로 단차
-    dv = np.abs(np.diff(gi, axis=0))             # (h-1, w) 세로 단차
+    if g.dtype == np.uint8:
+        dh = cv2.absdiff(g[:, 1:], g[:, :-1])      # (h, w-1) 가로 단차
+        dv = cv2.absdiff(g[1:, :], g[:-1, :])      # (h-1, w) 세로 단차
+    else:
+        gi = g.astype(np.int16)
+        dh = np.abs(np.diff(gi, axis=1))
+        dv = np.abs(np.diff(gi, axis=0))
     if dh.size == 0 or dv.size == 0:
         return 1.0
     edge = float(dh[:, 7::8].mean()) + float(dv[7::8, :].mean())
-    col_sum = dh.sum(axis=0, dtype=np.float64)
-    row_sum = dv.sum(axis=1, dtype=np.float64)
-    n_cols = len(range(7, dh.shape[1], 8))
-    n_rows = len(range(7, dv.shape[0], 8))
-    inner_h_n = max(dh.shape[0] * (dh.shape[1] - n_cols), 1)
-    inner_v_n = max(dv.shape[1] * (dv.shape[0] - n_rows), 1)
-    # 가로·세로 ‘안쪽’ 평균을 각각 구해 더한다(경계 열·행만 빼고 계산).
-    inner = ((float(col_sum.sum()) - float(col_sum[7::8].sum())) / inner_h_n
-             + (float(row_sum.sum()) - float(row_sum[7::8].sum())) / inner_v_n)
+    inner = float(dh[::4, ::4].mean()) + float(dv[::4, ::4].mean())
     if inner <= 1e-6:
         return 1.0 if edge <= 1e-6 else 99.0
     return edge / inner
@@ -273,6 +280,7 @@ class AudioAnalyzer:
         self.tone_flat_db = 0.0
         self.tone_lr_db = 0.0
         self.tone = False
+        self._last_tone_fft = -1e9    # v1.1.4 — 톤 FFT는 0.5초에 한 번만(P3)
 
     def push(self, block: np.ndarray, ts: float) -> dict:
         if block is None or len(block) == 0:
@@ -317,6 +325,11 @@ class AudioAnalyzer:
         if self._tone_buf.size < 512:
             self.tone = False
             return
+        # v1.1.4 — FFT는 0.5초에 한 번만 돌린다. 톤 판별은 1초에 1~2번이면 충분하고,
+        # 매 오디오 블록마다 4096점 FFT를 돌리는 건 낭비다. 그 사이에는 직전 값을 쓴다.
+        if ts - self._last_tone_fft < 0.5 and self._tone_buf.size >= 512:
+            return
+        self._last_tone_fft = ts
         win = self._tone_buf[-self.TONE_WINDOW:]
         self.tone_level_db = dbfs(math.sqrt(float(np.mean(win.astype(np.float64) ** 2))))
         self.tone_lr_db = abs(self.l_db - self.r_db)
@@ -418,6 +431,7 @@ class AudioAnalyzer:
         self.total_samples = 0
         self._tone_buf = np.zeros(0, dtype=np.float32)
         self.tone = False
+        self._last_tone_fft = -1e9
         self.tone_purity = 0.0
         self.tone_freq = 0.0
 
@@ -476,6 +490,43 @@ def _merged_items(rules: Rules, item_cfg: Optional[dict]) -> dict:
     return items
 
 
+# v1.1.4 — 병합된 항목 기준 캐시(P5). evaluate()는 워치독(0.2초)·분석(5fps)마다
+# 불리는데, 매번 9개 항목 dict를 처음부터 다시 만드는 건 낭비다. 설정이 바뀔
+# 때만(규칙 객체·설정 내용이 바뀔 때만) 다시 만들고, 그 사이에는 같은 dict를
+# 그대로 쓴다. evaluate()는 이 dict를 읽만 하므로 공유해도 안전하다.
+_MERGED_CACHE: dict = {}
+
+
+def _freeze_cfg(item_cfg: Optional[dict]) -> str:
+    try:
+        import json
+        return json.dumps(item_cfg or {}, sort_keys=True, default=str)
+    except Exception:
+        return repr(item_cfg)
+
+
+def merged_items(rules: Rules, item_cfg: Optional[dict]) -> dict:
+    """_merged_items의 캐시 버전 — 같은 규칙·설정이면 같은 dict를 돌려준다.
+
+    키는 규칙 객체의 id가 아니라 규칙 값 자체다. id는 객체가 지워진 뒤
+    재사용돼 다른 규칙과 충돌할 수 있다(같은 id·다른 임계값 → 잘못된 판정).
+    """
+    import dataclasses
+    try:
+        frozen_rules = tuple(sorted(dataclasses.asdict(rules).items()))
+    except Exception:
+        frozen_rules = repr(rules)
+    key = (frozen_rules, _freeze_cfg(item_cfg))
+    hit = _MERGED_CACHE.get(key)
+    if hit is not None:
+        return hit
+    items = _merged_items(rules, item_cfg)
+    if len(_MERGED_CACHE) >= 16:
+        _MERGED_CACHE.clear()
+    _MERGED_CACHE[key] = items
+    return items
+
+
 def _num(value, default: float) -> float:
     try:
         return float(value)
@@ -526,7 +577,7 @@ def evaluate(frame: Optional[dict], audio: Optional[dict], rules: Rules,
     test_pattern: 그레이+톤 정상 패턴이면 영상 항목(블랙·프리즈·깨짐·자막)을 제외한다.
     excluded: 이 채널에서 아예 보지 않기로 한 항목(설정 → 장애 기준 → 채널별 제외).
     """
-    items = _merged_items(rules, item_cfg)
+    items = merged_items(rules, item_cfg)
     skip = {str(t) for t in (excluded or ())}
     if test_pattern:
         skip |= set(VIDEO_ISSUES)

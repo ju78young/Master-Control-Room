@@ -17,20 +17,37 @@ import numpy as np
 
 
 class FrameRing:
-    """최근 N초 JPEG 프레임 링 버퍼."""
+    """최근 N초 JPEG 프레임 링 버퍼.
 
-    def __init__(self, seconds: float = 22.0) -> None:
+    v1.1.4 — 시간 상한에 바이트 상한을 더했다. 고화질 원본(1080p·30fps,
+    장당 약 83KB) 모드에서는 26초만 쌓아도 채널당 약 65MB·8채널 약 520MB까지
+    갔는데, 상한(기본 40MB)을 두면 오래된 JPEG부터 버려 메모리가 고정된다.
+    클립은 7fps로 엮으므로 링에는 7fps까지만 쌓는다(채널이 그 속도로 넣는다).
+    """
+
+    DEFAULT_MAX_BYTES = 40 * 1024 * 1024
+
+    def __init__(self, seconds: float = 22.0, max_bytes: int = DEFAULT_MAX_BYTES) -> None:
         self.seconds = seconds
+        self.max_bytes = max(1, int(max_bytes))
         self.items: deque[tuple[float, bytes]] = deque()
+        self._bytes = 0
+
+    @property
+    def bytes_used(self) -> int:
+        return self._bytes
 
     def add(self, ts: float, jpeg: bytes) -> None:
         self.items.append((ts, jpeg))
+        self._bytes += len(jpeg)
         self.trim(ts)
 
     def trim(self, now: Optional[float] = None) -> None:
         now = time.time() if now is None else now
-        while self.items and now - self.items[0][0] > self.seconds:
-            self.items.popleft()
+        while self.items and (now - self.items[0][0] > self.seconds
+                              or self._bytes > self.max_bytes):
+            _ts, old = self.items.popleft()
+            self._bytes = max(0, self._bytes - len(old))
 
     def between(self, t0: float, t1: float) -> list[tuple[float, bytes]]:
         return [(ts, jpg) for ts, jpg in self.items if t0 <= ts <= t1]

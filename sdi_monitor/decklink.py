@@ -241,16 +241,31 @@ def list_formats(device: str, ffmpeg_path: str = "") -> dict:
             "raw": text[-1200:]}
 
 
+def _is_interlaced(format_code: str) -> bool:
+    """1080i·525i·625i 같은 인터레이스 포맷인지 — 라벨에 'i'가 붙는다."""
+    import re
+    return bool(re.search(r"\di\d", label_for(code_for(format_code or ""))))
+
+
 def build_live_cmd(ffmpeg: str, device: str, format_code: str, width: int, height: int,
                    fps: float) -> list[str]:
-    """SDI → NUT 파이프(rawvideo bgr24 + PCM 48k stereo)."""
+    """SDI → NUT 파이프(rawvideo bgr24 + PCM 48k stereo).
+
+    v1.1.4 — 인터레이스 입력(1080i·525i·625i)은 yadif로 디인터레이스한다.
+    안 하면 빗살무늬(combing)가 프리즈 차분·블록 깨짐 측정에 잡음으로 들어가
+    오탐이 생긴다. 프로그레시브 입력에는 yadif를 걸지 않는다(화질 저하 방지).
+    """
+    code = code_for(format_code)
+    vf = f"scale={width}:{height}:flags=fast_bilinear"
+    if _is_interlaced(code):
+        vf = f"yadif=0:-1:0,{vf}"
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
-        "-f", "decklink", "-format_code", code_for(format_code),
+        "-f", "decklink", "-format_code", code,
         # 신호가 끊겼을 때 ffmpeg이 컬러바를 만들어 내면 블랙/프리즈로 오인되므로
         # 컬러바 자동 출력을 끄고 무신호로 잡히게 한다.
         "-draw_bars", "0", "-i", device,
-        "-map", "0:v:0", "-vf", f"scale={width}:{height}:flags=fast_bilinear", "-r", str(fps),
+        "-map", "0:v:0", "-vf", vf, "-r", str(fps),
         "-pix_fmt", "bgr24", "-c:v", "rawvideo",
         "-map", "0:a:0?", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
         "-f", "nut", "pipe:1",
