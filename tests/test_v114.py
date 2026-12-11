@@ -97,8 +97,8 @@ def _mosaic(h: int = 1080, w: int = 1920) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ 버전·릴리즈 노트
-def test_version_bumped_to_1_1_4():
-    assert VERSION == "1.1.4"
+def test_version_bumped_to_1_1_5():
+    assert VERSION == "1.1.5"
 
 
 def test_release_notes_v114_exists():

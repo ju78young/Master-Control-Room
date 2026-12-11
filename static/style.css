@@ -87,6 +87,9 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .grid-pick{display:flex;align-items:center;gap:3px;margin-left:auto;border:1px solid var(--line2);
   border-radius:9px;padding:3px;background:#10161e;flex:0 0 auto}
 .grid-pick .gp-lab{font-size:11.5px;color:#7e90a0;padding:0 6px}
+.grid-pick select{font-size:12.5px;font-weight:700;padding:5px 8px;border-radius:6px;color:#eafaff;
+  background:#123040;border:1px solid #2f89a8;cursor:pointer;max-width:200px}
+.grid-pick select option{background:#182430;color:#eafaff}
 .grid-pick button{font-size:12.5px;font-weight:700;padding:5px 11px;border-radius:6px;color:#a8bac9;
   font-family:var(--mono);letter-spacing:.2px}
 .grid-pick button:hover{background:#26374a;color:#eafaff}
@@ -849,3 +852,107 @@ details.rex summary{cursor:pointer;font-size:11px;color:#9fb8cc}
 /* 장애 기준 탭은 드로어를 넓게 — 항목 카드가 한눈에 들어오게 */
 body.rules-wide .drawer{width:620px}
 @media (max-width:760px){ body.rules-wide .drawer{width:100%;max-width:100%} }
+
+/* ================= v1.1.5 — 상단 메뉴 · 알람 독 · 레이아웃 템플릿 · 심플 강조 ================= */
+
+/* ---------- 상단 메뉴바 ---------- */
+.menubar{flex:0 0 auto;display:flex;align-items:center;gap:2px;padding:0 10px;height:40px;
+  background:#10161e;border-bottom:1px solid var(--line);overflow-x:auto}
+.menubar::-webkit-scrollbar{display:none}
+.mbtn{font-size:13px;font-weight:600;color:#b6c6d4;padding:6px 12px;border-radius:6px;white-space:nowrap}
+.mbtn:hover{background:#1a2632;color:#eaf4ff}
+.mbtn.on{background:#123040;color:#eafaff;box-shadow:inset 0 0 0 1px #2f89a8}
+.mbtn#menu-toggle{color:#8fd0e8;font-weight:800}
+.menubar-hint{margin-left:auto;font-size:11.5px;color:#67798a;white-space:nowrap}
+body.menu-collapsed .menubar .mbtn[data-panel], body.menu-collapsed .menubar .menubar-hint{display:none}
+
+/* 상단 메뉴 모드(기본) — 설정창이 위에서 아래로 펼쳐진다 */
+.drawer{top:102px;left:0;right:0;bottom:auto;width:auto;max-width:none;
+  max-height:calc(100vh - 102px);border-left:none;border-bottom:1px solid #253340;
+  box-shadow:0 18px 50px rgba(0,0,0,.5);transform:translateY(-115%)}
+.drawer.open{transform:none}
+.drawer .drawer-tabs{display:none}
+body.rules-wide .drawer{width:auto}
+
+/* 오른쪽 메뉴 모드 — 예전 방식(오른쪽에서 밀고 들어오기) */
+body.menu-right .menubar{display:none}
+body.menu-right .drawer{top:0;right:0;left:auto;bottom:0;width:440px;max-width:94vw;
+  max-height:none;border-left:1px solid #253340;border-bottom:none;
+  box-shadow:-18px 0 50px rgba(0,0,0,.5);transform:translateX(100%)}
+body.menu-right .drawer.open{transform:none}
+body.menu-right .drawer .drawer-tabs{display:flex}
+body.menu-right.rules-wide .drawer{width:620px}
+@media (max-width:760px){ body.menu-right .drawer,body.menu-right.rules-wide .drawer{width:100%;max-width:100%} }
+
+/* ---------- 알람 카드 독 ---------- */
+.alarm-dock{flex:0 0 320px;min-width:0;display:flex;flex-direction:column;
+  background:#10161e;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.alarm-head{display:flex;align-items:center;gap:8px;padding:8px 10px;
+  border-bottom:1px solid var(--line);background:#141d27}
+.alarm-head b{font-size:14px}
+.alarm-n{font-size:11.5px;color:#93a4b2}
+.alarm-head .x{margin-left:auto}
+.alarm-list{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:8px}
+.alarm-empty{padding:16px 10px;font-size:12px;color:#67798a;text-align:center}
+.alarm-card{border:1px solid var(--line2);border-left:4px solid #ffc53d;border-radius:6px;
+  background:#1b2530;padding:9px 10px;display:flex;flex-direction:column;gap:5px}
+.alarm-card.g1{border-left-color:#ff4d4f;background:#241315}
+.alarm-card.g2{border-left-color:#ffc53d}
+.alarm-card .ac-top{display:flex;align-items:baseline;gap:7px}
+.alarm-card .ac-badge{font-family:var(--mono);font-size:11px;font-weight:700;color:#8fd0e8}
+.alarm-card .ac-title{font-size:13px;font-weight:700;flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.alarm-card .ac-grade{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:3px;
+  background:#4a3710;color:#ffd98a}
+.alarm-card.g1 .ac-grade{background:#5c1417;color:#ffb9ba}
+.alarm-card .ac-label{font-size:12px;color:#c3d2de;line-height:1.4}
+.alarm-card .ac-meta{font-size:11px;color:#8498a9;font-family:var(--mono)}
+.alarm-card .ac-btns{display:flex;gap:6px;margin-top:2px}
+.alarm-btn b{background:#5c1417;color:#ffb9ba;border-radius:9px;padding:1px 7px;
+  font-size:11px;margin-left:2px}
+.alarm-btn b.zero{background:#22303d;color:#7e93a5}
+/* 알람창 위치 — 설정 [화면 표시]에서 바꾼다 */
+body.alarm-left #alarm-dock{order:-1}
+body.alarm-top #main,body.alarm-bottom #main{flex-direction:column}
+body.alarm-top #alarm-dock{order:-1;flex:0 0 208px}
+body.alarm-bottom #alarm-dock{flex:0 0 208px}
+@media (max-width:760px){ .alarm-dock{flex-basis:260px} }
+
+/* ---------- 레이아웃 템플릿: PGM·Preview 대형 타일 ---------- */
+#layout-select{background:#070b0f;border:1px solid #23303c;border-radius:4px;color:#e6eef6;
+  padding:5px 8px;font-size:12.5px;font-family:inherit}
+.cell.pgm-big,.cell.pvw-big{grid-column:span 2;grid-row:span 2}
+.cell.pgm-big .i-chips,.cell.pvw-big .i-chips,.cell.pgm-big .i-tl,.cell.pvw-big .i-tl{display:flex}
+.cell.pgm-big .i-node,.cell.pvw-big .i-node{font-size:14px}
+.layout-pgm-center .cell.pgm-big{grid-column:2/span 2;grid-row:2/span 2}
+.layout-pgm-left .cell.pgm-big{grid-column:1/span 2;grid-row:1/span 2}
+.layout-pgm-preview .cell.pgm-big{grid-column:1/span 2;grid-row:1/span 2}
+.layout-pgm-preview .cell.pvw-big{grid-column:3/span 2;grid-row:1/span 2}
+
+/* ---------- 장애 타일 강조 (심플하게 — 굵은 테두리 + 은은한 깜빡임) ---------- */
+.cell.fault{border:2px solid #ff4d4f;
+  box-shadow:0 0 0 2px rgba(255,77,79,.35),0 0 22px rgba(255,77,79,.28) inset;
+  animation:faultPulse 1.2s ease-in-out infinite}
+@keyframes faultPulse{
+  50%{box-shadow:0 0 0 4px rgba(255,77,79,.16),0 0 30px rgba(255,77,79,.20) inset}}
+.node.fault .node-box{border:2px solid #ff4d4f;
+  box-shadow:0 0 0 2px rgba(255,77,79,.30),0 0 18px rgba(255,77,79,.25) inset}
+
+/* ---------- 계통도 편집 도구 (v1.1.5) ---------- */
+.dg-palette{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;
+  background:#10161e;border:1px solid var(--line);border-radius:6px;margin-bottom:4px}
+.dg-pal-lab{font-size:11.5px;color:#7e93a5}
+.dg-pal-chips{display:flex;gap:4px;flex-wrap:wrap}
+.dg-pal-chip{font-size:11px;font-weight:700;font-family:var(--mono);color:#b6c6d4;
+  border:1px solid #2c3f50;border-radius:4px;padding:3px 8px;cursor:grab;background:#16222c}
+.dg-pal-chip:hover{border-color:#5fe0ff;color:#eafaff}
+.dg-pal-chip.dragging{opacity:.5}
+.dg-pal-tpl{font-size:11.5px;color:#7e93a5;display:flex;align-items:center;gap:5px}
+.dg-pal-tpl select{background:#070b0f;border:1px solid #23303c;border-radius:4px;color:#e6eef6;
+  padding:4px 6px;font-size:11.5px;font-family:inherit}
+.dgb-snap{font-size:11.5px;color:#a8bac9;display:flex;align-items:center;gap:4px;white-space:nowrap}
+.dgb-snap input{accent-color:#5ac8fa}
+
+/* ---------- 듀얼 모니터 — 계통도 전용 창 ---------- */
+body.dual-diagram .menubar,body.dual-diagram .demo-strip{display:none}
+body.dual-diagram #btn-quit,body.dual-diagram #btn-add-source{display:none}

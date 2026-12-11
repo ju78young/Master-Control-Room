@@ -55,7 +55,8 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.4</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.5</span>
+      <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
@@ -64,6 +65,18 @@
       <button class="btn quit" id="btn-quit" title="프로그램을 완전히 종료합니다 — 앱 창·서버·수신 스레드까지 끝냅니다">프로그램 종료</button>
     </div>
   </header>
+
+  <!-- 상단 메뉴바 (v1.1.5) — 설정·입력·이력을 위에서 바로 연다. ☰로 접었다 펼 수 있다 -->
+  <div class="menubar" id="menubar" role="navigation" aria-label="메뉴">
+    <button class="mbtn" id="menu-toggle" title="메뉴바 접기/펼치기">☰ 메뉴</button>
+    <button class="mbtn" data-panel="input" title="입력 — 채널 소스·보조 소스 추가">입력</button>
+    <button class="mbtn" data-panel="channels" title="채널 — 이름·설명 바꾸기">채널</button>
+    <button class="mbtn" data-panel="rules" title="장애 기준 — 항목별 지속 시간·등급·제외">장애 기준</button>
+    <button class="mbtn" data-panel="history" title="장애 이력 — 오늘 장애·클립">이력</button>
+    <button class="mbtn" data-panel="settings" title="설정 — 화면·레이아웃·알림">설정</button>
+    <button class="mbtn" data-panel="fault" title="강제 장애 — 시험용 신호 끊기">강제 장애</button>
+    <span class="menubar-hint" id="menubar-hint">설정은 상단 메뉴에서 — 레이아웃·듀얼 모니터·알람 위치</span>
+  </div>
 
   <!-- 데모 바 (v1.1.0) — 신호를 실제로 끊긴 것처럼 만들어 계통도·알람까지 시험한다 -->
   <div class="demo-strip" id="demo-strip" aria-label="데모 — 신호 강제 끊김(시험)">
@@ -79,17 +92,30 @@
     <section id="multiview" class="mv" aria-label="채널 멀티뷰어">
       <div class="mv-bar">
         <span class="mv-lab"><b>채널 격자</b><em id="mv-count">8채널 · 4×2</em></span>
-        <span class="grid-pick" id="grid-pick" role="group" aria-label="멀티뷰어 격자 선택">
-          <span class="gp-lab">격자</span>
-          <button data-grid="4x2" title="4열×2행 8칸 — 보조 소스는 아래 띠에">4×2</button>
-          <button data-grid="4x3" title="4열×3행 12칸 — 보조 소스까지 같은 크기 타일로">4×3</button>
-          <button data-grid="4x4" title="4열×4행 16칸 — 보조 소스까지 같은 크기 타일로">4×4</button>
-          <button data-grid="auto" title="채널 수에 맞춤 — 8개 이하 4×2 · 9~12개 4×3 · 13~16개 4×4">자동</button>
+        <span class="grid-pick" id="layout-pick" role="group" aria-label="멀티뷰어 레이아웃 템플릿 선택">
+          <span class="gp-lab">레이아웃</span>
+          <select id="layout-select" aria-label="레이아웃 템플릿">
+            <option value="even-2x4">2×4 균등</option>
+            <option value="even-4x4">4×4 균등</option>
+            <option value="pgm-center">PGM 대형 중앙</option>
+            <option value="pgm-left">PGM 대형 좌측</option>
+            <option value="pgm-preview">PGM + Preview 대형</option>
+          </select>
         </span>
       </div>
       <div class="grid" id="grid-main"></div>
       <div class="mv-extra" id="multiview-extra" hidden></div>
     </section>
+
+    <!-- 알람 카드 독 (v1.1.5) — 진행 중 장애를 카드로 쌓는다. 위치는 설정 [화면 표시]에서 -->
+    <aside id="alarm-dock" class="alarm-dock" aria-label="진행 중 장애 알람" hidden>
+      <div class="alarm-head">
+        <b>알람</b><span class="alarm-n" id="alarm-n">0건 진행 중</span>
+        <button class="x" id="alarm-close" aria-label="알람창 닫기">×</button>
+      </div>
+      <div class="alarm-list" id="alarm-list"></div>
+      <div class="alarm-empty" id="alarm-empty">진행 중 장애가 없습니다</div>
+    </aside>
 
     <section id="diagram" class="diagram" hidden>
       <div class="dg-canvas" id="dg-canvas">
@@ -113,6 +139,16 @@
         <div class="node" id="node-7" data-ch="7"></div>
         <div class="node wide" id="node-8" data-ch="8"></div>
       </div>
+      <div class="dg-palette" id="dg-palette" hidden>
+        <span class="dg-pal-lab">채널을 끌어다 놓으면 그 자리로 이동 · 클릭하면 선택</span>
+        <span class="dg-pal-chips" id="dg-pal-chips"></span>
+        <label class="dg-pal-tpl">템플릿
+          <select id="dg-template" aria-label="계통도 템플릿">
+            <option value="">템플릿 선택…</option>
+          </select>
+        </label>
+        <button class="btn small" id="dgb-template-apply" title="고른 템플릿으로 계통도를 통째로 바꿉니다">템플릿 적용</button>
+      </div>
       <div class="dg-foot">
         <button class="btn" id="btn-edit-diagram"
                 title="네모칸을 끌어 옮기고 모서리로 크기를 바꿉니다 · [+ 화살표 연결]로 신호 흐름을 잇습니다">계통도 편집</button>
@@ -126,6 +162,17 @@
                 title="선택한 화살표를 지웁니다">화살표 삭제</button>
         <button class="btn dgb-edit" id="dgb-cancel" disabled
                 title="화살표 연결·선택을 취소합니다 (ESC)">취소</button>
+        <button class="btn dgb-edit" id="dgb-undo" disabled
+                title="되돌리기 (Ctrl+Z) — 마지막 편집을 취소합니다">↩ 실행 취소</button>
+        <button class="btn dgb-edit" id="dgb-redo" disabled
+                title="다시 실행 (Ctrl+Shift+Z) — 취소한 편집을 되돌립니다">↪ 다시 실행</button>
+        <button class="btn dgb-edit" id="dgb-autoconnect"
+                title="화살표 자동 연결 — 채널 번호 순서대로 주 화살표로 잇습니다">⚡ 화살표 자동 연결</button>
+        <button class="btn dgb-edit" id="dgb-copy" disabled
+                title="선택한 네모칸 크기를 복사합니다 (Ctrl+C)">복사</button>
+        <button class="btn dgb-edit" id="dgb-paste" disabled
+                title="복사한 크기를 선택한 네모칸에 붙여넣습니다 (Ctrl+V)">붙여넣기</button>
+        <label class="dgb-snap" title="격자 맞춤 — 네모칸을 옮길 때 5% 격자에 맞게 붙입니다"><input type="checkbox" id="dgb-snap" checked> 격자 맞춤</label>
         <span class="dg-msg" id="dg-msg">편집을 누르면 네모칸을 옮기고 크기를 바꿀 수 있습니다</span>
         <div class="legend" aria-hidden="true">
           <span class="lg ok"><i></i>정상 흐름</span>

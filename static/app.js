@@ -10,7 +10,8 @@ const S = {
   data: null, settings: null, local: true, readOnly: false,
   previewProfiles: [],
   view: 'multiview', drawer: null, pending: {}, dl: null, bulkMsg: { text: '', ok: true },
-  grid: 'auto',
+  layout: 'even-2x4', display: null, layoutMeta: [],
+  alarmOpen: false, alarmAck: new Set(),
   // v1.1.0 — 파일 찾기·일괄 넣기·텔레그램 창
   pick: { paths: [], channels: [] }, demoMsg: { text: '', ok: true },
   tg: { open: false, timer: 0 },
@@ -27,46 +28,78 @@ const timelines = {};  // ch -> [60 segments]
 const BASE_COUNT = 8;
 let chanSig = '';
 
-/* ---------------- 멀티뷰어 격자 (v1.0.7) --------------
-   4×2(기본, 보조 소스는 아래 띠) · 4×3(12칸) · 4×4(16칸) · 자동(채널 수에 맞춤).
-   4×3·4×4에서는 보조 소스(CH9~CH16)도 CH1~CH8과 같은 크기의 타일로 들어간다. */
-const GRID_MODES = ['4x2', '4x3', '4x4', 'auto'];
+/* ---------------- 멀티뷰어 레이아웃 템플릿 (v1.1.5) --------------
+   even-2x4(기본, 보조 소스는 아래 띠) · even-4x4(16채널 균등)
+   pgm-center(PGM 대형 중앙) · pgm-left(PGM 대형 좌측)
+   pgm-preview(PGM + Preview 대형 상단).
+   16채널(4×4)까지만 고려한다. 대형 타일은 2×2를 차지한다. */
+const LAYOUT_DEFS = {
+  'even-2x4': { cols: 4, rows: 2, label: '2×4 균등' },
+  'even-4x4': { cols: 4, rows: 4, label: '4×4 균등' },
+  'pgm-center': { cols: 4, rows: 4, label: 'PGM 대형 중앙' },
+  'pgm-left': { cols: 4, rows: 3, label: 'PGM 대형 좌측' },
+  'pgm-preview': { cols: 4, rows: 4, label: 'PGM + Preview 대형' },
+};
+const LAYOUT_KEYS = Object.keys(LAYOUT_DEFS);
+const GRID_MODES = LAYOUT_KEYS;   // 예전 이름 — 호환용
 
-function gridPlan(count) {
-  const mode = GRID_MODES.includes(S.grid) ? S.grid : 'auto';
-  if (mode === '4x2') return { mode, cols: 4, rows: 2, strip: true };
-  if (mode === '4x3') return { mode, cols: 4, rows: count <= 12 ? 3 : 4, strip: false };
-  if (mode === '4x4') return { mode, cols: 4, rows: 4, strip: false };
-  return { mode: 'auto', cols: 4, rows: count <= 8 ? 2 : count <= 12 ? 3 : 4,
-           strip: count <= BASE_COUNT };
+function layoutKey() {
+  const k = (S.display && S.display.layout) || S.layout || 'even-2x4';
+  return LAYOUT_KEYS.includes(k) ? k : 'even-2x4';
 }
+function pgmChannel() { return (S.display && +S.display.pgm_channel) || 1; }
+function pvwChannel() { return (S.display && +S.display.pvw_channel) || 2; }
+
+function layoutPlan(count) {
+  const key = layoutKey();
+  const def = LAYOUT_DEFS[key];
+  let rows = def.rows;
+  if (key === 'pgm-left' && count > 8) rows = 4;
+  const big = (key === 'pgm-center' || key === 'pgm-left') ? 1
+    : key === 'pgm-preview' ? 2 : 0;
+  const slots = def.cols * rows - big * 3;   // 대형 타일 하나가 4칸 중 3칸을 더 쓴다
+  return { mode: key, cols: def.cols, rows, strip: count > slots, slots, big,
+           pgm: pgmChannel(), pvw: pvwChannel() };
+}
+const gridPlan = layoutPlan;   // 예전 이름 — 호환용
 
 function applyGridPlan(count) {
-  const plan = gridPlan(count);
+  const plan = layoutPlan(count);
   const g = $('#grid-main');
   if (g) {
     g.style.setProperty('--cols', plan.cols);
     g.style.setProperty('--rows', plan.rows);
     g.dataset.rows = plan.rows;
+    g.className = 'grid layout-' + plan.mode;
   }
   const em = $('#mv-count');
   if (em) {
-    const stripTx = (plan.strip && count > BASE_COUNT) ? ' + 보조 띠' : '';
-    em.textContent = `${count}채널 · ${plan.cols}×${plan.rows}${stripTx}`;
+    const stripTx = (plan.strip && count > plan.slots) ? ' + 보조 띠' : '';
+    em.textContent = `${count}채널 · ${LAYOUT_DEFS[plan.mode].label}${stripTx}`;
   }
   const tab = $('#tab-mv-name');
-  if (tab) tab.textContent = `${plan.cols}×${plan.rows} 멀티뷰어`;
-  $$('#grid-pick button').forEach(b => b.classList.toggle('on', b.dataset.grid === plan.mode));
+  if (tab) tab.textContent = `${LAYOUT_DEFS[plan.mode].label} 멀티뷰어`;
+  const sel = $('#layout-select');
+  if (sel) sel.value = plan.mode;
   return plan;
 }
 
-function setGridMode(mode) {
-  if (!GRID_MODES.includes(mode) || mode === S.grid) return;
-  S.grid = mode;
-  try { localStorage.setItem('sdi.grid', mode); } catch (e) { }
+async function setLayout(mode) {
+  if (!LAYOUT_KEYS.includes(mode) || mode === layoutKey()) return;
+  S.layout = mode;
+  if (!S.display) S.display = {};
+  S.display.layout = mode;
+  try { localStorage.setItem('sdi.layout', mode); } catch (e) { }
   chanSig = '';                    // 다음 render에서 타일을 다시 만든다
   render();
+  try {
+    await fetch('/api/settings', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ display: { layout: mode } }),
+    });
+  } catch (e) { /* 저장은 다음에 — 화면은 이미 바뀐다 */ }
 }
+const setGridMode = setLayout;   // 예전 이름 — 호환용
 
 function nodeInner() {
   return `
@@ -91,11 +124,14 @@ function buildCells(chs) {
   const plan = applyGridPlan(chs.length);
   grid.innerHTML = '';
   strip.innerHTML = '';
-  for (const ch of chs) {
+  for (let i = 0; i < chs.length; i++) {
+    const ch = chs[i];
     const extra = ch.ch > BASE_COUNT;
-    const toStrip = extra && plan.strip;
+    const toStrip = plan.strip && i >= plan.slots;   // 격자에 안 들어가면 아래 띠로
     const el = document.createElement('div');
-    el.className = 'cell' + (extra ? ' extra' : '');
+    el.className = 'cell' + (extra ? ' extra' : '')
+      + (plan.big && ch.ch === plan.pgm ? ' pgm-big' : '')
+      + (plan.mode === 'pgm-preview' && ch.ch === plan.pvw ? ' pvw-big' : '');
     el.id = 'cell-' + ch.ch;
     el.innerHTML = `
       <div class="cv">
@@ -154,7 +190,7 @@ function buildCells(chs) {
       toggleDemo(ch.ch);
     });
   }
-  strip.hidden = !(plan.strip && chs.length > BASE_COUNT);
+  strip.hidden = !plan.strip;   // 격자에 안 들어간 채널이 있을 때만 아래 띠를 보인다
 }
 
 function buildNodes(chs) {
@@ -184,7 +220,8 @@ function buildNodes(chs) {
 }
 
 function ensureBoards(chs) {
-  const sig = S.grid + '|' + chs.map(c => `${c.ch}:${c.title}`).join('|');
+  const sig = layoutKey() + '|' + pgmChannel() + ':' + pvwChannel() + '|'
+    + chs.map(c => `${c.ch}:${c.title}`).join('|');
   if (sig === chanSig) return;
   if (Z.ch) closeModal();          // 채널 구성이 바뀌면 확대 화면은 닫는다
   chanSig = sig;
@@ -231,6 +268,7 @@ function render() {
     renderNode(ch);
   }
   renderBanner(d.latest_incident);
+  renderAlarmDock();
   renderDemoBar(d.channels);
   if (S.drawer === 'history') renderHistory();
   renderZoom();
@@ -452,6 +490,66 @@ function renderBanner(inc) {
   else btn.hidden = true;
 }
 
+/* ---------------- 알람 카드 독 (v1.1.5) ----------------
+   진행 중 장애를 카드로 쌓는다. [확인]을 누르면 카드가 사라지고(확인 기록은 이 기기에 저장),
+   복구되면 자동으로 사라진다. 1등급이 새로 생기면 독이 자동으로 열린다. */
+const _seenAlarmIds = new Set();
+function loadAlarmAck() {
+  try {
+    const arr = JSON.parse(localStorage.getItem('sdi.ack') || '[]');
+    S.alarmAck = new Set(Array.isArray(arr) ? arr.slice(-200) : []);
+  } catch (e) { S.alarmAck = new Set(); }
+}
+function saveAlarmAck() {
+  try { localStorage.setItem('sdi.ack', JSON.stringify([...S.alarmAck].slice(-200))); } catch (e) { }
+}
+function activeIncidents() {
+  return (S.data?.incidents || []).filter(i => i.status === '진행' && !S.alarmAck.has(i.id));
+}
+function renderAlarmDock() {
+  const dock = $('#alarm-dock');
+  if (!dock) return;
+  const act = activeIncidents();
+  const cnt = $('#alarm-count');
+  if (cnt) {
+    cnt.hidden = act.length === 0;
+    cnt.textContent = act.length;
+    cnt.classList.toggle('zero', act.length === 0);
+  }
+  // 1등급이 새로 생기면 독을 자동으로 연다
+  for (const inc of act) {
+    if (inc.grade === 1 && !_seenAlarmIds.has(inc.id)) S.alarmOpen = true;
+    _seenAlarmIds.add(inc.id);
+  }
+  const show = S.alarmOpen && S.view === 'multiview';
+  dock.hidden = !show;
+  if (!show) return;
+  $('#alarm-n').textContent = `${act.length}건 진행 중`;
+  const list = $('#alarm-list');
+  $('#alarm-empty').hidden = act.length > 0;
+  list.innerHTML = act.map(inc => {
+    const v = inc.verdict || {};
+    return `<div class="alarm-card g${inc.grade === 1 ? 1 : 2}" data-id="${escapeAttr(inc.id)}">
+      <div class="ac-top"><span class="ac-badge">${escapeAttr(inc.badge)}</span>
+        <span class="ac-title">${escapeAttr(inc.title)}</span>
+        <span class="ac-grade">${inc.grade === 1 ? '1등급' : inc.grade === 2 ? '2등급' : '경고'}</span></div>
+      <div class="ac-label">${escapeAttr(inc.label_display || inc.label)} · ${escapeAttr(v.cause || '')}</div>
+      <div class="ac-meta">${escapeAttr((inc.started_at || '').slice(11, 19))} 시작 · ${inc.duration_sec}초 경과</div>
+      <div class="ac-btns">
+        <button class="btn small primary" data-ack="${escapeAttr(inc.id)}">확인</button>
+        ${inc.media && inc.media.clip ? `<button class="btn small" data-clip="${escapeAttr(inc.id)}">20초 클립</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  $$('#alarm-list [data-ack]').forEach(b => b.onclick = () => {
+    S.alarmAck.add(b.dataset.ack); saveAlarmAck(); renderAlarmDock();
+  });
+  $$('#alarm-list [data-clip]').forEach(b => b.onclick = () => {
+    const inc = (S.data?.incidents || []).find(i => i.id === b.dataset.clip);
+    if (inc) openClip(inc);
+  });
+}
+
 /* ---------------- 계통도 배치·연결·편집 (v1.0.6) ----------------
    노드 위치(x·y)와 크기(w·h)는 캔버스 대비 비율(0~1)로 /api/diagram에 저장한다 —
    창 크기·해상도가 달라도 같은 배치가 나오고, 새로고침·재실행·사내망 접속에서도 유지된다.
@@ -459,7 +557,8 @@ function renderBanner(inc) {
    눌러 화살표 잇기 · 화살표를 눌러 주/예비 전환·삭제. */
 const DG = {
   editing: false, connect: false, nodes: {}, edges: [], defaults: null, custom: false, ready: false,
-  selNode: 0, selEdge: -1, saveTimer: 0, raf: 0,
+  selNode: 0, selEdge: -1, saveTimer: 0, raf: 0, snap: true,
+  hist: [], histIdx: -1, clipboard: null, templates: [],
   limits: { min: { w: 0.06, h: 0.08 }, max: { w: 0.60, h: 0.96 }, grid: 0.005 },
 };
 let DGDRAG = null;
@@ -625,7 +724,14 @@ async function loadDiagram(retry) {
     DG.defaults = j.default || null;
     DG.custom = !!j.diagram.custom;
     if (j.limits && j.limits.min) DG.limits = j.limits;
+    DG.templates = j.templates || DG.templates;
     DG.ready = true;
+    if (!DG._histInit) {   // 처음 받은 배치로 실행 취소 기록을 시작한다
+      DG._histInit = true;
+      DG.hist = [JSON.stringify({ nodes: DG.nodes, edges: DG.edges })];
+      DG.histIdx = 0;
+    }
+    renderDiagramPalette();
     layoutNodes();
     updateDiagramBar();
     drawLinks(true);
@@ -661,6 +767,137 @@ async function saveDiagram() {
   }
 }
 
+/* ---------------- 실행 취소·다시 실행 (v1.1.5) ----------------
+   바꾼 뒤의 배치를 기록에 쌓는다. Ctrl+Z로 한 단계씩 되돌리고
+   Ctrl+Shift+Z(Ctrl+Y)로 다시 앞으로 간다. 최대 50단계. */
+function dgPushHistory() {
+  const s = JSON.stringify({ nodes: DG.nodes, edges: DG.edges });
+  if (DG.hist[DG.histIdx] === s) return;
+  DG.hist = DG.hist.slice(0, DG.histIdx + 1);
+  DG.hist.push(s);
+  if (DG.hist.length > 50) DG.hist.shift();
+  DG.histIdx = DG.hist.length - 1;
+  updateDiagramBar();
+}
+function dgApplyHistory() {
+  try {
+    const s = JSON.parse(DG.hist[DG.histIdx]);
+    DG.nodes = s.nodes; DG.edges = s.edges;
+  } catch (e) { return; }
+  DG.custom = true;
+  layoutNodes(); refreshSel(); drawLinks(true);
+  saveDiagramSoon();
+  updateDiagramBar();
+}
+function undoDiagram() {
+  if (DG.histIdx > 0) { DG.histIdx--; dgApplyHistory(); setDgMsg('되돌렸습니다'); }
+}
+function redoDiagram() {
+  if (DG.histIdx < DG.hist.length - 1) { DG.histIdx++; dgApplyHistory(); setDgMsg('다시 실행했습니다'); }
+}
+
+/* ---------------- 템플릿·자동 연결·크기 복사 (v1.1.5) ---------------- */
+async function applyDiagramTemplate() {
+  const sel = $('#dg-template');
+  const name = sel && sel.value;
+  if (!name) { setDgMsg('템플릿을 먼저 고르세요', true); return; }
+  if (!confirm('계통도를 고른 템플릿으로 통째로 바꿀까요? 지금 배치는 실행 취소로 되돌릴 수 있습니다.')) return;
+  try {
+    const r = await fetch('/api/diagram/template', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setDgMsg(j.detail || '템플릿을 적용하지 못했습니다', true); return; }
+    DG.nodes = j.diagram.nodes || {}; DG.edges = j.diagram.edges || [];
+    DG.custom = true; DG.selNode = 0; DG.selEdge = -1;
+    dgPushHistory();
+    layoutNodes(); refreshSel(); drawLinks(true);
+    setDgMsg('템플릿을 적용했습니다');
+  } catch (e) {
+    setDgMsg('템플릿 적용 실패 — 서버 연결을 확인하세요', true);
+  }
+}
+async function autoConnectDiagram() {
+  try {
+    const r = await fetch('/api/diagram/auto-connect', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { setDgMsg(j.detail || '자동 연결하지 못했습니다', true); return; }
+    DG.nodes = j.diagram.nodes || DG.nodes; DG.edges = j.diagram.edges || [];
+    DG.custom = true;
+    dgPushHistory();
+    layoutNodes(); refreshSel(); drawLinks(true);
+    setDgMsg('채널 순서대로 화살표를 자동으로 이었습니다');
+  } catch (e) {
+    setDgMsg('자동 연결 실패 — 서버 연결을 확인하세요', true);
+  }
+}
+function copyNodeSize() {
+  const n = DG.nodes[DG.selNode];
+  if (!n) return;
+  DG.clipboard = { w: n.w, h: n.h };
+  setDgMsg(`${dgBadge(DG.selNode)} 크기 복사됨 — 다른 네모칸을 골라 [붙여넣기]`);
+  updateDiagramBar();
+}
+function pasteNodeSize() {
+  const n = DG.nodes[DG.selNode];
+  if (!n || !DG.clipboard) return;
+  n.w = DG.clipboard.w; n.h = DG.clipboard.h;
+  dgPushHistory();
+  applyNodeRect(nodes[DG.selNode], n);
+  drawLinks(true); saveDiagramSoon();
+  setDgMsg(`${dgBadge(DG.selNode)}에 복사한 크기를 붙여넣었습니다`);
+}
+
+/* ---------------- 채널 팔레트 (v1.1.5) ----------------
+   편집 모드에서 채널 칩을 끌어다 계통도 위에 놓으면 그 자리로 옮긴다.
+   칩을 클릭하면 해당 네모칸이 선택된다. */
+function renderDiagramPalette() {
+  const pal = $('#dg-palette');
+  if (!pal) return;
+  pal.hidden = !DG.editing;
+  const chips = $('#dg-pal-chips');
+  if (chips) {
+    const chs = (S.data?.channels || []).map(c => c.ch);
+    chips.innerHTML = chs.map(ch =>
+      `<button class="dg-pal-chip" draggable="true" data-pal="${ch}" title="끌어다 놓으면 그 자리로 이동 · 클릭하면 선택">CH${ch}</button>`).join('');
+    $$('#dg-pal-chips [data-pal]').forEach(b => {
+      b.addEventListener('click', () => { DG.selNode = +b.dataset.pal; DG.selEdge = -1; refreshSel(); drawLinks(true); });
+      b.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', b.dataset.pal); b.classList.add('dragging'); });
+      b.addEventListener('dragend', () => b.classList.remove('dragging'));
+    });
+  }
+  const sel = $('#dg-template');
+  if (sel && DG.templates.length) {
+    sel.innerHTML = '<option value="">템플릿 선택…</option>' + DG.templates.map(t =>
+      `<option value="${escapeAttr(t.key)}">${escapeAttr(t.label)} — ${escapeAttr(t.desc)}</option>`).join('');
+  }
+}
+function wirePaletteDrop() {
+  const host = dgHost();
+  if (!host || host._palWired) return;
+  host._palWired = true;
+  host.addEventListener('dragover', e => { if (DG.editing) e.preventDefault(); });
+  host.addEventListener('drop', e => {
+    if (!DG.editing) return;
+    const ch = +((e.dataTransfer && e.dataTransfer.getData('text/plain')) || 0);
+    const n = DG.nodes[ch];
+    if (!ch || !n) return;
+    e.preventDefault();
+    const hr = host.getBoundingClientRect();
+    const px = (e.clientX - hr.left) / Math.max(1, hr.width);
+    const py = (e.clientY - hr.top) / Math.max(1, hr.height);
+    const grid = DG.snap ? 0.05 : (DG.limits.grid || 0.005);
+    const snap = v => Math.round(v / grid) * grid;
+    n.x = Math.min(Math.max(0, snap(px - n.w / 2)), Math.max(0, 1 - n.w));
+    n.y = Math.min(Math.max(0, snap(py - n.h / 2)), Math.max(0, 1 - n.h));
+    dgPushHistory();
+    applyNodeRect(nodes[ch], n);
+    drawLinks(true); saveDiagramSoon();
+    setDgMsg(`${dgBadge(ch)}를 여기로 옮겼습니다`);
+  });
+}
+
 async function resetDiagram() {
   if (DG.custom && !confirm('옮긴 위치·크기와 직접 이은 화살표를 지우고 기본 계통도로 되돌릴까요?')) return;
   try {
@@ -672,6 +909,7 @@ async function resetDiagram() {
     DG.defaults = j.default || DG.defaults;
     DG.custom = false;
     DG.selNode = 0; DG.selEdge = -1;
+    dgPushHistory();
     layoutNodes(); refreshSel(); drawLinks(true);
     setDgMsg('기본 2열 배치와 화살표로 복원했습니다');
   } catch (e) {
@@ -690,6 +928,7 @@ function setDiagramEditing(on) {
   DG.selNode = 0; DG.selEdge = -1;
   dgConnect(false, true);
   $('#diagram').classList.toggle('editing', DG.editing);
+  renderDiagramPalette();
   updateDiagramBar();
   refreshSel();
   drawLinks(true);
@@ -739,6 +978,12 @@ function updateDiagramBar() {
   if (fl) fl.disabled = !hasEdge;
   if (de) de.disabled = !hasEdge;
   if (ca) ca.disabled = !DG.connect && !DG.selNode && !hasEdge;
+  const un = $('#dgb-undo'), re = $('#dgb-redo');
+  if (un) un.disabled = DG.histIdx <= 0;
+  if (re) re.disabled = DG.histIdx >= DG.hist.length - 1;
+  const cp = $('#dgb-copy'), pa = $('#dgb-paste');
+  if (cp) cp.disabled = !DG.selNode;
+  if (pa) pa.disabled = !DG.selNode || !DG.clipboard;
 }
 
 function refreshSel() {
@@ -792,6 +1037,7 @@ function addEdge(a, b) {
   DG.edges.push({ a, b, kind: 'main', label: '' });
   DG.selNode = 0;
   DG.selEdge = DG.edges.length - 1;
+  dgPushHistory();
   refreshSel();
   drawLinks(true);
   saveDiagramSoon();
@@ -804,6 +1050,7 @@ function flipEdge() {
   if (['MAIN', '예비', '실선', '점선'].includes(e.label)) {
     e.label = e.kind === 'main' ? '실선' : '점선';
   }
+  dgPushHistory();
   refreshSel();
   drawLinks(true);
   saveDiagramSoon();
@@ -814,6 +1061,7 @@ function deleteEdge() {
   if (DG.selEdge < 0 || DG.selEdge >= DG.edges.length) return;
   const [e] = DG.edges.splice(DG.selEdge, 1);
   DG.selEdge = -1;
+  dgPushHistory();
   refreshSel();
   drawLinks(true);
   if (e) setDgMsg(`화살표 삭제 ${dgBadge(e.a)} → ${dgBadge(e.b)}`);
@@ -870,7 +1118,7 @@ function dgMove(e) {
   const hr = host.getBoundingClientRect();
   const px = (e.clientX - hr.left) / Math.max(1, hr.width);
   const py = (e.clientY - hr.top) / Math.max(1, hr.height);
-  const grid = DG.limits.grid || 0.005;
+  const grid = DG.snap ? 0.05 : (DG.limits.grid || 0.005);   // 격자 맞춤이 켜져 있으면 5% 단위로 붙인다
   const snap = v => Math.round(v / grid) * grid;
   // 화면에서는 픽셀 기준 최소 크기(약 92×80px)도 지켜 너무 작아지지 않게 한다.
   const minW = Math.max(DG.limits.min.w, 92 / Math.max(120, hr.width));
@@ -897,6 +1145,7 @@ function dgUp() {
   d.el.classList.remove('drag');
   if (d.moved) {
     d.el._draggedAt = Date.now();
+    dgPushHistory();
     drawLinks(true);
     setDgMsg('저장 중…');
     saveDiagramSoon();
@@ -966,7 +1215,10 @@ function setView(v) {
   });
   if (v === 'diagram') requestAnimationFrame(() => setTimeout(() => { layoutNodes(); drawLinks(true); }, 30));
   // 보기 선택은 이 기기에서만 유지한다(새로고침해도 그대로, 다른 PC 화면은 그대로).
-  try { localStorage.setItem('sdi.view', v); } catch (e) { }
+  // 단, 듀얼 모니터 두 번째 창(계통도 전용)은 메인 창의 보기 선택을 덮지 않는다.
+  if (!document.body.classList.contains('dual-diagram')) {
+    try { localStorage.setItem('sdi.view', v); } catch (e) { }
+  }
 }
 
 function updateBrand() {
@@ -988,7 +1240,9 @@ function updateBrand() {
 function openDrawer(panel) {
   S.drawer = panel;
   const d = $('#drawer');
-  d.hidden = false; $('#scrim').hidden = false;
+  d.hidden = false;
+  // 상단 메뉴 모드에서는 드로어가 아래로 펼쳐지는 메뉴라 멀티뷰어를 막지 않는다
+  $('#scrim').hidden = !document.body.classList.contains('menu-right');
   requestAnimationFrame(() => d.classList.add('open'));
   switchPanel(panel);
 }
@@ -1003,6 +1257,7 @@ function switchPanel(p) {
   document.body.classList.toggle('rules-wide', p === 'rules');
   $$('.panel').forEach(x => x.classList.toggle('on', x.id === 'panel-' + p));
   $$('.dtab').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
+  $$('#menubar [data-panel]').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
   if (p === 'fault') renderFaultPanel();
   if (p === 'input') { renderInputPanel(); if (!S.dl) scanDecklink(); }
   if (p === 'channels') renderChannelPanel();
@@ -1352,7 +1607,45 @@ function renderSettings() {
         <span class="pv-t"><b>${escapeAttr(p.label)}</b><em>${escapeAttr(p.short)} · ${p.fps}fps</em></span>
         <span class="pv-d">${escapeAttr(p.desc)}</span>
       </label>`).join('');
+  /* 화면 표시 (v1.1.5) — 레이아웃·PGM/Preview·메뉴·알람 위치·듀얼 모니터 */
+  const d = S.display || {};
+  const layoutList = S.layoutMeta.length ? S.layoutMeta : LAYOUT_KEYS.map(k => ({ key: k, label: LAYOUT_DEFS[k].label }));
+  const chOpts = sel => Array.from({ length: 16 }, (_, i) =>
+    `<option value="${i + 1}"${sel === i + 1 ? ' selected' : ''}>CH${i + 1}</option>`).join('');
   $('#panel-settings').innerHTML = `
+    <h4>화면 표시 — 레이아웃·메뉴·알람 위치</h4>
+    <p class="note">레이아웃·메뉴·알람창 위치는 바로 저장돼 다음 실행 때도 그대로입니다.
+      핵심 정보(채널 상태·장애 알림·클립)만 보이도록 화면은 간결하게 유지합니다.</p>
+    <div class="field"><label>멀티뷰어 레이아웃</label>
+      <div class="layout-wrap" id="layout-wrap" role="radiogroup" aria-label="멀티뷰어 레이아웃">
+        ${layoutList.map(t => `
+        <label class="pv-card${t.key === (d.layout || 'even-2x4') ? ' on' : ''}" data-layout="${escapeAttr(t.key)}"
+               title="${escapeAttr(t.desc || '')}">
+          <input type="radio" name="layout" value="${escapeAttr(t.key)}"${t.key === (d.layout || 'even-2x4') ? ' checked' : ''}>
+          <span class="pv-t"><b>${escapeAttr(t.label)}</b></span>
+          ${t.desc ? `<span class="pv-d">${escapeAttr(t.desc)}</span>` : ''}
+        </label>`).join('')}
+      </div></div>
+    <div class="field inline" style="gap:10px">
+      <label>PGM 채널 <select id="ds-pgm">${chOpts(+d.pgm_channel || 1)}</select></label>
+      <label>Preview 채널 <select id="ds-pvw">${chOpts(+d.pvw_channel || 2)}</select></label>
+    </div>
+    <div class="field"><label>메뉴 위치</label>
+      <div class="inline">
+        <label style="font-size:12px"><input type="radio" name="ds-menu" value="top"${d.menu !== 'right' ? ' checked' : ''}> 상단</label>
+        <label style="font-size:12px"><input type="radio" name="ds-menu" value="right"${d.menu === 'right' ? ' checked' : ''}> 오른쪽</label>
+      </div></div>
+    <div class="field"><label>알람창 위치</label>
+      <select id="ds-alarm">
+        <option value="right"${d.alarm_position === 'right' ? ' selected' : ''}>오른쪽</option>
+        <option value="left"${d.alarm_position === 'left' ? ' selected' : ''}>왼쪽</option>
+        <option value="top"${d.alarm_position === 'top' ? ' selected' : ''}>위쪽</option>
+        <option value="bottom"${d.alarm_position === 'bottom' ? ' selected' : ''}>아래쪽</option>
+      </select></div>
+    <div class="field"><label style="font-size:12px"><input type="checkbox" id="ds-dual"${d.dual_monitor ? ' checked' : ''}> 듀얼 모니터 — 계통도를 두 번째 창으로 따로 띄우기</label>
+      <div class="inline" style="margin-top:6px"><button class="btn small" id="ds-dual-open">계통도 창 지금 열기</button></div></div>
+    <div class="inline" style="margin:8px 0 4px"><button class="btn primary" id="ds-save">화면 표시 저장</button><span class="msg" id="ds-msg"></span></div>
+
     <h4>감시 화면 화질·부하
       <span class="pv-now" id="pv-now">${escapeAttr(pvNow)}</span>
     </h4>
@@ -1432,6 +1725,42 @@ function renderSettings() {
     <div class="inline"><button class="btn small" id="open-report">오늘 일일 리포트</button>
       <button class="btn small" id="open-input">입력 구성(DeckLink)</button></div>`;
   $('#qr-img').src = '/qr.png?t=' + Date.now();
+
+  /* 화면 표시 저장 (v1.1.5) */
+  $$('#layout-wrap .pv-card').forEach(el => el.onclick = () => {
+    $$('#layout-wrap .pv-card').forEach(o => o.classList.toggle('on', o === el));
+  });
+  const dsSave = $('#ds-save');
+  if (dsSave) dsSave.onclick = async () => {
+    const m = $('#ds-msg');
+    const sel = $('#layout-wrap input[name="layout"]:checked');
+    const menuSel = document.querySelector('input[name="ds-menu"]:checked');
+    const patch = {
+      layout: sel ? sel.value : layoutKey(),
+      pgm_channel: +($('#ds-pgm').value || 1),
+      pvw_channel: +($('#ds-pvw').value || 2),
+      menu: menuSel ? menuSel.value : 'top',
+      alarm_position: $('#ds-alarm').value || 'right',
+      dual_monitor: $('#ds-dual').checked,
+    };
+    m.className = 'msg'; m.textContent = '저장 중…';
+    try {
+      const r = await fetch('/api/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ display: patch }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+      await loadSettings();
+      chanSig = '';                    // 레이아웃·PGM이 바뀌면 타일을 다시 만든다
+      render();
+      m.className = 'msg ok'; m.textContent = '저장됨 — 다음 실행 때도 그대로입니다.';
+    } catch (e) {
+      m.className = 'msg err'; m.textContent = '저장하지 못했습니다 — ' + (e.message || e);
+    }
+  };
+  const dsDualOpen = $('#ds-dual-open');
+  if (dsDualOpen) dsDualOpen.onclick = openDiagramWindow;
 
   const openTg = $('#tg-open');
   if (openTg) openTg.onclick = openTelegram;
@@ -2718,6 +3047,10 @@ async function loadSettings() {
     S.issueMeta = j.issue_items || [];
     S.exclFields = j.exclusion_fields || [];
     S.previewProfiles = j.preview_profiles || [];
+    S.display = j.display || (S.settings && S.settings.display) || null;   // v1.1.5 화면 표시
+    S.layoutMeta = j.layout_templates || [];
+    if (S.display && S.display.layout) S.layout = S.display.layout;   // 서버에 저장된 레이아웃이 우선
+    applyDisplaySettings();
     S.readOnly = !j.local || new URLSearchParams(location.search).get('view') === 'remote';
     const st = j.storage || {};
     STORE.current = st.current || '';
@@ -2726,6 +3059,26 @@ async function loadSettings() {
     STORE.note = '경로를 바꾸면 바로 적용됩니다(다음 저장부터 새 폴더). 위치는 기억되어 다음 실행에도 유지됩니다.';
     applyRole();
   } catch (e) { }
+}
+/* ---------------- 화면 표시 설정 적용 (v1.1.5) ----------------
+   메뉴 위치(상단/오른쪽)·알람창 위치·메뉴 접기 상태를 body 클래스로 바꾼다.
+   설정은 서버 settings.json에 저장돼 다음 실행 때도 유지된다. */
+function applyDisplaySettings() {
+  const d = S.display || {};
+  document.body.classList.toggle('menu-right', d.menu === 'right');
+  document.body.classList.toggle('alarm-left', d.alarm_position === 'left');
+  document.body.classList.toggle('alarm-top', d.alarm_position === 'top');
+  document.body.classList.toggle('alarm-bottom', d.alarm_position === 'bottom');
+  try {
+    document.body.classList.toggle('menu-collapsed', localStorage.getItem('sdi.menuCollapsed') === '1');
+  } catch (e) { }
+}
+/* 두 번째 창(계통도 전용) URL — 같은 서버·같은 채널 상태를 실시간으로 공유한다 */
+function diagramWindowUrl() {
+  return `${location.origin}/?view=diagram&dual=1`;
+}
+function openDiagramWindow() {
+  window.open(diagramWindowUrl(), '_blank', 'noopener,width=1280,height=800');
 }
 function applyRole() {
   $('#ro-pill').hidden = !S.readOnly;
@@ -2772,8 +3125,13 @@ function clock() {
 async function boot() {
   clock(); setInterval(clock, 1000);
   try {
-    const g = localStorage.getItem('sdi.grid');
-    if (GRID_MODES.includes(g)) S.grid = g;          // 격자 선택은 이 기기에 기억
+    const l = localStorage.getItem('sdi.layout');
+    if (LAYOUT_KEYS.includes(l)) S.layout = l;        // 레이아웃 선택은 이 기기에 기억
+    else {   // 예전 격자 설정이 있으면 템플릿으로 옮긴다
+      const g = localStorage.getItem('sdi.grid');
+      S.layout = { '4x2': 'even-2x4', '4x4': 'even-4x4', '4x3': 'even-4x4', 'auto': 'even-2x4' }[g] || S.layout;
+    }
+    loadAlarmAck();
   } catch (e) { }
   await loadSettings();
   await loadDiagram();               // 저장된 배치·화살표를 먼저 받아 첫 화면부터 같은 도면
@@ -2806,16 +3164,33 @@ async function boot() {
   $('#as-kind').onchange = syncAddSourceKind;
   $('#as-pick').onclick = pickAddSourceFile;
   syncAddSourceKind();
-  $('#grid-pick').onclick = e => {
-    const b = e.target.closest('button[data-grid]');
-    if (b && b.dataset.grid) setGridMode(b.dataset.grid);
+  const ls = $('#layout-select');
+  if (ls) ls.onchange = () => setLayout(ls.value);
+  // 상단 메뉴바 — [☰]는 접기/펴기, 나머지 버튼은 드로어 패널을 연다
+  $$('#menubar [data-panel]').forEach(b => b.onclick = () => openDrawer(b.dataset.panel));
+  const mt = $('#menu-toggle');
+  if (mt) mt.onclick = () => {
+    const collapsed = document.body.classList.toggle('menu-collapsed');
+    mt.textContent = collapsed ? '☰ 메뉴 보기' : '☰ 메뉴 접기';
+    try { localStorage.setItem('sdi.menuCollapsed', collapsed ? '1' : '0'); } catch (e) { }
   };
+  $('#btn-alarm').onclick = () => { S.alarmOpen = !S.alarmOpen; renderAlarmDock(); };
+  $('#alarm-close').onclick = () => { S.alarmOpen = false; renderAlarmDock(); };
   $('#btn-edit-diagram').onclick = () => setDiagramEditing(!DG.editing);
   $('#btn-diagram-reset').onclick = resetDiagram;
   $('#dgb-link').onclick = () => dgConnect(!DG.connect);
   $('#dgb-flip').onclick = flipEdge;
   $('#dgb-del').onclick = deleteEdge;
   $('#dgb-cancel').onclick = cancelPick;
+  $('#dgb-undo').onclick = undoDiagram;
+  $('#dgb-redo').onclick = redoDiagram;
+  $('#dgb-copy').onclick = copyNodeSize;
+  $('#dgb-paste').onclick = pasteNodeSize;
+  $('#dgb-auto').onclick = autoConnectDiagram;
+  $('#dgb-template').onclick = applyDiagramTemplate;
+  const snap = $('#dgb-snap');
+  if (snap) snap.onchange = () => { DG.snap = snap.checked; };
+  wirePaletteDrop();
   $('#links').addEventListener('click', e => {
     const hit = e.target.closest('[data-edge]');
     if (!hit || !DG.editing) return;
@@ -2876,13 +3251,23 @@ async function boot() {
     }
     if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); closeTelegram(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (DG.editing && (e.ctrlKey || e.metaKey)) {   // 계통도 편집 단축키
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); undoDiagram(); return; }
+      if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redoDiagram(); return; }
+      if (k === 'c') { e.preventDefault(); copyNodeSize(); return; }
+      if (k === 'v') { e.preventDefault(); pasteNodeSize(); return; }
+    }
     if (e.key === '1') setView('multiview');
     if (e.key === '2') setView('diagram');
   });
   window.addEventListener('resize', () => { if (DGDRAG) dgUp(); layoutNodes(); drawLinks(true); });
+  const qp = new URLSearchParams(location.search);
+  if (qp.get('dual') === '1') document.body.classList.add('dual-diagram');   // 두 번째 창(계통도 전용)
   let saved = 'multiview';
   try { saved = localStorage.getItem('sdi.view') || 'multiview'; } catch (e) { }
-  setView(saved === 'diagram' ? 'diagram' : 'multiview');
+  const qv = qp.get('view');
+  setView(qv === 'diagram' || qv === 'multiview' ? qv : (saved === 'diagram' ? 'diagram' : 'multiview'));
 }
 
 boot();

@@ -91,6 +91,54 @@ def default_edges(chs: list[int]) -> list[dict]:
     return [dict(e) for e in DEFAULT_EDGES if e["a"] in have and e["b"] in have]
 
 
+# 계통도 템플릿(v1.1.5) — 초보자도 바로 쓸 수 있는 배치 3종.
+#   flow-2col: 기본 2열 흐름(지금 기본 배치와 같음)
+#   flow-row: 채널 순서대로 가로 2줄 일렬 — 흐름이 한눈에 보인다
+#   flow-spare: 주 계열은 위, 예비·보조는 아래로 분리
+DIAGRAM_TEMPLATES = {
+    "flow-2col": {"label": "기본 2열 흐름", "desc": "주조정실 표준 — 왼쪽에서 오른쪽으로"},
+    "flow-row": {"label": "가로 일렬", "desc": "CH1부터 순서대로 가로로 — 처음 그릴 때"},
+    "flow-spare": {"label": "주/예비 분리", "desc": "주 계열은 위, 예비·보조는 아래"},
+}
+DIAGRAM_TEMPLATE_ORDER = ["flow-2col", "flow-row", "flow-spare"]
+
+
+def template_meta() -> list[dict]:
+    return [{"key": k, "label": DIAGRAM_TEMPLATES[k]["label"],
+             "desc": DIAGRAM_TEMPLATES[k]["desc"]} for k in DIAGRAM_TEMPLATE_ORDER]
+
+
+def auto_edges(chs: list[int]) -> list[dict]:
+    """화살표 자동 연결 — 채널 번호 순서대로 주(Main) 화살표로 잇는다."""
+    seq = sorted(chs)
+    return [{"a": a, "b": b, "kind": "main", "label": ""} for a, b in zip(seq, seq[1:])]
+
+
+def template_layout(name: str, chs: list[int]) -> dict:
+    """템플릿 한 벌(노드 배치 + 화살표) — 모르는 이름이면 기본 2열."""
+    key = str(name or "").strip()
+    if key == "flow-row":
+        nodes: dict[str, dict] = {}
+        for i, ch in enumerate(sorted(chs)):
+            col, row = i % 4, i // 4
+            nodes[str(ch)] = _rect(col * 0.25, row * 0.5, 0.24, 0.46)
+        return {"nodes": nodes, "edges": auto_edges(chs)}
+    if key == "flow-spare":
+        main = [c for c in sorted(chs) if c in (1, 2, 4, 6, 8)]
+        spare = [c for c in sorted(chs) if c not in main]
+        nodes = {}
+        for i, ch in enumerate(main):
+            nodes[str(ch)] = _rect(i * 0.20, 0.04, 0.19, 0.40)
+        for i, ch in enumerate(spare):
+            nodes[str(ch)] = _rect(i * 0.20, 0.56, 0.19, 0.40)
+        edges = auto_edges(main)
+        edges += [{"a": a, "b": b, "kind": "spare", "label": ""} for a, b in zip(spare, spare[1:])]
+        if main and spare:
+            edges.append({"a": spare[-1], "b": main[-1], "kind": "main", "label": ""})
+        return {"nodes": nodes, "edges": edges}
+    return {"nodes": default_nodes(chs), "edges": default_edges(chs)}
+
+
 def default(chs: list[int]) -> dict:
     return {"nodes": default_nodes(chs), "edges": default_edges(chs),
             "custom": False, "updated_at": "", "version": DIAGRAM_VERSION}

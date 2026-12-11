@@ -217,6 +217,8 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "exclusion_fields": EXCLUSION_FIELDS,
                 "preview_profiles": Config.preview_meta(),
                 "preview_profile": config.preview_profile(),
+                "layout_templates": Config.layout_meta(),
+                "display": config.display_settings(),
                 "local": _is_local(request), "version": VERSION, "web_url": engine.web_url(),
                 "storage": storage_info(),
                 "pick_file": {"available": bool(pick_ok), "hint": pick_hint},
@@ -251,6 +253,16 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
             result["preview"] = engine.apply_preview_profile()
+        # 화면 표시 설정(v1.1.5) — 모르는 값이면 400이고 기존 값을 그대로 둔다(원자적).
+        if "display" in body:
+            disp_patch = body.pop("display")
+            if not isinstance(disp_patch, dict):
+                raise HTTPException(400, "display는 {\"layout\": ...} 형식입니다")
+            try:
+                config.set_display_settings(disp_patch)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            result["display"] = config.display_settings()
         if issue_patch:
             try:
                 config.set_issue_settings(issue_patch)
@@ -354,7 +366,27 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         """저장된 계통도 + 기본 배치 — 노드 위치·크기, 화살표(주/예비), 저장 여부."""
         chs = _ch_numbers()
         return {"ok": True, "diagram": diagram.load(chs), "default": diagram.default(chs),
+                "templates": diagram.template_meta(),
                 "limits": diagram.limits(), "channels": chs, "version": VERSION}
+
+    @app.post("/api/diagram/template")
+    def diagram_template(request: Request, body: dict) -> dict:
+        """계통도 템플릿 적용(v1.1.5) — 초보자용 배치 3종 중 하나로 통째로 바꾼다."""
+        require_control(request)
+        chs = _ch_numbers()
+        name = str((body or {}).get("name") or "").strip()
+        if name not in diagram.DIAGRAM_TEMPLATES:
+            raise HTTPException(400, "알 수 없는 계통도 템플릿입니다")
+        lay = diagram.template_layout(name, chs)
+        return {"ok": True, "diagram": diagram.save(lay["nodes"], lay["edges"], chs)}
+
+    @app.post("/api/diagram/auto-connect")
+    def diagram_auto_connect(request: Request) -> dict:
+        """화살표 자동 연결(v1.1.5) — 채널 번호 순서대로 주 화살표로 잇는다."""
+        require_control(request)
+        chs = _ch_numbers()
+        cur = diagram.load(chs)
+        return {"ok": True, "diagram": diagram.save(cur["nodes"], diagram.auto_edges(chs), chs)}
 
     @app.put("/api/diagram")
     def diagram_put(request: Request, body: dict) -> dict:

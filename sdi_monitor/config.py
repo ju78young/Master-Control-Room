@@ -22,7 +22,23 @@ from pathlib import Path
 
 from .sources import is_remote
 
-VERSION = "1.1.4"
+VERSION = "1.1.5"
+
+# 멀티뷰어 레이아웃 템플릿(v1.1.5) — 16채널(4×4)까지만 고려한다.
+#   even-2x4: 4×2 균등(기본) · even-4x4: 4×4 균등
+#   pgm-center: PGM 대형 중앙 2×2 + 나머지 작게
+#   pgm-left: PGM 대형 좌측 2×2 + 나머지 우측
+#   pgm-preview: PGM + Preview 대형 상단 + 나머지 작게
+LAYOUT_TEMPLATES = {
+    "even-2x4": {"label": "2×4 균등", "desc": "4열×2행 — 8채널 기본, 보조 소스는 아래 띠"},
+    "even-4x4": {"label": "4×4 균등", "desc": "4열×4행 — 16채널까지 같은 크기"},
+    "pgm-center": {"label": "PGM 대형 중앙", "desc": "PGM을 가운데 크게, 나머지는 작게"},
+    "pgm-left": {"label": "PGM 대형 좌측", "desc": "PGM을 왼쪽 크게, 나머지는 오른쪽"},
+    "pgm-preview": {"label": "PGM + Preview 대형", "desc": "PGM·Preview를 위에 크게, 나머지는 아래 작게"},
+}
+LAYOUT_ORDER = ["even-2x4", "even-4x4", "pgm-center", "pgm-left", "pgm-preview"]
+DISPLAY_MENU_SIDES = ("top", "right")            # 메뉴(설정창) 위치 — 상단(기본) · 오른쪽
+DISPLAY_ALARM_POSITIONS = ("right", "left", "top", "bottom")   # 상태창(알람 카드) 위치
 APP_TITLE = "SDI 주조정실 출력 감시"
 
 # 입력 종류 — 화면에서 한 곳(입력 종류)만 고르고, 종류에 맞는 칸만 보여 준다.
@@ -428,6 +444,11 @@ DEFAULT_SETTINGS = {
                "video_fps": 7, "jpeg_quality": 70},
     # v1.1.3 — 감시 화면 화질·부하 모드(low · medium · high). 기본은 저부하(480p/15fps).
     "preview": {"profile": PREVIEW_PROFILE_DEFAULT},
+    # v1.1.5 — 화면 표시 설정. 레이아웃·PGM 채널·메뉴 위치·알람창 위치.
+    # 설정 화면에서 바꾸면 settings.json에 저장돼 다음 실행에도 유지된다.
+    "display": {"dual_monitor": False, "layout": "even-2x4",
+                "pgm_channel": 1, "pvw_channel": 2,
+                "menu": "top", "alarm_position": "right"},
     "rules": {
         "black_luma": 16.0, "black_sec": 3.0,
         "freeze_pct": 0.5, "freeze_sec": 2.0,
@@ -677,6 +698,70 @@ class Config:
     def preview_meta() -> list[dict]:
         """설정 화면이 그릴 모드 목록 — 순서·이름·스펙·용도 한 줄."""
         return [copy.deepcopy(PREVIEW_PROFILES[k]) for k in PREVIEW_PROFILE_ORDER]
+
+    # --- 화면 표시 설정(v1.1.5: 레이아웃 템플릿·듀얼 모니터·메뉴/알람 위치) ---
+    def display_settings(self) -> dict:
+        """지금 화면 표시 설정 — 저장값이 없으면 기본값(옛 settings.json도 자동)."""
+        cur = self.settings.get("display") or {}
+        base = copy.deepcopy(DEFAULT_SETTINGS["display"])
+        out = _deep_merge(base, cur if isinstance(cur, dict) else {})
+        if out.get("layout") not in LAYOUT_TEMPLATES:
+            out["layout"] = "even-2x4"
+        if out.get("menu") not in DISPLAY_MENU_SIDES:
+            out["menu"] = "top"
+        if out.get("alarm_position") not in DISPLAY_ALARM_POSITIONS:
+            out["alarm_position"] = "right"
+        for key in ("pgm_channel", "pvw_channel"):
+            try:
+                v = int(out.get(key))
+            except (TypeError, ValueError):
+                v = 1 if key == "pgm_channel" else 2
+            out[key] = max(1, min(MAX_CHANNELS, v))
+        out["dual_monitor"] = bool(out.get("dual_monitor"))
+        return out
+
+    def set_display_settings(self, patch: dict) -> dict:
+        """화면 표시 설정 저장 — 모르는 값은 받지 않는다(400). 저장 파일에 바로 쓴다."""
+        if not isinstance(patch, dict):
+            raise ValueError("display는 {\"layout\": ...} 형식입니다")
+        cur = self.display_settings()
+        for key, val in patch.items():
+            if key == "layout":
+                v = str(val or "").strip()
+                if v not in LAYOUT_TEMPLATES:
+                    raise ValueError(f"알 수 없는 레이아웃: {val!r} ({'·'.join(LAYOUT_ORDER)})")
+                cur["layout"] = v
+            elif key == "menu":
+                v = str(val or "").strip()
+                if v not in DISPLAY_MENU_SIDES:
+                    raise ValueError(f"알 수 없는 메뉴 위치: {val!r} (top·right)")
+                cur["menu"] = v
+            elif key == "alarm_position":
+                v = str(val or "").strip()
+                if v not in DISPLAY_ALARM_POSITIONS:
+                    raise ValueError(f"알 수 없는 알람창 위치: {val!r} (right·left·top·bottom)")
+                cur["alarm_position"] = v
+            elif key in ("pgm_channel", "pvw_channel"):
+                try:
+                    v = int(val)
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key}는 1~{MAX_CHANNELS} 채널 번호입니다") from None
+                if not 1 <= v <= MAX_CHANNELS:
+                    raise ValueError(f"{key}는 1~{MAX_CHANNELS} 채널 번호입니다")
+                cur[key] = v
+            elif key == "dual_monitor":
+                cur["dual_monitor"] = bool(val)
+            else:
+                raise ValueError(f"알 수 없는 표시 설정: {key!r}")
+        self.settings["display"] = cur
+        save_json(self.settings_file, self.settings)
+        return copy.deepcopy(cur)
+
+    @staticmethod
+    def layout_meta() -> list[dict]:
+        """설정 화면이 그릴 레이아웃 템플릿 목록."""
+        return [{"key": k, "label": LAYOUT_TEMPLATES[k]["label"],
+                 "desc": LAYOUT_TEMPLATES[k]["desc"]} for k in LAYOUT_ORDER]
 
     # --- channels ---
     def channel(self, ch: int) -> dict:

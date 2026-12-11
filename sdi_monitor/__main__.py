@@ -3,6 +3,7 @@
     python -m sdi_monitor                 # 앱 창(설치형) · 소스 실행은 브라우저
     python -m sdi_monitor --browser       # 브라우저로 열기
     python -m sdi_monitor --window        # 독립 앱 창 강제(pywebview)
+    python -m sdi_monitor --dual-monitor  # 듀얼 모니터 — 멀티뷰어 + 계통도 전용 두 번째 창
     python -m sdi_monitor --no-browser    # 화면 없이 서버만(시험·원격 접속용)
     python -m sdi_monitor --port 8090
 
@@ -140,6 +141,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="화면을 열지 않고 서버만 실행(시험·원격 접속용)")
     ap.add_argument("--browser", action="store_true", help="브라우저로 열기(앱 창 대신)")
     ap.add_argument("--window", action="store_true", help="독립 앱 창(pywebview)으로 열기")
+    ap.add_argument("--dual-monitor", action="store_true",
+                    help="듀얼 모니터 — 멀티뷰어 창과 계통도 전용 두 번째 창을 함께 열기"
+                         " (설정 [화면 표시]의 듀얼 모니터와 같은 동작)")
     ap.add_argument("--runtime", default="", help="런타임 폴더(클립·이력) 경로 지정")
     ap.add_argument("--lan", action="store_true", help="사내망 접속 주소·QR을 먼저 표시")
     ap.add_argument("--browser-idle-exit", type=float, default=BROWSER_IDLE_EXIT_SEC,
@@ -270,15 +274,21 @@ def main(argv: list[str] | None = None) -> int:
         _close_lock = threading.Lock()
 
         # 설치형(.exe·.app)은 독립 앱 창, 소스 실행은 브라우저가 기본이다.
-        from .desktop import run_window, webview_available
+        from .desktop import diagram_window_url, run_dual_windows, run_window, webview_available
         frozen = bool(getattr(sys, "frozen", False))
         want_window = (not args.no_browser and not args.browser) and (args.window or frozen)
+        # v1.1.5 — 듀얼 모니터: 설정 또는 --dual-monitor면 계통도 전용 두 번째 창도 연다.
+        dual = bool(args.dual_monitor or config.display_settings().get("dual_monitor"))
         if want_window:
-            log_step("창 열기", "앱 창(pywebview)")
+            log_step("창 열기", "앱 창(pywebview)" + (" · 듀얼 모니터" if dual else ""))
             if not webview_available():
                 log_step("앱 창 사용 불가", "pywebview 없음 → 브라우저")
                 print("  앱 창(pywebview)을 쓸 수 없어 브라우저로 엽니다.")
-            elif run_window(url, f"{APP_TITLE} v{VERSION}"):
+            elif dual and run_dual_windows(url, f"{APP_TITLE} v{VERSION}"):
+                stop_guard.set()
+                _on_close()          # 메인 창이 닫혔다 — 정리하고 끝낸다
+                return 0
+            elif not dual and run_window(url, f"{APP_TITLE} v{VERSION}"):
                 stop_guard.set()
                 _on_close()          # 창이 닫혔다 — 정리하고 끝낸다
                 return 0
@@ -298,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
             from .sysenv import open_in_browser
             log_step("화면 열기", "브라우저")
             threading.Timer(1.0, lambda: open_in_browser(url)).start()
+            # v1.1.5 — 브라우저 모드에서도 듀얼 모니터면 계통도 탭을 하나 더 연다.
+            if dual:
+                threading.Timer(1.6, lambda: open_in_browser(diagram_window_url(url))).start()
             # 브라우저 탭을 닫으면 서버가 남지 않도록 — 마지막 화면이 끊긴 뒤 N초면 종료.
             if args.browser_idle_exit and args.browser_idle_exit > 0:
                 threading.Thread(target=_browser_idle_guard,

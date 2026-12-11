@@ -46,12 +46,13 @@ def test_readme_lists_v107_assets():
 def test_screen_has_connect_button_and_grid_picker():
     html = _html()
     for needle in ('id="dgb-link"', 'id="dgb-cancel"', 'id="dgb-flip"', 'id="dgb-del"',
-                   'id="dg-hint"', 'id="grid-pick"', 'id="btn-add-source"', 'id="mv-count"'):
+                   'id="dg-hint"', 'id="layout-pick"', 'id="btn-add-source"', 'id="mv-count"'):
         assert needle in html, needle
     assert "+ 화살표 연결" in html
     assert "+ 소스 추가" in html
-    for mode in ("4x2", "4x3", "4x4", "auto"):
-        assert f'data-grid="{mode}"' in html, mode
+    # v1.1.5 — 격자 버튼 대신 레이아웃 템플릿 선택 상자
+    for mode in ("even-2x4", "even-4x4", "pgm-center", "pgm-left", "pgm-preview"):
+        assert f'value="{mode}"' in html, mode
     # 헷갈리던 방송 용어 버튼은 하단 바에서 빠졌다
     assert 'id="dgb-kind"' not in html
     assert "주 MAIN" not in html and "예비 SUB" not in html
@@ -73,14 +74,14 @@ def test_js_connect_defaults_to_solid_and_can_cancel():
 
 
 def test_js_grid_plan_has_four_modes_and_persists():
+    # v1.1.5 — 4×2/4×3/4×4/auto 격자 대신 레이아웃 템플릿 5종
     js = _js()
-    assert "GRID_MODES = ['4x2', '4x3', '4x4', 'auto']" in js
-    assert "count <= 8 ? 2 : count <= 12 ? 3 : 4" in js      # 자동 규칙
-    assert "count <= 12 ? 3 : 4" in js                       # 4×3에 13채널이면 4행
-    assert "localStorage.setItem('sdi.grid'" in js
-    assert "localStorage.getItem('sdi.grid')" in js
-    # 4×3·4×4에서는 보조 소스도 정식 타일로 (띠가 아니라 그리드로)
-    assert "const toStrip = extra && plan.strip;" in js
+    assert "'even-2x4'" in js and "'pgm-center'" in js and "'pgm-preview'" in js
+    assert "LAYOUT_DEFS" in js
+    assert "localStorage.setItem('sdi.layout'" in js
+    assert "localStorage.getItem('sdi.layout')" in js
+    # 격자에 안 들어간 채널은 아래 띠로 (인덱스 기준)
+    assert "i >= plan.slots" in js
 
 
 def test_grid_supports_up_to_sixteen_channels():
