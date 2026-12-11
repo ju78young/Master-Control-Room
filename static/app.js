@@ -141,7 +141,7 @@ function buildCells(chs) {
           <span class="title"></span>
           <span class="in-st"></span>
           <span class="role"></span>
-          <button class="cell-demo" data-demo="${ch.ch}" title="이 채널 신호를 실제로 끊긴 것처럼 만듭니다(시험) — 계통도 장애·알람까지 그대로 흐릅니다" aria-label="${ch.badge} 신호 끊기(테스트)">⚡</button>
+          <button class="cell-demo" data-demo="${ch.ch}" title="이 채널 신호를 실제로 끊긴 것처럼 만듭니다(시험) — 계통도 장애·알람까지 그대로 흐릅니다" aria-label="${ch.badge} 신호 끊기(테스트)">끊기</button>
           ${extra ? '<button class="cell-del" data-del="' + ch.ch + '" title="이 보조 소스 지우기" aria-label="삭제">×</button>' : ''}
         </div>
         <div class="wm" hidden></div>
@@ -183,7 +183,7 @@ function buildCells(chs) {
       e.stopPropagation();
       removeExtraChannel(ch.ch, ch.badge);
     });
-    // ⚡ — 이 채널만 신호를 끊어 계통도·알람을 시험한다(카드 클릭=확대와 겹치지 않게 막는다)
+    // 신호 끊기 — 이 채널만 신호를 끊어 계통도·알람을 시험한다(카드 클릭=확대와 겹치지 않게 막는다)
     const demo = $('.cell-demo', el);
     if (demo) demo.addEventListener('click', e => {
       e.stopPropagation();
@@ -279,6 +279,7 @@ function render() {
     const on = !!d.logo_program_mode;
     pm.textContent = on ? '프로그램 모드: 켜짐' : '프로그램 모드: 꺼짐';
     pm.classList.toggle('on', on);
+    pm.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
 }
 
@@ -292,9 +293,9 @@ function renderDemoBar(chs) {
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   box.innerHTML = chs.map(c =>
-    `<button class="ds-chip${c.demo_cut ? ' on' : ''}" data-demo="${c.ch}"` +
+    `<button class="ds-chip${c.demo_cut ? ' on' : ''}" data-demo="${c.ch}" aria-pressed="${c.demo_cut ? 'true' : 'false'}"` +
     ` title="${escapeAttr(c.badge)} ${escapeAttr(c.title)} — ${c.demo_cut ? '신호 복구' : '신호 끊기(시험)'}">` +
-    `${escapeAttr(c.badge)}${c.demo_cut ? ' 🔄' : ''}</button>`).join('');
+    `${escapeAttr(c.badge)}${c.demo_cut ? ' ·끊김' : ''}</button>`).join('');
   $$('#demo-chips [data-demo]').forEach(b => b.onclick = () => toggleDemo(+b.dataset.demo));
 }
 
@@ -402,7 +403,8 @@ function renderCell(ch) {
   const dbtn = $('.cell-demo', el);
   if (dbtn) {
     dbtn.classList.toggle('on', !!ch.demo_cut);
-    dbtn.textContent = ch.demo_cut ? '🔄' : '⚡';
+    dbtn.textContent = ch.demo_cut ? '복구' : '끊기';
+    dbtn.setAttribute('aria-label', ch.badge + (ch.demo_cut ? ' 신호 복구' : ' 신호 끊기(테스트)'));
     dbtn.title = ch.demo_cut
       ? `${ch.badge} 신호 복구 — 끊어 둔 신호를 되돌립니다`
       : `${ch.badge} 신호 끊기(테스트) — 계통도 장애·알람까지 시험`;
@@ -1948,7 +1950,7 @@ function renderSettings() {
 
     <h4>텔레그램 장애 알림
       <span class="tg-mode ${tgMode}">${modeText}</span>
-      <button class="btn small tg-open" id="tg-open" title="앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">💬 텔레그램 창</button>
+      <button class="btn small tg-open" id="tg-open" title="앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">텔레그램 창</button>
     </h4>
     <div class="tg-guide">
       <b>처음 한 번만 하면 됩니다 — 4단계</b>
@@ -2275,7 +2277,7 @@ function inputFields(ch) {
     return `<div class="in-fields">
       <div class="in-line">
         <input data-in-path="${ch.ch}" value="${escapeAttr(p.path)}" placeholder="예: D:\\SDI_samples\\ch1.mp4 또는 /Users/me/video/ch1.mp4">
-        <button class="btn small" data-in-pick="${ch.ch}" title="이 PC에서 영상 파일을 찾아 경로를 채웁니다">📁 파일 찾기</button>
+        <button class="btn small" data-in-pick="${ch.ch}" title="이 PC에서 영상 파일을 찾아 경로를 채웁니다">파일 찾기</button>
       </div>
       <span class="in-hint">로컬 영상 파일 경로(MP4/MOV/MKV/TS). 없는 파일은 적용되지 않습니다. 여러 채널에 한꺼번에 넣으려면 위의 <b>로컬 파일 일괄 넣기</b>를 쓰세요.</span></div>`;
   }
@@ -2368,7 +2370,7 @@ function renderInputPanel() {
       ${ready ? '' : '<b>SDI 보드는 지금 감지되지 않아 선택할 수 없습니다</b>(코드는 그대로 두고 비활성만).'}</p>
     <div class="pick-box" id="in-pick-box">
       <div class="pb-head"><b>로컬 파일 일괄 넣기 (테스트)</b>
-        <button class="btn small" id="in-pick-many" title="이 PC의 파일 선택 창을 열어 여러 영상을 한 번에 고릅니다">📁 파일 찾기(여러 개)</button>
+        <button class="btn small" id="in-pick-many" title="이 PC의 파일 선택 창을 열어 여러 영상을 한 번에 고릅니다">파일 찾기(여러 개)</button>
         <span class="msg" id="in-pick-msg"></span></div>
       <div class="chk-list" id="in-chk">
         <button class="btn small" id="in-chk-all">전체 선택</button>
@@ -2652,7 +2654,7 @@ async function quickSource() {
 }
 
 /* ---------------- 파일 찾기 · 일괄 넣기 (v1.1.0) --------------
-   [📁 파일 찾기]는 조정실 PC의 OS 파일 선택 창을 서버에 띄우게 한다(/api/system/pick-file).
+   [파일 찾기]는 조정실 PC의 OS 파일 선택 창을 서버에 띄우게 한다(/api/system/pick-file).
    고른 경로는 채널의 ‘미적용’ 칸에만 넣고, 실제 반영은 [적용] 또는 [선택 채널에 일괄 적용]에서
    한다 — 찾기만으로 감시 소스가 바뀌지 않게 유지한다. */
 
@@ -2725,7 +2727,7 @@ async function bulkPickFiles() {
 
 async function bulkApplyFiles() {
   const chs = (S.pick.channels || []).slice().sort((a, b) => a - b);
-  if (!S.pick.paths.length) { showPickMsg('먼저 [📁 파일 찾기(여러 개)]로 파일을 고르세요.', false); return; }
+  if (!S.pick.paths.length) { showPickMsg('먼저 [파일 찾기(여러 개)]로 파일을 고르세요.', false); return; }
   if (!chs.length) { showPickMsg('파일을 넣을 채널을 먼저 고르세요(전체 선택 또는 CH1~).', false); return; }
   const mode = S.pick.mode === 'same' ? 'same' : 'map';
   if (mode === 'map' && S.pick.paths.length < chs.length) {

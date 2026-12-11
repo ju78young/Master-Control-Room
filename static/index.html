@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<a class="skip-link" href="#main">본문으로 건너뛰기</a>
 <div id="app" class="view-multiview">
 
   <header class="topbar">
@@ -55,7 +56,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.6</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.7</span>
       <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
@@ -76,7 +77,7 @@
     <button class="mbtn" data-panel="settings" title="설정 — 화면·레이아웃·알림">설정</button>
     <button class="mbtn" data-panel="fault" title="강제 장애 — 시험용 신호 끊기">강제 장애</button>
     <button class="mbtn" data-panel="logo" title="로고 — 로고 검출·EPG(편성표) 연동">로고</button>
-    <button class="mbtn prog-mode" id="btn-program-mode" title="프로그램 모드 — 켜면 '프로그램 중' 방식 채널의 로고 검사가 동작합니다. 광고 시간 오알람을 막는 스위치입니다">프로그램 모드: 꺼짐</button>
+    <button class="mbtn prog-mode" id="btn-program-mode" aria-pressed="false" title="프로그램 모드 — 켜면 '프로그램 중' 방식 채널의 로고 검사가 동작합니다. 광고 시간 오알람을 막는 스위치입니다">프로그램 모드: 꺼짐</button>
     <span class="menubar-hint" id="menubar-hint">설정은 상단 메뉴에서 — 레이아웃·듀얼 모니터·알람 위치</span>
   </div>
 
@@ -84,13 +85,13 @@
   <div class="demo-strip" id="demo-strip" aria-label="데모 — 신호 강제 끊김(시험)">
     <span class="ds-lab" title="케이블을 뽑은 것과 같게 만듭니다 — 무신호 확정 → 계통도 장애 → 텔레그램 알람까지 그대로 흐릅니다">데모 · 신호 끊기</span>
     <span class="ds-chips" id="demo-chips"></span>
-    <button class="ds-btn" id="demo-all" title="모든 채널의 신호를 한 번에 끊습니다(시험)">⚡ 전체 끊기</button>
-    <button class="ds-btn" id="demo-restore" title="끊어 둔 신호를 모두 되돌립니다">🔄 전체 복구</button>
+    <button class="ds-btn" id="demo-all" title="모든 채널의 신호를 한 번에 끊습니다(시험)">전체 끊기</button>
+    <button class="ds-btn" id="demo-restore" title="끊어 둔 신호를 모두 되돌립니다">전체 복구</button>
     <span class="ds-msg" id="demo-msg"></span>
-    <button class="btn small tg-open" id="btn-telegram" title="텔레그램 창 — 앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">💬 텔레그램 창</button>
+    <button class="btn small tg-open" id="btn-telegram" title="텔레그램 창 — 앱이 보낸 알람 기록과 봇이 받은 메시지를 함께 봅니다">텔레그램 창</button>
   </div>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <section id="multiview" class="mv" aria-label="채널 멀티뷰어">
       <div class="mv-bar">
         <span class="mv-lab"><b>채널 격자</b><em id="mv-count">8채널 · 4×2</em></span>
@@ -169,7 +170,7 @@
         <button class="btn dgb-edit" id="dgb-redo" disabled
                 title="다시 실행 (Ctrl+Shift+Z) — 취소한 편집을 되돌립니다">↪ 다시 실행</button>
         <button class="btn dgb-edit" id="dgb-autoconnect"
-                title="화살표 자동 연결 — 채널 번호 순서대로 주 화살표로 잇습니다">⚡ 화살표 자동 연결</button>
+                title="화살표 자동 연결 — 채널 번호 순서대로 주 화살표로 잇습니다">화살표 자동 연결</button>
         <button class="btn dgb-edit" id="dgb-copy" disabled
                 title="선택한 네모칸 크기를 복사합니다 (Ctrl+C)">복사</button>
         <button class="btn dgb-edit" id="dgb-paste" disabled
@@ -187,7 +188,7 @@
 
   <footer id="banner" class="banner ok">
     <span class="b-grade" id="b-grade">정상</span>
-    <div class="b-text" id="b-text">모든 채널 정상 — 최근 이상 없음</div>
+    <div class="b-text" id="b-text" aria-live="polite">모든 채널 정상 — 최근 이상 없음</div>
     <div class="b-right">
       <button class="btn small" id="btn-clip" hidden>20초 클립 재생</button>
       <span class="b-time" id="b-time"></span>
@@ -301,7 +302,7 @@
       <div class="field"><label>주소 또는 파일 경로</label>
         <div class="inline">
           <input id="as-path" class="grow" placeholder="https://www.youtube.com/watch?v=… · rtmp://… · D:\영상.mp4">
-          <button class="btn small" id="as-pick" hidden title="이 PC에서 영상 파일을 찾아 넣습니다">📁 파일 찾기</button>
+          <button class="btn small" id="as-pick" hidden title="이 PC에서 영상 파일을 찾아 넣습니다">파일 찾기</button>
         </div>
         <span class="in-hint" id="as-pick-hint" hidden>찾기로 고른 파일 경로가 위 칸에 들어갑니다. 여러 채널에 한꺼번에는 [입력] 탭의 ‘로컬 파일 일괄 넣기’를 쓰세요.</span></div>
       <div class="msg" id="as-msg"></div>
@@ -347,7 +348,7 @@
 <div id="tgwin" hidden>
   <div class="tgwin-box">
     <div class="modal-head">
-      <b>💬 텔레그램</b>
+      <b>텔레그램</b>
       <span class="upd-sub" id="tgwin-sub">앱이 보낸 알람과 봇 대화를 함께 봅니다</span>
       <button class="x" id="tgwin-close" aria-label="닫기">×</button>
     </div>
