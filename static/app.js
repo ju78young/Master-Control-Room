@@ -273,6 +273,13 @@ function render() {
   if (S.drawer === 'history') renderHistory();
   renderZoom();
   drawLinks();
+  // v1.1.6 — 프로그램 모드 버튼(상단 메뉴) — 지금 켜졌는지 표시만 한다
+  const pm = $('#btn-program-mode');
+  if (pm) {
+    const on = !!d.logo_program_mode;
+    pm.textContent = on ? '프로그램 모드: 켜짐' : '프로그램 모드: 꺼짐';
+    pm.classList.toggle('on', on);
+  }
 }
 
 /* ---------------- 데모 바 — 신호 강제 끊김 (v1.1.0) ----------------
@@ -1263,6 +1270,7 @@ function switchPanel(p) {
   if (p === 'channels') renderChannelPanel();
   if (p === 'history') renderHistory();
   if (p === 'rules') renderRules();
+  if (p === 'logo') renderLogoPanel();
   if (p === 'settings') renderSettings();
 }
 
@@ -1492,7 +1500,9 @@ function renderRules() {
   box.innerHTML = `
     <h4>장애 기준 <span class="rsum-cap">항목별 지속 시간(초)·등급·알림</span></h4>
     <p class="note">측정값이 <b>정한 시간 이상</b> 이어질 때만 장애로 확정합니다. 등급은 <b>1등급(긴급)</b>·
-      <b>2등급(주의)</b>·<b>경고(상태만 표시)</b> 중에서 고르고, 알림을 꺼 두면 기록만 하고 텔레그램은 보내지 않습니다.</p>
+      <b>2등급(주의)</b>·<b>경고(상태만 표시)</b> 중에서 고르고, 알림을 꺼 두면 기록만 하고 텔레그램은 보내지 않습니다.
+      <b>로고 없음은 기본 2등급</b>입니다 — 광고 시간에 로고가 없을 수 있어 1등급으로 올리려면 [로고] 탭에서
+      검사 시간대(프로그램 시간)를 먼저 정해 주세요.</p>
     <div class="rsum" id="rule-sum"></div>
     <div class="rules-list">${rows}</div>
 
@@ -1582,6 +1592,283 @@ async function resetRules() {
     msg.className = 'msg err';
     msg.textContent = '되돌리지 못했습니다: ' + (e && e.message ? e.message : e);
   }
+}
+
+/* ---------------- 로고 검출 (v1.1.6) ----------------
+   로고는 프로그램 시간에만 화면에 나옵니다. 광고 시간에 로고가 없다고
+   장애로 잡으면 오알람이 나므로, 검사 시간대·프로그램 모드·EPG(편성표)로
+   "지금 프로그램 중인지"를 보고 그때만 로고 검사를 합니다.
+   로고 없음은 기본 2등급(경고) — 1등급은 [장애 기준]에서 따로 올립니다. */
+const LOGO_MODE_LABEL = { off: '검사 안 함', check: '검사 중', warn: '경고만' };
+const LOGO_SCHED_LABEL = { always: '항상 검사', windows: '시간대 지정', program: '프로그램 모드', epg: 'EPG(편성표)' };
+const LOGO_DAYS = ['월', '화', '수', '목', '금', '토', '일'];
+
+function logoWindowsText(wins) {
+  return (wins || []).map(w => `${w.start}-${w.end}`).join(', ');
+}
+function parseLogoWindows(text) {
+  const out = [];
+  for (const part of String(text || '').split(',')) {
+    const t = part.trim();
+    if (!t) continue;
+    const m = t.match(/^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/);
+    if (!m) throw new Error(`시간대 형식이 틀렸습니다: "${t}" (예: 06:00-24:00)`);
+    const hh = v => String(Math.min(23, Math.max(0, +v))).padStart(2, '0');
+    out.push({ start: `${hh(m[1])}:${m[2]}`, end: `${hh(m[3])}:${m[4]}` });
+  }
+  return out;
+}
+
+async function renderLogoPanel() {
+  const box = $('#panel-logo');
+  if (!S.data) { box.innerHTML = '<p class="note">채널 상태를 불러오는 중…</p>'; return; }
+  let settings = S.settings;
+  let model = null;
+  try {
+    const j = await (await fetch('/api/settings', { cache: 'no-store' })).json();
+    settings = j.settings; S.settings = settings;
+    S.epgStatus = j.epg_status; S.programMode = j.logo_program_mode;
+  } catch (e) { }
+  try { model = await (await fetch('/api/logo/model', { cache: 'no-store' })).json(); } catch (e) { }
+
+  const epg = (settings && settings.epg) || {};
+  const epgStatus = S.epgStatus || S.data.epg || { sources: [], log: [] };
+  const pmOn = !!(S.data.logo_program_mode ?? S.programMode);
+  const mapping = epg.mapping || {};
+
+  const srcRows = (epgStatus.sources || []).map(s => `
+    <div class="epg-src">
+      <b>${escapeAttr(s.label)}</b>
+      <span>${s.configured ? '설정됨' : '미설정'}</span>
+      <span>${s.programmes ? `프로그램 ${s.programmes}개` : '프로그램 없음'}</span>
+      <span>${s.last_fetch ? '가져옴 ' + escapeAttr(s.last_fetch.slice(11, 19)) : '아직 안 가져옴'}</span>
+      ${s.error ? `<em class="err">가져오기 실패: ${escapeAttr(s.error)}</em>` : ''}
+    </div>`).join('');
+  const epgLog = (epgStatus.log || []).slice(-3).map(l =>
+    `<div class="epg-log">${escapeAttr(l.at)} · ${escapeAttr(l.source)} · ${escapeAttr(l.error)}</div>`).join('');
+
+  const mapRows = (S.data.channels || []).map(ch => {
+    const mid = mapping[String(ch.ch)] || mapping[ch.ch] || '';
+    return `<label class="epg-map"><span class="bd">${ch.badge}</span>
+      <input data-map-ch="${ch.ch}" value="${escapeAttr(mid)}" placeholder="예: ubc-tv" aria-label="${ch.badge} EPG 채널 ID">
+      <em>${escapeAttr(ch.title)}</em></label>`;
+  }).join('');
+
+  const chRows = (S.data.channels || []).map(ch => {
+    const lg = ch.logo || {};
+    const sch = lg.schedule || {};
+    const wins = logoWindowsText(sch.windows);
+    const days = (sch.days || []).map(Number);
+    const meas = (ch.metrics || {});
+    const epgInfo = ch.logo_epg || {};
+    const modeLabel = LOGO_MODE_LABEL[ch.logo_mode] || ch.logo_mode || '꺼짐';
+    const refUrl = ch.logo && ch.logo.reference ? `/media/logos/ch${ch.ch}.png` : null;
+    return `<div class="logo-row" data-ch="${ch.ch}">
+      <div class="logo-h">
+        <span class="bd">${ch.badge}</span><b>${escapeAttr(ch.title)}</b>
+        <span class="logo-state ${ch.logo_mode === 'check' ? 'on' : ''}">${modeLabel}</span>
+        ${epgInfo.program_now === true ? `<span class="logo-epg-now">지금 프로그램: ${escapeAttr(epgInfo.title || '')}</span>`
+        : epgInfo.program_now === false ? '<span class="logo-epg-now off">지금 프로그램 아님(광고 등) — 검사 쉼</span>' : ''}
+      </div>
+      <div class="logo-grid">
+        <label class="rsw"><input type="checkbox" data-lg="enabled" ${lg.enabled ? 'checked' : ''}> 로고 검출 사용</label>
+        <label class="rfld"><span>판정 시간</span>
+          <input class="rnum" type="number" data-lg="sec" min="1" max="300" step="1" value="${lg.sec ?? 10}"><em>초 안 보이면 장애</em></label>
+        <label class="rfld"><span>검출 방식</span><select data-lg="backend">
+          <option value="auto" ${lg.backend === 'auto' ? 'selected' : ''}>자동(참조 로고 → YOLO)</option>
+          <option value="template" ${lg.backend === 'template' ? 'selected' : ''}>참조 로고만</option>
+          <option value="yolo" ${lg.backend === 'yolo' ? 'selected' : ''}>YOLO만</option>
+        </select></label>
+        <label class="rfld"><span>검사 방식</span><select data-lg="mode">
+          ${Object.entries(LOGO_SCHED_LABEL).map(([v, l]) =>
+            `<option value="${v}" ${sch.mode === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
+        <label class="rfld"><span>검사 시간대</span>
+          <input type="text" data-lg="windows" value="${escapeAttr(wins)}" placeholder="예: 06:00-24:00" aria-label="검사 시간대">
+          <em>쉼표로 여러 개</em></label>
+        <span class="rfld"><span>요일</span><span class="logo-days">${LOGO_DAYS.map((d, i) =>
+          `<label><input type="checkbox" data-lg-day="${i}" ${days.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</span></span>
+        <label class="rfld"><span>시간 밖</span><select data-lg="outside">
+          <option value="off" ${sch.outside === 'off' ? 'selected' : ''}>검사 끄기</option>
+          <option value="warn" ${sch.outside === 'warn' ? 'selected' : ''}>경고만 띄우기</option>
+        </select></label>
+        <label class="rfld"><span>로고 자리</span>
+          <input type="text" data-lg="region" value="${escapeAttr((lg.region || []).join(', '))}" placeholder="예: 0.8, 0.02, 0.18, 0.12" aria-label="로고 자리">
+          <em>x, y, 너비, 높이 (0~1)</em></label>
+      </div>
+      <div class="logo-ref">
+        ${refUrl ? `<img src="${refUrl}" alt="${ch.badge} 참조 로고" class="logo-thumb">` : '<span class="logo-noref">참조 로고 없음 — YOLO만으로 검사합니다</span>'}
+        <label class="btn small">이미지 올리기<input type="file" accept="image/*" data-lg-file="${ch.ch}" hidden></label>
+        <button class="btn small" data-lg-capture="${ch.ch}" title="지금 화면에서 로고 자리를 잘라 참조 로고로 등록합니다">지금 화면에서 등록</button>
+        ${refUrl ? `<button class="btn small danger" data-lg-del="${ch.ch}">참조 로고 지우기</button>` : ''}
+        <span class="logo-meas">로고 ${meas.logo_seen ? '보임' : '안 보임'} · 점수 ${meas.logo_score ?? '-'} · 안 보인 시간 ${meas.logo_missing_sec ?? 0}초 · 방식 ${meas.logo_backend || '-'}</span>
+      </div>
+      <div class="inline" style="margin-top:6px">
+        <button class="btn small" data-lg-save="${ch.ch}">저장</button>
+        <span class="msg" data-lg-msg="${ch.ch}"></span>
+      </div>
+    </div>`;
+  }).join('');
+
+  box.innerHTML = `
+    <h4>로고 검출 <span class="rsum-cap">프로그램 시간에만 검사 — 광고 시간 오알람 방지</span></h4>
+    <p class="note">로고는 <b>프로그램이 나갈 때만</b> 화면에 나옵니다. 광고 시간에는 로고가 없어도
+      장애가 아니므로, 검사 시간대·프로그램 모드·EPG(편성표)로 <b>지금 프로그램 중일 때만</b> 검사합니다.
+      로고가 정한 시간(기본 10초) 안 보이면 <b>기본 2등급</b> 장애로 잡고, 알림·클립 저장 흐름을 그대로 탑니다.
+      1등급으로 올리려면 [장애 기준] 탭에서 등급을 바꾸세요.</p>
+
+    <div class="logo-pm ${pmOn ? 'on' : ''}">
+      <b>프로그램 모드 ${pmOn ? '켜짐' : '꺼짐'}</b>
+      <span>켜면 ‘프로그램 모드’ 방식 채널의 로고 검사가 동작합니다. 광고·정파 시간에는 꺼 두세요.</span>
+      <button class="btn small" id="logo-pm-toggle">${pmOn ? '끄기' : '켜기'}</button>
+    </div>
+
+    <h4 style="margin-top:16px">EPG(편성표) — 지금 프로그램 중인지 자동으로 판단</h4>
+    <p class="note">우선순위: <b>UBC 홈페이지 편성표 자동 가져오기 → XMLTV 파일(epg2xml 등) → 채널별 시간대 수동 설정</b>.
+      홈페이지 구조가 바뀌어 못 가져오면 실패 로그를 남기고 아래 단계로 폴백합니다. 지역 방송 자체 편성은
+      인터넷 EPG에 없을 수 있으니, 사내 플레이아웃·자동화 편성표가 있으면 그게 가장 정확합니다
+      (파일·URL을 아래에 넣어 두면 나중에 연결합니다).</p>
+    <div class="epg-srcs">${srcRows || '<p class="note">EPG 소스가 아직 없습니다.</p>'}</div>
+    ${epgLog ? `<div class="epg-logs">${epgLog}</div>` : ''}
+    <div class="field" style="margin-top:8px">
+      <label>UBC 편성표 주소</label>
+      <input id="epg-ubc-url" value="${escapeAttr(epg.ubc_url || '')}" placeholder="https://www.ubc.co.kr/onair/tv">
+      <div class="note">UBC 홈페이지 TV 편성표 페이지를 주기적으로 가져옵니다. 주소가 바뀌면 여기에 새 주소를 넣으세요.</div>
+    </div>
+    <div class="field">
+      <label>XMLTV 파일 경로 (epg2xml 등으로 받은 xmltv.xml)</label>
+      <input id="epg-xmltv" value="${escapeAttr(epg.xmltv_path || '')}" placeholder="예: D:\\epg\\xmltv.xml">
+      <div class="note">epg2xml로 네이버 편성표를 받아 xmltv.xml을 만들고, 주기적으로 갱신해 두면 이 파일을 읽습니다.</div>
+    </div>
+    <div class="field">
+      <label>플레이아웃 편성표 (나중에 연결 — 파일 또는 주소, JSON 형식)</label>
+      <input id="epg-playout" value="${escapeAttr(epg.playout_path || epg.playout_url || '')}" placeholder="파일 경로 또는 http 주소">
+    </div>
+    <div class="field">
+      <label>가져오기 간격</label>
+      <div class="inline"><input class="rnum" type="number" id="epg-refresh-min" min="5" max="240" value="${epg.refresh_minutes ?? 30}"><em>분마다</em></div>
+    </div>
+    <div class="field">
+      <label>채널–EPG 채널 연결 (우리 채널 ↔ EPG 채널 ID)</label>
+      <div class="epg-maps">${mapRows}</div>
+      <div class="note">비워 두면 기본 UBC 채널(ubc-tv)로 봅니다. XMLTV 채널 ID는 xmltv.xml 안의 &lt;channel id="..."&gt; 값을 쓰세요.</div>
+    </div>
+    <div class="inline">
+      <button class="btn small" id="epg-save">EPG 설정 저장</button>
+      <button class="btn small" id="epg-refresh">지금 새로 가져오기</button>
+      <span class="msg" id="epg-msg"></span>
+    </div>
+
+    <h4 style="margin-top:16px">로고 검출 모델</h4>
+    <p class="note">참조 로고가 있으면 그 모양으로 먼저 찾고, 없으면 YOLO 로고 모델로 찾습니다.
+      모델이 없어도 참조 로고만으로 동작하고, 둘 다 없으면 로고 검사는 쉽니다(다른 판정은 그대로).</p>
+    <div class="logo-model">
+      <span>YOLO: ${model ? (model.yolo_installed ? '설치됨' : '미설치(선택 사항)') : '확인 중…'}</span>
+      <span>모델 파일: ${model ? (model.model_downloaded ? '받음' : model.model_downloading ? '받는 중…' : '없음') : '-'}</span>
+      ${model && model.model_error ? `<em class="err">받기 실패: ${escapeAttr(model.model_error)}</em>` : ''}
+      ${model && !model.model_downloaded ? `<button class="btn small" id="logo-model-dl">YOLO 모델 받기 (약 ${model.model_size_mb}MB)</button>` : ''}
+    </div>
+
+    <h4 style="margin-top:16px">채널별 로고 설정</h4>
+    <div class="logo-rows">${chRows}</div>`;
+
+  const pmBtn = $('#logo-pm-toggle');
+  if (pmBtn) pmBtn.onclick = async () => {
+    const r = await fetch('/api/logo/program', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on: !pmOn }) });
+    if (r.ok) { S.data.logo_program_mode = !pmOn; renderLogoPanel(); fetchState(); }
+  };
+
+  const epgSave = $('#epg-save');
+  if (epgSave) epgSave.onclick = async () => {
+    const mapping = {};
+    $$('#panel-logo [data-map-ch]').forEach(inp => {
+      const v = inp.value.trim();
+      if (v) mapping[inp.dataset.mapCh] = v;
+    });
+    const playout = $('#epg-playout').value.trim();
+    const body = { epg: {
+      ubc_url: $('#epg-ubc-url').value.trim(),
+      xmltv_path: $('#epg-xmltv').value.trim(),
+      playout_path: playout && !/^https?:\/\//i.test(playout) ? playout : '',
+      playout_url: /^https?:\/\//i.test(playout) ? playout : '',
+      refresh_minutes: +$('#epg-refresh-min').value || 30,
+      mapping } };
+    const msg = $('#epg-msg');
+    const r = await fetch('/api/settings', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.ok) { msg.className = 'msg'; msg.textContent = '저장했습니다'; renderLogoPanel(); }
+    else { msg.className = 'msg err'; msg.textContent = (await r.json()).detail || '저장 실패'; }
+  };
+  const epgRef = $('#epg-refresh');
+  if (epgRef) epgRef.onclick = async () => {
+    const msg = $('#epg-msg');
+    msg.className = 'msg'; msg.textContent = '가져오는 중…';
+    const r = await fetch('/api/epg/refresh', { method: 'POST' });
+    if (r.ok) { msg.textContent = '가져왔습니다'; renderLogoPanel(); fetchState(); }
+    else { msg.className = 'msg err'; msg.textContent = '가져오기 실패'; }
+  };
+  const dlBtn = $('#logo-model-dl');
+  if (dlBtn) dlBtn.onclick = async () => {
+    await fetch('/api/logo/model/download', { method: 'POST' });
+    setTimeout(renderLogoPanel, 500);
+  };
+
+  $$('#panel-logo [data-lg-save]').forEach(b => b.onclick = async () => {
+    const row = b.closest('.logo-row');
+    const ch = +row.dataset.ch;
+    const msg = $(`[data-lg-msg="${ch}"]`);
+    const get = k => row.querySelector(`[data-lg="${k}"]`);
+    try {
+      const regionText = get('region').value.trim();
+      const region = regionText ? regionText.split(',').map(v => +v.trim()) : null;
+      if (region && (region.length !== 4 || region.some(v => Number.isNaN(v) || v < 0 || v > 1)))
+        throw new Error('로고 자리는 0~1 사이 숫자 4개입니다 (예: 0.8, 0.02, 0.18, 0.12)');
+      const days = $$('#panel-logo [data-lg-day]').length
+        ? [...row.querySelectorAll('[data-lg-day]:checked')].map(x => +x.dataset.lgDay) : [];
+      const body = {
+        enabled: get('enabled').checked,
+        sec: +get('sec').value || 10,
+        backend: get('backend').value,
+        region,
+        schedule: {
+          mode: get('mode').value,
+          windows: parseLogoWindows(get('windows').value),
+          days,
+          outside: get('outside').value,
+        },
+      };
+      const r = await fetch(`/api/channels/${ch}/logo`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error((await r.json()).detail || '저장 실패');
+      msg.className = 'msg'; msg.textContent = '저장했습니다';
+      fetchState();
+    } catch (e) { msg.className = 'msg err'; msg.textContent = e.message; }
+  });
+  $$('#panel-logo [data-lg-file]').forEach(inp => inp.onchange = async () => {
+    const ch = inp.dataset.lgFile;
+    if (!inp.files.length) return;
+    const fd = new FormData();
+    fd.append('file', inp.files[0]);
+    const r = await fetch(`/api/channels/${ch}/logo/reference`, { method: 'POST', body: fd });
+    if (r.ok) { renderLogoPanel(); fetchState(); }
+    else { const m = $(`[data-lg-msg="${ch}"]`); if (m) { m.className = 'msg err'; m.textContent = (await r.json()).detail || '올리기 실패'; } }
+  });
+  $$('#panel-logo [data-lg-capture]').forEach(b => b.onclick = async () => {
+    const ch = +b.dataset.lgCapture;
+    const row = b.closest('.logo-row');
+    const regionText = row.querySelector('[data-lg="region"]').value.trim();
+    const region = regionText ? regionText.split(',').map(v => +v.trim()) : null;
+    const r = await fetch(`/api/channels/${ch}/logo/reference/capture`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ region }) });
+    if (r.ok) { renderLogoPanel(); fetchState(); }
+    else { const m = $(`[data-lg-msg="${ch}"]`); if (m) { m.className = 'msg err'; m.textContent = (await r.json()).detail || '캡처 실패'; } }
+  });
+  $$('#panel-logo [data-lg-del]').forEach(b => b.onclick = async () => {
+    const ch = +b.dataset.lgDel;
+    await fetch(`/api/channels/${ch}/logo/reference`, { method: 'DELETE' });
+    renderLogoPanel(); fetchState();
+  });
 }
 
 function renderSettings() {
@@ -1686,6 +1973,10 @@ function renderSettings() {
         <button class="btn small" id="tg-find">최근 메시지에서 조회</button></div>
       <div class="msg" id="tg-msg"></div>
     </div>
+    <div class="field"><label>봇 주소 (QR 코드용 — 텔레그램 봇 초대 링크)</label>
+      <input id="tg-bot-url" value="${escapeAttr(tg.bot_url || '')}" placeholder="https://t.me/UBC_master_bot">
+      <div class="note">이 주소의 QR 코드가 아래 [QR 코드]에 뜹니다. 봇을 바꾸면 주소도 바꾸세요.
+        봇 초대 링크(t.me/…) QR입니다 — 텔레그램 로그인용 QR이 아닙니다.</div></div>
     <div class="field"><label>알림 등급</label>
       <select id="tg-grade">
         <option value="1" ${tg.min_grade == 1 ? 'selected' : ''}>1등급만</option>
@@ -1715,16 +2006,50 @@ function renderSettings() {
       <div class="msg" id="st-msg">${escapeAttr(STORE.note || '')}</div>
     </div>
 
-    <h4 style="margin-top:18px">사내망 접속</h4>
-    <div class="qrbox"><img id="qr-img" src="/qr.png" alt="접속 QR">
-      <div><div class="kv">${s.web_url || ''}</div>
-      <div class="note" style="margin:6px 0 0">휴대폰·태블릿 브라우저에서 주소 입력 또는 QR 촬영. 설치 없이 열리며 원격은 읽기 전용입니다.</div></div></div>
+    <h4 style="margin-top:18px">QR 코드 — 사내망 접속 · 텔레그램 봇</h4>
+    <p class="note">왼쪽 QR을 찍으면 사내망에서 모니터링 화면이 열리고, 오른쪽 QR을 찍으면 텔레그램 알림 봇으로 들어갑니다.
+      오른쪽은 봇 초대 링크(t.me/…) QR입니다 — 텔레그램 로그인용 QR이 아닙니다.</p>
+    <div class="qr-pair">
+      <div class="qrbox"><img id="qr-img" src="/qr.png" alt="사내망 접속 QR">
+        <div><div class="kv">${s.web_url || ''}</div>
+        <div class="note" style="margin:6px 0 0">사내망 접속 — 휴대폰·태블릿 브라우저에서 주소 입력 또는 QR 촬영.
+          설치 없이 열리며 원격은 읽기 전용입니다. <span id="qr-auto-note"></span></div></div></div>
+      <div class="qrbox"><img id="botqr-img" src="/api/telegram/qr" alt="텔레그램 봇 QR">
+        <div><div class="kv"><a href="${escapeAttr(tg.bot_url || '')}" target="_blank" rel="noopener">${escapeAttr(tg.bot_url || '')}</a></div>
+        <div class="note" style="margin:6px 0 0">텔레그램 알림 봇 — QR을 찍거나 주소를 눌러 봇으로 들어가 [시작]을 누르면 알림을 받을 수 있습니다.</div></div></div>
+    </div>
+    <div class="field" style="margin-top:8px"><label>사내 접속 주소 직접 입력 (비워 두면 이 PC의 사내 IP로 자동 생성)</label>
+      <div class="inline"><input id="web-internal-url" value="${escapeAttr((s.web || {}).internal_url || '')}" placeholder="예: http://192.168.1.50:8080">
+        <button class="btn small" id="web-url-save">주소 저장</button></div>
+      <div class="msg" id="web-url-msg">아직 주소를 모르면 비워 두세요 — 설치 후 프로그램이 실행 중인 PC의 사내 IP로 자동 만듭니다.</div></div>
 
     <h4 style="margin-top:18px">운영</h4>
     <div class="note">버전 ${S.data?.version || ''} · 클립 보관 ${s.retention_days}일 · 상태 갱신 1초 · 영상 WebSocket 8채널 다중화</div>
     <div class="inline"><button class="btn small" id="open-report">오늘 일일 리포트</button>
       <button class="btn small" id="open-input">입력 구성(DeckLink)</button></div>`;
   $('#qr-img').src = '/qr.png?t=' + Date.now();
+  $('#botqr-img').src = '/api/telegram/qr?t=' + Date.now();
+  // 사내 접속 주소가 자동 생성인지 직접 입력인지 표시한다
+  fetch('/api/qr', { cache: 'no-store' }).then(r => r.json()).then(j => {
+    const n = $('#qr-auto-note');
+    if (n) n.textContent = j.auto ? '이 PC의 사내 IP로 자동 생성된 주소입니다.'
+                                  : '직접 입력한 주소입니다.';
+  }).catch(() => { });
+  const webSave = $('#web-url-save');
+  if (webSave) webSave.onclick = async () => {
+    const m = $('#web-url-msg');
+    m.className = 'msg'; m.textContent = '저장 중…';
+    const r = await fetch('/api/settings', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ web: { internal_url: $('#web-internal-url').value.trim() } }) });
+    if (r.ok) {
+      m.className = 'msg ok'; m.textContent = '저장했습니다 — QR 코드도 새 주소로 바뀌었습니다.';
+      await loadSettings(); renderSettings();
+    } else {
+      m.className = 'msg err';
+      m.textContent = (await r.json().catch(() => ({}))).detail || '저장하지 못했습니다.';
+    }
+  };
 
   /* 화면 표시 저장 (v1.1.5) */
   $$('#layout-wrap .pv-card').forEach(el => el.onclick = () => {
@@ -1804,6 +2129,7 @@ function renderSettings() {
   $('#tg-save').onclick = async () => {
     const body = { telegram: {
       bot_token: $('#tg-token').value.trim(),
+      bot_url: $('#tg-bot-url').value.trim(),
       chat_id: $('#tg-chat').value.trim(),
       min_grade: Number($('#tg-grade').value),
       send_photo: $('#tg-photo').checked,
@@ -3168,6 +3494,14 @@ async function boot() {
   if (ls) ls.onchange = () => setLayout(ls.value);
   // 상단 메뉴바 — [☰]는 접기/펴기, 나머지 버튼은 드로어 패널을 연다
   $$('#menubar [data-panel]').forEach(b => b.onclick = () => openDrawer(b.dataset.panel));
+  // v1.1.6 — 프로그램 모드 토글(상단 메뉴) — 광고 시간 오알람 방지 스위치
+  const pmBtn = $('#btn-program-mode');
+  if (pmBtn) pmBtn.onclick = async () => {
+    const on = !pmBtn.classList.contains('on');
+    const r = await fetch('/api/logo/program', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
+    if (r.ok) fetchState();
+  };
   const mt = $('#menu-toggle');
   if (mt) mt.onclick = () => {
     const collapsed = document.body.classList.toggle('menu-collapsed');

@@ -956,3 +956,42 @@ body.alarm-bottom #alarm-dock{flex:0 0 208px}
 /* ---------- 듀얼 모니터 — 계통도 전용 창 ---------- */
 body.dual-diagram .menubar,body.dual-diagram .demo-strip{display:none}
 body.dual-diagram #btn-quit,body.dual-diagram #btn-add-source{display:none}
+
+/* ---------- 로고 검출 (v1.1.6) ---------- */
+.mbtn.prog-mode{color:#8fd0e8}
+.mbtn.prog-mode.on{background:#123a1f;color:#b9f2c8;box-shadow:inset 0 0 0 1px #3a9e5f}
+body.menu-collapsed .menubar .mbtn.prog-mode{display:none}
+.logo-pm{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line,#2a3a4a);border-radius:8px;background:#131c26}
+.logo-pm.on{border-color:#3a9e5f;background:#12241a}
+.logo-pm span{flex:1;font-size:12px;color:#9fb0bf}
+.epg-srcs{display:grid;gap:6px}
+.epg-src{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line,#2a3a4a);border-radius:6px;font-size:12.5px;background:#131c26}
+.epg-src b{min-width:150px}
+.epg-src em.err{color:#ff9a9b;font-style:normal}
+.epg-log{font-size:11.5px;color:#ff9a9b;padding:2px 4px}
+.epg-maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:6px}
+.epg-map{display:flex;align-items:center;gap:6px;font-size:12px}
+.epg-map input{flex:1;min-width:0}
+.epg-map em{color:#7e8d9b;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px}
+.logo-model{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--line,#2a3a4a);border-radius:6px;font-size:12.5px;background:#131c26}
+.logo-model em.err{color:#ff9a9b;font-style:normal}
+.logo-rows{display:grid;gap:12px}
+.logo-row{border:1px solid var(--line,#2a3a4a);border-radius:8px;padding:10px 12px;background:#131c26}
+.logo-h{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.logo-h .bd{font-weight:800}
+.logo-state{font-size:11.5px;padding:2px 8px;border-radius:20px;background:#1a2632;color:#9fb0bf}
+.logo-state.on{background:#123a1f;color:#b9f2c8}
+.logo-epg-now{font-size:11.5px;color:#8fd0e8}
+.logo-epg-now.off{color:#7e8d9b}
+.logo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+.logo-days{display:flex;gap:6px;flex-wrap:wrap;font-size:12px}
+.logo-days label{display:flex;gap:2px;align-items:center}
+.logo-ref{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;font-size:12px}
+.logo-thumb{max-height:44px;border:1px solid var(--line,#2a3a4a);border-radius:4px;background:#fff}
+.logo-noref{color:#7e8d9b}
+.logo-meas{color:#9fb0bf}
+
+/* ---------- QR 코드 — 사내망 접속 · 텔레그램 봇 (v1.1.6) ---------- */
+.qr-pair{display:flex;gap:12px;flex-wrap:wrap}
+.qr-pair .qrbox{flex:1;min-width:260px}
+.qr-pair .qrbox img{width:150px;height:150px}

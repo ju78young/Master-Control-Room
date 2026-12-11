@@ -108,6 +108,11 @@ class MonitorEngine:
     # ---------------- 수명 ----------------
     def start(self) -> None:
         self._load_today()
+        # v1.1.6 — EPG(편성표) 주기 갱신 스레드. 실패해도 감시는 그대로 돈다.
+        try:
+            self.config.epg.start()
+        except Exception:                                  # noqa: BLE001 — EPG 없이도 동작
+            pass
         for ch in self.config.all_channel_nos():
             self._start_worker(ch)
         # 오래된 클립·이력 정리는 화면·수신을 막지 않도록 백그라운드에서 한다(시작 지연 제거).
@@ -166,6 +171,10 @@ class MonitorEngine:
         """
         again = self._stop.is_set()
         self._stop.set()
+        try:
+            self.config.epg.stop()
+        except Exception:                                  # noqa: BLE001 — 종료는 끝까지
+            pass
         for t in list(self._timers):
             try:
                 t.cancel()
@@ -485,9 +494,27 @@ class MonitorEngine:
 
     # ---------------- 알림 ----------------
     def web_url(self) -> str:
+        """사내망 접속 주소 — 직접 입력한 주소가 있으면 그걸 쓰고,
+        비어 있으면(설치 전이라 주소가 아직 없음) 실행 중인 PC의 사내 IP로 자동 생성한다.
+        고정 주소를 하드코딩하지 않는다."""
+        try:
+            manual = str((self.config.settings.get("web") or {}).get("internal_url")
+                         or "").strip()
+        except Exception:
+            manual = ""
+        if manual:
+            return manual.rstrip("/")
         s = self.config.settings["web"]
         port = int(s.get("port", 8080))
         return f"http://{lan_ip()}:{port}"
+
+    def web_url_auto(self) -> bool:
+        """지금 사내 접속 주소가 자동 생성인지(직접 입력이 아닌지)."""
+        try:
+            return not str((self.config.settings.get("web") or {}).get("internal_url")
+                           or "").strip()
+        except Exception:
+            return True
 
     def _grade_allowed(self, grade: int) -> bool:
         mg = int(self.config.settings["telegram"].get("min_grade", 2))
@@ -619,6 +646,11 @@ class MonitorEngine:
                 "test_pattern": bool(getattr(w, "test_pattern", False)),
                 "gray_tone": getattr(w, "gray_tone", {}) or {},
                 "excluded": list(getattr(w, "ch_exclude", []) or []),
+                # v1.1.6 — 로고 검출: 지금 검사 방식(off·check·warn)과 EPG 판단 결과
+                "logo_mode": getattr(w, "logo_mode", "off"),
+                "logo_epg": getattr(w, "logo_epg", {}) or {},
+                "logo": (self.config.logo_config(ch)
+                         if hasattr(self.config, "logo_config") else {}),
                 "forced": sorted(w.faults),
                 "metrics": {
                     **(w.frame_meas or {}),
@@ -677,6 +709,10 @@ class MonitorEngine:
             },
             "view": self.config.settings.get("view", "multiview"),
             "demo_cuts": self.demo_cuts(),
+            # v1.1.6 — 로고 프로그램 모드 + EPG(편성표) 소스 상태
+            "logo_program_mode": self.config.program_mode()
+            if hasattr(self.config, "program_mode") else False,
+            "epg": self.epg_status(),
             "telegram": {"mode": self.notifier.mode(),
                          "min_grade": self.config.settings["telegram"].get("min_grade", 2),
                          "configured": self.notifier.configured,
@@ -756,6 +792,109 @@ class MonitorEngine:
         self._log({"event": "issue_settings_applied", "channels": applied,
                    "errors": errors})
         return {"ok": not errors, "applied": applied, "errors": errors}
+
+    def apply_logo_settings(self, ch: int) -> dict:
+        """로고 설정 저장 직후 — 그 채널 워커에 바로 반영한다(소스 재연결 없음)."""
+        w = self.workers.get(ch)
+        if w is None:
+            raise ValueError("없는 채널입니다")
+        return {"ch": ch, "logo": w.apply_logo_settings()}
+
+    def set_logo_reference(self, ch: int, img) -> dict:
+        """참조 로고 등록 — 검출기가 저장하고 설정에 등록 여부를 기록한다."""
+        w = self.workers.get(ch)
+        if w is None:
+            raise ValueError("없는 채널입니다")
+        res = w.logo_detector.save_reference(img)
+        self.config.set_logo_reference(ch, True)
+        return {"ch": ch, **res}
+
+    def capture_logo_reference(self, ch: int, region=None) -> dict:
+        """지금 화면에서 로고 자리(region)를 잘라 참조 로고로 등록한다."""
+        w = self.workers.get(ch)
+        if w is None:
+            raise ValueError("없는 채널입니다")
+        frame = w.snapshot_frame()
+        if frame is None:
+            raise ValueError("지금 화면이 없습니다 — 신호가 들어오는지 확인하세요")
+        if region is None:
+            region = w.logo_cfg.get("region")
+        if region:
+            try:
+                x, y, rw, rh = (float(v) for v in region)
+            except (TypeError, ValueError):
+                raise ValueError("region은 [x, y, w, h] 숫자 4개입니다")
+            h, wd = frame.shape[:2]
+            crop = frame[int(y * h):int((y + rh) * h), int(x * wd):int((x + rw) * wd)]
+        else:
+            crop = frame
+        if crop is None or crop.size == 0:
+            raise ValueError("자를 자리가 화면 밖에 있습니다")
+        res = w.logo_detector.save_reference(crop)
+        self.config.set_logo_reference(ch, True)
+        return {"ch": ch, **res}
+
+    def remove_logo_reference(self, ch: int) -> dict:
+        w = self.workers.get(ch)
+        if w is None:
+            raise ValueError("없는 채널입니다")
+        removed = w.logo_detector.remove_reference()
+        self.config.set_logo_reference(ch, False)
+        return {"ch": ch, "removed": removed}
+
+    def logo_model_status(self) -> dict:
+        from .logo import logo_model_status
+
+        return logo_model_status(STORAGE.models)
+
+    def download_logo_model(self) -> dict:
+        from .logo import ensure_logo_model_async
+
+        started = ensure_logo_model_async(STORAGE.models)
+        return {"started": started, **self.logo_model_status()}
+
+    def logo_channel_view(self, ch: int) -> dict:
+        """로고 탭이 그릴 채널별 로고 상태 — 설정·참조·EPG·지금 측정값."""
+        w = self.workers.get(ch)
+        if w is None:
+            raise ValueError("없는 채널입니다")
+        cfg = self.config.logo_config(ch)
+        epg_now, epg_source, epg_title = None, "none", ""
+        if (cfg.get("schedule") or {}).get("mode") == "epg":
+            try:
+                epg_now, epg_source, epg_title = self.config.epg.program_now(ch)
+            except Exception:                              # noqa: BLE001 — 상태만
+                pass
+        return {"ch": ch, "badge": self.config.channel(ch)["badge"],
+                "logo": cfg, "logo_mode": getattr(w, "logo_mode", "off"),
+                "logo_epg": {"program_now": epg_now, "source": epg_source,
+                             "title": epg_title},
+                "logo_meas": {k: (w.frame_meas or {}).get(k)
+                              for k in ("logo_seen", "logo_score", "logo_missing_sec",
+                                        "logo_backend", "logo_configured")},
+                "reference_url": (f"/media/logos/ch{ch}.png"
+                                  if w.logo_detector.has_reference() else None),
+                "model": w.logo_detector.model_status()}
+
+    def set_program_mode(self, on: bool) -> dict:
+        """프로그램 모드 켜기/끄기 — "program" 방식 채널의 로고 검사가 함께 바뀐다."""
+        mode = self.config.set_program_mode(bool(on))
+        self._log({"event": "program_mode", "on": mode})
+        return {"program_mode": mode}
+
+    def epg_status(self) -> dict:
+        """EPG(편성표) 소스 상태 — 어떤 소스를 쓰고 있는지 화면에 보여 준다."""
+        try:
+            return self.config.epg.status()
+        except Exception:
+            return {"sources": [], "log": []}
+
+    def refresh_epg(self) -> dict:
+        """EPG(편성표) 지금 새로 가져오기 — 홈페이지 구조가 바뀌었으면 실패 로그가 남는다."""
+        try:
+            return self.config.epg.refresh(force=True)
+        except Exception as exc:                       # noqa: BLE001 — 화면에 사유만
+            return {"ok": False, "error": str(exc)[:200]}
 
     def apply_preview_profile(self) -> dict:
         """화질·부하 모드 저장 직후 — 실행 중인 모든 채널에 바로 반영한다(소스 재연결 없음)."""

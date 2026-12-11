@@ -1,4 +1,5 @@
 fastapi>=0.115
+python-multipart>=0.0.9  # 참조 로고 이미지 업로드(Form)용
 uvicorn[standard]>=0.30
 opencv-python>=4.9
 numpy>=1.26

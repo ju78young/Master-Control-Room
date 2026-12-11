@@ -9,6 +9,7 @@ import os
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from typing import Optional
 
 import cv2
@@ -18,7 +19,8 @@ from .analysis import (AudioAnalyzer, FrameAnalyzer, Rules, evaluate, gray_tone_
                        status_of)
 from . import sources
 from .audio import AudioHub
-from .config import PREVIEW_PROFILES, PREVIEW_PROFILE_DEFAULT
+from .config import PREVIEW_PROFILES, PREVIEW_PROFILE_DEFAULT, STORAGE
+from .logo import LogoDetector, logo_mode_for
 from .recorder import FrameRing
 
 FAULT_KINDS = {
@@ -27,6 +29,7 @@ FAULT_KINDS = {
     "nosignal": "무신호",
     "mute": "무음",
     "subtitle": "자막 정지",
+    "logo": "로고 없음",
     "clip": "클리핑",
 }
 
@@ -54,6 +57,12 @@ class ChannelWorker(threading.Thread):
             loudness=audio_rules.get("loudness", False),
             clip=audio_rules.get("clip", False),
         )
+        # v1.1.6 — 로고 검출기. 채널별 로고 설정(켬·판정 시간·검사 시간대)을 읽는다.
+        self.logo_cfg = dict(ch_cfg.get("logo") or {})
+        self.logo_detector = LogoDetector(self.ch, STORAGE.logos, STORAGE.models,
+                                          self.logo_cfg)
+        self.logo_mode = "off"        # 지금 로고 검사 방식(off·check·warn)
+        self.logo_epg: dict = {}      # EPG 판단 결과(프로그램 중인지·소스·제목)
         self.rules = rules
         # v1.1.2 — 항목별 기준·등급과 채널별 제외는 설정에서 바로 읽는다(저장 즉시 apply_settings).
         self.issue_cfg = config.issue_items()
@@ -196,11 +205,26 @@ class ChannelWorker(threading.Thread):
         self.issue_cfg = self.config.issue_items()
         self.ch_exclude = list(self.config.channel_rules(self.ch).get("exclude") or [])
         self._profile = self._read_profile()
+        self.apply_logo_settings()
         self._refresh_issues()
+
+    def apply_logo_settings(self) -> dict:
+        """로고 설정 저장 직후 — 실행 중인 워커에 바로 반영한다(소스 재연결 없음)."""
+        try:
+            self.logo_cfg = dict(self.config.logo_config(self.ch))
+        except Exception:                                  # 시험용 단순 설정 객체
+            pass
+        try:
+            self.logo_detector.set_config(self.logo_cfg)
+        except Exception:                                  # noqa: BLE001 — 검출기만 조용히
+            pass
+        self._refresh_issues()
+        return dict(self.logo_cfg)
 
     def _reset_after_switch(self) -> None:
         """영상 스레드가 전환을 받았을 때 — 분석기·링버퍼·화면을 버리고 새 입력으로 시작."""
         self.analyzer.reset()
+        self.logo_detector.reset()
         self.ring = FrameRing(self.ring.seconds, max_bytes=self.ring.max_bytes)
         self._hold = None
         self._sub_patch = None
@@ -238,6 +262,8 @@ class ChannelWorker(threading.Thread):
             self._audio_gain = 24.0
         else:
             self._audio_gain = 1.0
+        # v1.1.6 — 로고 강제 주입(시험): 켜면 로고가 없는 것으로 본다.
+        self.logo_detector.set_forced_missing("logo" in self.faults)
         self._refresh_issues()
 
     def clear_faults(self) -> None:
@@ -769,6 +795,8 @@ class ChannelWorker(threading.Thread):
             if not forced_nosignal:
                 # 축소된 프리뷰로 판정하되, 블록 깨짐(8×8 경계)은 원본 해상도에서 잰다.
                 self.frame_meas = self.analyzer.update(preview, ts, native=frame)
+                # v1.1.6 — 로고 검출(1초에 한 번만 실제 검사, 그 사이에는 직전 값).
+                self.frame_meas.update(self.logo_detector.update(preview, ts))
                 self.stats["analysis"] = int(self.stats.get("analysis", 0)) + 1
             self._last_analysis = ts
             if ts - self._last_history >= 0.5 and self.audio_meas.get("l_db", -120) > -119:
@@ -856,6 +884,49 @@ class ChannelWorker(threading.Thread):
         self._refresh_issues(now)
         return self._watchdog_dead
 
+    def _logo_mode(self) -> tuple[str, dict]:
+        """지금 이 채널의 로고 검사 방식 — EPG·프로그램 모드·시간대를 함께 본다.
+
+        EPG(편성표) 방식이면 편성표상 지금 프로그램 중인지 물어보고,
+        편성표가 없으면(EPG 소스 없음·채널 매칭 안 됨) 시간대 설정으로 폴백한다.
+        EPG 조회가 실패해도 감시는 그대로 돈다(모드는 off·warn으로 물러난다).
+        """
+        cfg = self.logo_cfg or {}
+        if not cfg.get("enabled"):
+            return "off", {}
+        epg_now, epg_source, epg_title = None, "none", ""
+        if (cfg.get("schedule") or {}).get("mode") == "epg":
+            epg = getattr(self.config, "epg", None)
+            if epg is not None:
+                try:
+                    epg_now, epg_source, epg_title = epg.program_now(self.ch)
+                except Exception:                          # noqa: BLE001 — 폴백으로
+                    epg_now, epg_source, epg_title = None, "none", ""
+        program_mode = False
+        try:
+            program_mode = bool(self.config.program_mode())
+        except Exception:                                  # 시험용 단순 설정 객체
+            program_mode = False
+        mode = logo_mode_for(cfg, program_mode, datetime.now(), epg_now)
+        info = {"program_now": epg_now, "source": epg_source, "title": epg_title}
+        return mode, info
+
+    def _effective_issue_cfg(self) -> Optional[dict]:
+        """채널별 로고 판정 시간(sec)을 항목 기준에 덮어쓴다."""
+        cfg = getattr(self, "issue_cfg", None)
+        logo = self.logo_cfg or {}
+        if not logo.get("enabled") or logo.get("sec") is None:
+            return cfg
+        try:
+            sec = float(logo["sec"])
+        except (TypeError, ValueError):
+            return cfg
+        out = dict(cfg or {})
+        base = dict(out.get("logo") or {})
+        base["sec"] = sec
+        out["logo"] = base
+        return out
+
     def _refresh_issues(self, now: Optional[float] = None) -> None:
         now = time.time() if now is None else now
         with self._issue_lock:
@@ -877,12 +948,15 @@ class ChannelWorker(threading.Thread):
             self.gray_tone = gray_tone_state(fm, self.audio_meas, self.config.exclusions())
             fresh = bool(self.last_frame_at) and (now - self.last_frame_at) < 1.0
             self.test_pattern = bool(signal_ok and fresh and self.gray_tone.get("ok"))
+            # v1.1.6 — 로고 검사 방식(EPG·프로그램 모드·시간대) — 0.2초마다 다시 본다.
+            self.logo_mode, self.logo_epg = self._logo_mode()
             self.issues = evaluate(fm, self.audio_meas, self.rules,
                                    has_region=region_kind, signal_ok=signal_ok,
                                    audio_available=self.audio_available,
-                                   item_cfg=getattr(self, "issue_cfg", None),
+                                   item_cfg=self._effective_issue_cfg(),
                                    test_pattern=self.test_pattern,
-                                   excluded=getattr(self, "ch_exclude", ()))
+                                   excluded=getattr(self, "ch_exclude", ()),
+                                   logo_mode=self.logo_mode)
             if no_signal and not any(i["type"] == "nosignal" for i in self.issues):
                 # 임계값 설정과 무관하게 1초 이상 미수신은 1등급 무신호로 확정한다.
                 issue = {"type": "nosignal", "label": "무신호", "grade": 1,

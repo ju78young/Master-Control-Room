@@ -35,6 +35,9 @@ class Rules:
     loud_tol: float = 2.0
     loud_sec: float = 10.0
     subtitle_sec: float = 60.0
+    # v1.1.6 — 로고 없음 판정 지속 시간(기본 10초). 채널별 로고 설정 sec이 있으면
+    # 워커가 항목 기준을 그 값으로 덮어쓴다.
+    logo_sec: float = 10.0
     analyze_fps: float = 5.0
     # v1.1.2 — 화면깨짐(블록 노이즈·글리치) 판정 임계값
     artifact_ratio: float = 4.0       # 블록 경계 불연속 비율(정상 화면은 1~2, 블록 깨짐은 10 이상)
@@ -456,12 +459,18 @@ ISSUE_META = {
     "silence": {"label": "무음", "grade": 2},
     "subtitle": {"label": "자막 정지", "grade": 2},
     "keyer": {"label": "키어 정지", "grade": 2},
+    # v1.1.6 — 로고 없음. 기본 2등급(경고 수준)이고, 1등급으로 올리는 건 설정에서 고른다.
+    # 로고는 프로그램 시간에만 나오므로 광고 시간 오알람을 막으려고 검사 시간대·
+    # 프로그램 모드 안에서만 판정한다(logo_mode) — 기본값은 꺼져 있다.
+    "logo": {"label": "로고 없음", "grade": 2},
     "clip": {"label": "클리핑", "grade": 0},
     "loudness": {"label": "라우드니스", "grade": 0},
 }
 
 # 화면(영상) 판정 항목 — 그레이+톤 테스트 패턴이면 이 항목들은 장애로 보지 않는다.
-VIDEO_ISSUES = ("black", "freeze", "artifact", "subtitle", "keyer", "format")
+# 로고도 여기에 둔다 — 테스트 패턴 화면에는 로고가 없으므로, 정파 시간에
+# '로고 없음'이 뜨면 안 된다.
+VIDEO_ISSUES = ("black", "freeze", "artifact", "subtitle", "keyer", "format", "logo")
 
 
 def default_item_cfg(rules: Rules) -> dict:
@@ -469,7 +478,8 @@ def default_item_cfg(rules: Rules) -> dict:
     secs = {"black": rules.black_sec, "freeze": rules.freeze_sec,
             "nosignal": rules.nosignal_sec, "artifact": rules.artifact_sec,
             "silence": rules.silence_sec, "subtitle": rules.subtitle_sec,
-            "keyer": rules.subtitle_sec, "loudness": rules.loud_sec,
+            "keyer": rules.subtitle_sec, "logo": rules.logo_sec,
+            "loudness": rules.loud_sec,
             "clip": 0.0, "format": 0.5}
     out = {}
     for key, meta in ISSUE_META.items():
@@ -491,7 +501,7 @@ def _merged_items(rules: Rules, item_cfg: Optional[dict]) -> dict:
 
 
 # v1.1.4 — 병합된 항목 기준 캐시(P5). evaluate()는 워치독(0.2초)·분석(5fps)마다
-# 불리는데, 매번 9개 항목 dict를 처음부터 다시 만드는 건 낭비다. 설정이 바뀔
+# 불리는데, 매번 10개 항목 dict를 처음부터 다시 만드는 건 낭비다. 설정이 바뀔
 # 때만(규칙 객체·설정 내용이 바뀔 때만) 다시 만들고, 그 사이에는 같은 dict를
 # 그대로 쓴다. evaluate()는 이 dict를 읽만 하므로 공유해도 안전하다.
 _MERGED_CACHE: dict = {}
@@ -570,12 +580,16 @@ def gray_tone_state(frame: Optional[dict], audio: Optional[dict], excl: Optional
 def evaluate(frame: Optional[dict], audio: Optional[dict], rules: Rules,
              has_region: str | None = None, signal_ok: bool = True,
              audio_available: bool = True, item_cfg: Optional[dict] = None,
-             test_pattern: bool = False, excluded=()) -> list[dict]:
+             test_pattern: bool = False, excluded=(),
+             logo_mode: str = "off") -> list[dict]:
     """측정값 → 확정된 이상 목록. 각 항목: {type, label, grade, sec, detail}
 
     item_cfg: 항목별 {enabled, grade, sec, alarm} — 설정 화면에서 저장한 기준.
-    test_pattern: 그레이+톤 정상 패턴이면 영상 항목(블랙·프리즈·깨짐·자막)을 제외한다.
+    test_pattern: 그레이+톤 정상 패턴이면 영상 항목(블랙·프리즈·깨짐·자막·로고)을 제외한다.
     excluded: 이 채널에서 아예 보지 않기로 한 항목(설정 → 장애 기준 → 채널별 제외).
+    logo_mode: 로고 검사 방식 — "off"(검사 안 함) · "check"(정상 판정) ·
+        "warn"(시간대 밖 — 로고 없음이 있어도 경고(0등급)만 띄운다).
+        로고는 프로그램 시간에만 나오므로 광고 시간에는 check를 쓰지 않는다.
     """
     items = merged_items(rules, item_cfg)
     skip = {str(t) for t in (excluded or ())}
@@ -613,6 +627,17 @@ def evaluate(frame: Optional[dict], audio: Optional[dict], rules: Rules,
         if has_region and not issues and on(has_region) \
                 and f.get("region_quiet_sec", 0) >= limit(has_region):
             issues.append({"type": has_region, "sec": round(f["region_quiet_sec"], 1)})
+        # 로고 없음(v1.1.6) — 블랙·프리즈 등 다른 영상 이상이 이미 있으면 그 원인을
+        # 먼저 본다(검은 화면에 로고가 없는 건 당연하므로 중복 판정하지 않는다).
+        # 시간대 밖 "warn"이면 경고(0등급)만 띄운다.
+        if logo_mode in ("check", "warn") and not issues and on("logo"):
+            missing = float(f.get("logo_missing_sec") or 0)
+            if missing >= limit("logo"):
+                item = {"type": "logo", "sec": round(missing, 1),
+                        "detail": f"로고 {missing:.0f}초째 안 보임"}
+                if logo_mode == "warn":
+                    item["force_grade"] = 0
+                issues.append(item)
 
     if audio_available:
         if on("silence") and a.get("silence_sec", 0) >= limit("silence"):
@@ -629,7 +654,9 @@ def evaluate(frame: Optional[dict], audio: Optional[dict], rules: Rules,
         meta = ISSUE_META.get(it["type"], {"label": it["type"], "grade": 2})
         cfg = items.get(it["type"]) or {}
         it["label"] = meta["label"]
-        it["grade"] = int(cfg.get("grade", meta["grade"]))
+        # force_grade: 시간대 밖 "warn"처럼 등급을 강제로 낮추는 경우(로고 시간대 밖 경고).
+        forced = it.pop("force_grade", None)
+        it["grade"] = int(forced) if forced is not None else int(cfg.get("grade", meta["grade"]))
     return issues
 
 

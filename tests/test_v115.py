@@ -180,8 +180,8 @@ def test_ip_sources_still_supported():
     assert not is_direct_stream("ndi://cam-1")
 
 
-def test_version_is_1_1_5():
-    assert cfgmod.VERSION == "1.1.5"
+def test_version_is_1_1_6():
+    assert cfgmod.VERSION == "1.1.6"
 
 
 def test_config_default_settings_include_display():

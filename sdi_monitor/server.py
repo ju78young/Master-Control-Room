@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -110,7 +110,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def media_base(kind: str) -> Path | None:
         """미디어 종류 → 지금 저장 폴더의 하위 폴더(설정에서 폴더를 바꾸면 즉시 따라간다)."""
         return {"clips": STORAGE.clips, "snapshots": STORAGE.snapshots,
-                "graphs": STORAGE.graphs}.get(kind)
+                "graphs": STORAGE.graphs, "logos": STORAGE.logos}.get(kind)
 
     @app.get("/media/{kind}/{name}")
     def media(kind: str, name: str) -> FileResponse:
@@ -219,6 +219,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "preview_profile": config.preview_profile(),
                 "layout_templates": Config.layout_meta(),
                 "display": config.display_settings(),
+                # v1.1.6 — 로고 검출: EPG 설정·소스 상태·프로그램 모드
+                "epg": config.epg_settings(),
+                "epg_status": engine.epg_status(),
+                "logo_program_mode": config.program_mode(),
                 "local": _is_local(request), "version": VERSION, "web_url": engine.web_url(),
                 "storage": storage_info(),
                 "pick_file": {"available": bool(pick_ok), "hint": pick_hint},
@@ -228,16 +232,30 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def save_settings(request: Request, body: dict) -> dict:
         require_control(request)
         body = dict(body or {})
+        result: dict = {}
         tg_patch = body.get("telegram") or {}
         if tg_patch.get("bot_token") == "***":
             tg_patch.pop("bot_token", None)
         if tg_patch:
-            config.set_telegram(tg_patch)
+            try:
+                config.set_telegram(tg_patch)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
             body = {k: v for k, v in body.items() if k != "telegram"}
+        # 사내 접속 주소(v1.1.6) — 모르는 값이면 400이고 기존 값을 그대로 둔다(원자적).
+        if "web" in body:
+            web_patch = body.pop("web")
+            if not isinstance(web_patch, dict):
+                raise HTTPException(400, "web은 {\"internal_url\": ...} 형식입니다")
+            try:
+                config.set_web_settings(web_patch)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            result["web"] = config.web_settings()
+            result["web_url"] = engine.web_url()
         # 장애 기준·제외 규칙 — 검증에 실패하면 기존 값을 그대로 둔다(원자적).
         issue_patch = {k: body.pop(k) for k in ("issues", "exclusions", "channel_rules")
                        if isinstance(body.get(k), dict)}
-        result: dict = {}
         # 화질·부하 모드 — 모르는 값이면 400이고 기존 값을 그대로 둔다(원자적).
         preview_key = None
         if "preview" in body:
@@ -263,6 +281,17 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
             result["display"] = config.display_settings()
+        # EPG(편성표) 설정(v1.1.6) — 모르는 값이면 400이고 기존 값을 그대로 둔다(원자적).
+        if "epg" in body:
+            epg_patch = body.pop("epg")
+            if not isinstance(epg_patch, dict):
+                raise HTTPException(400, "epg는 {\"ubc_url\": ...} 형식입니다")
+            try:
+                config.set_epg_settings(epg_patch)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+            result["epg"] = config.epg_settings()
+            result["epg_status"] = engine.epg_status()
         if issue_patch:
             try:
                 config.set_issue_settings(issue_patch)
@@ -445,6 +474,119 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         engine.remove_channel(ch)
         config.remove_extra(ch)
         return {"ok": True, "removed": ch, "channels": len(config.channels())}
+
+    # ---------- 로고 검출 (v1.1.6) ----------
+    @app.get("/api/channels/{ch}/logo")
+    def logo_view(ch: int) -> dict:
+        """채널별 로고 상태 — 설정·참조 로고·EPG 판단·지금 측정값."""
+        ensure_channel(ch)
+        try:
+            return {"ok": True, **engine.logo_channel_view(ch)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/api/channels/{ch}/logo")
+    def logo_save(ch: int, request: Request, body: dict) -> dict:
+        """채널별 로고 설정 저장 — 켜기·판정 시간·방식·검사 시간대."""
+        require_control(request)
+        ensure_channel(ch)
+        try:
+            cfg = config.set_logo_config(ch, body or {})
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        applied = engine.apply_logo_settings(ch)
+        return {"ok": True, "ch": ch, "logo": cfg, **applied}
+
+    @app.post("/api/channels/{ch}/logo/reference")
+    async def logo_reference_upload(ch: int, request: Request,
+                                    file: UploadFile = File(...)) -> dict:
+        """참조 로고 이미지 올리기 — 로고가 또렷한 화면을 잘라 올리면 된다."""
+        require_control(request)
+        ensure_channel(ch)
+        data = await file.read()
+        if not data or len(data) > 5 * 1024 * 1024:
+            raise HTTPException(400, "로고 이미지 파일이 비었거나 너무 큽니다(5MB 이하)")
+        import cv2
+        import numpy as np
+
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            raise HTTPException(400, "이미지 파일을 읽지 못했습니다(PNG·JPG)")
+        try:
+            res = engine.set_logo_reference(ch, img)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, **res,
+                "reference_url": f"/media/logos/ch{ch}.png"}
+
+    @app.post("/api/channels/{ch}/logo/reference/capture")
+    def logo_reference_capture(ch: int, request: Request, body: dict | None = None) -> dict:
+        """지금 화면에서 로고 자리를 잘라 참조 로고로 등록한다.
+
+        body: {"region": [x, y, w, h]} — 0~1 비율. 없으면 화면 전체를 쓴다.
+        """
+        require_control(request)
+        ensure_channel(ch)
+        region = (body or {}).get("region")
+        try:
+            res = engine.capture_logo_reference(ch, region)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, **res,
+                "reference_url": f"/media/logos/ch{ch}.png"}
+
+    @app.delete("/api/channels/{ch}/logo/reference")
+    def logo_reference_delete(ch: int, request: Request) -> dict:
+        require_control(request)
+        ensure_channel(ch)
+        return {"ok": True, **engine.remove_logo_reference(ch)}
+
+    @app.get("/api/logo/model")
+    def logo_model() -> dict:
+        """YOLO 로고 모델 상태 — 설치 여부·내려받기 진행."""
+        return {"ok": True, **engine.logo_model_status()}
+
+    @app.post("/api/logo/model/download")
+    def logo_model_download(request: Request) -> dict:
+        """YOLO 로고 모델 내려받기 시작 — 백그라운드에서 받는다."""
+        require_control(request)
+        return {"ok": True, **engine.download_logo_model()}
+
+    # ---------- 프로그램 모드 (v1.1.6) ----------
+    @app.get("/api/logo/program")
+    def program_mode_get() -> dict:
+        return {"ok": True, "program_mode": config.program_mode()}
+
+    @app.post("/api/logo/program")
+    def program_mode_set(request: Request, body: dict | None = None) -> dict:
+        """프로그램 모드 켜기/끄기 — "program" 방식 채널의 로고 검사가 함께 바뀐다."""
+        require_control(request)
+        on = bool((body or {}).get("on", True))
+        return {"ok": True, **engine.set_program_mode(on)}
+
+    # ---------- EPG(편성표) 연동 (v1.1.6) ----------
+    @app.get("/api/epg/status")
+    def epg_status() -> dict:
+        """EPG 소스 상태 — 어떤 소스를 쓰고 있는지, 가져오기 실패가 있는지."""
+        return {"ok": True, **engine.epg_status()}
+
+    @app.post("/api/epg/refresh")
+    def epg_refresh(request: Request) -> dict:
+        """EPG 지금 새로 가져오기 — UBC 홈페이지·XMLTV·플레이아웃을 다시 읽는다."""
+        require_control(request)
+        return {"ok": True, **engine.refresh_epg()}
+
+    @app.get("/api/epg/program/{ch}")
+    def epg_program(ch: int) -> dict:
+        """이 채널의 지금 프로그램 — 프로그램 중인지·소스·제목."""
+        ensure_channel(ch)
+        try:
+            now, source, title = config.epg.program_now(ch)
+        except Exception as exc:                              # noqa: BLE001 — 상태만
+            return {"ok": True, "ch": ch, "program_now": None,
+                    "source": "none", "title": "", "error": str(exc)[:200]}
+        return {"ok": True, "ch": ch, "program_now": now, "source": source,
+                "title": title}
 
     # ---------- 저장 폴더 ----------
     @app.get("/api/storage")
@@ -839,7 +981,26 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.get("/api/qr")
     def qr_info() -> dict:
         return {"url": engine.web_url(), "ip": lan_ip(), "png": "/qr.png",
-                "port": int(config.settings["web"].get("port", 8080))}
+                "port": int(config.settings["web"].get("port", 8080)),
+                "auto": engine.web_url_auto()}
+
+    # ---------- 텔레그램 봇 QR (v1.1.6) ----------
+    @app.get("/api/telegram/qr")
+    def telegram_qr() -> FileResponse:
+        """알림 봇 QR — 봇 초대 링크(t.me/...) QR. 로그인용 QR이 아니다."""
+        url = config.telegram_bot_url()
+        p = qr_png(url, STORAGE.runtime / "bot-qr.png")
+        if not p or not p.exists():
+            raise HTTPException(503, "qrcode 미설치")
+        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/telegram/bot")
+    def telegram_bot() -> dict:
+        """지금 알림 봇 주소 — QR 코드가 가리키는 주소와 같다."""
+        return {"ok": True, "bot_url": config.telegram_bot_url(),
+                "bot_username": str(config.settings["telegram"].get("bot_username") or ""),
+                "bot_name": str(config.settings["telegram"].get("bot_name") or ""),
+                "qr_png": "/api/telegram/qr"}
 
     # ---------- 영상 ----------
     @app.get("/stream/{ch}.mjpg")

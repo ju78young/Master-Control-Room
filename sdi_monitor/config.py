@@ -20,9 +20,11 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManager
+from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 
 # 멀티뷰어 레이아웃 템플릿(v1.1.5) — 16채널(4×4)까지만 고려한다.
 #   even-2x4: 4×2 균등(기본) · even-4x4: 4×4 균등
@@ -142,7 +144,8 @@ class Storage:
     재시작 없이 다음 저장부터 새 폴더에 쌓인다(서버의 /media 도 같은 객체를 본다).
     """
 
-    SUBDIRS = ("clips", "snapshots", "graphs", "logs", "incidents", "reports", "updates")
+    SUBDIRS = ("clips", "snapshots", "graphs", "logs", "incidents", "reports", "updates",
+               "logos", "models")   # v1.1.6 — 참조 로고·YOLO 모델 파일
 
     def __init__(self, root: Path) -> None:
         self.root: Path = Path(root)
@@ -333,12 +336,13 @@ def extra_channel_template(ch: int, title: str, kind: str, source: str,
 # 화면 ‘장애 기준’ 표가 이 순서와 이름을 그대로 쓴다. 항목별로 사용 여부·지속 시간(초)·
 # 등급(1·2·경고)·알림 여부·세부 임계값을 사용자가 직접 정한다.
 ISSUE_ORDER = ["nosignal", "black", "freeze", "artifact", "silence",
-               "subtitle", "clip", "loudness", "format"]
+               "subtitle", "clip", "loudness", "format", "logo"]
 
 ISSUE_LABELS = {
     "nosignal": "무신호", "black": "블랙", "freeze": "프리즈",
     "artifact": "화면깨짐", "silence": "무음", "subtitle": "자막 정지",
     "clip": "클리핑", "loudness": "라우드니스 이탈", "format": "포맷 변경",
+    "logo": "로고 없음",
 }
 ISSUE_HELP = {
     "nosignal": "프레임이 들어오지 않는 상태",
@@ -350,6 +354,10 @@ ISSUE_HELP = {
     "clip": "소리가 찢어질 만큼 과입력(횟수 기준)",
     "loudness": "LUFS가 목표에서 허용 편차를 넘음",
     "format": "해상도·프레임레이트가 바뀜",
+    # v1.1.6 — 로고는 프로그램 시간에만 나온다. 광고 시간 오알람을 막으려면
+    # 로고 탭에서 검사 시간대(편성표 기준)나 프로그램 모드를 정한다. 시간대 밖에는
+    # 검사를 끄거나 경고만 띄운다.
+    "logo": "프로그램 시간에 로고가 안 보임(광고 시간에는 검사 안 함)",
 }
 # ---------------------------------------------------------------- 감시 화질·부하 모드(v1.1.3)
 # 일반 PC에서 8채널에 1080p 로컬 소스를 넣으면 디코딩·JPEG 전송이 버티지 못해 화면이 끊긴다.
@@ -404,6 +412,10 @@ ISSUE_DEFAULTS = {
     "loudness": {"enabled": True, "grade": 0, "sec": 10.0, "alarm": True,
                  "target": -24.0, "tol": 2.0},
     "format": {"enabled": True, "grade": 1, "sec": 0.5, "alarm": True},
+    # v1.1.6 — 로고 없음: 기본 2등급. 1등급으로 올리는 건 장애 기준 표에서 고른다.
+    # 채널별 로고 검출 자체는 기본 꺼짐(logo 설정 enabled=False)이라, 켜기 전에는
+    # 이 항목이 있어도 판정하지 않는다.
+    "logo": {"enabled": True, "grade": 2, "sec": 10.0, "alarm": True},
 }
 
 # 제외(예외) 규칙 — 그레이 화면 + 지속 톤은 정상 테스트 패턴으로 본다.
@@ -426,6 +438,10 @@ EXCLUSION_FIELDS = [
     {"k": "tone_lr_db", "label": "좌우 차이", "unit": "dB 이내", "min": 0.5, "max": 20, "step": 0.5},
 ]
 
+# v1.1.6 — 텔레그램 알림 봇 주소. QR 코드는 이 주소를 찍으면 봇으로 들어간다.
+# 봇 초대 링크(t.me/...)만 쓴다 — 드라이브에 있던 텔레그램 로그인용 QR은 쓰지 않는다.
+TELEGRAM_BOT_URL_DEFAULT = "https://t.me/UBC_master_bot"
+
 DEFAULT_SETTINGS = {
     "telegram": {
         "enabled": True,
@@ -433,13 +449,17 @@ DEFAULT_SETTINGS = {
         "chat_id": "",
         "bot_username": "",     # [🔍 토큰으로 자동 연결]이 getMe로 확인해 저장
         "bot_name": "",
+        "bot_url": TELEGRAM_BOT_URL_DEFAULT,   # 알림 봇 주소 — QR 코드용, 설정에서 변경
         "min_grade": 2,          # 1: 1등급만, 2: 1·2등급, 3: 경고까지
         "send_photo": True,
         "send_video": True,
         "api_base": "https://api.telegram.org",
         "mock": False,
     },
-    "web": {"host": "0.0.0.0", "port": 8080, "allow_remote_control": False},
+    # web.internal_url — 사내 접속 주소 직접 입력. 비워 두면 설치 후 실행 중인 PC의
+    # 사내 IP로 자동 생성한다(고정 주소를 하드코딩하지 않는다 — 아직 정해지지 않음).
+    "web": {"host": "0.0.0.0", "port": 8080, "allow_remote_control": False,
+            "internal_url": ""},
     "alerts": {"clip_pre": 10.0, "clip_post": 10.0, "dedupe_seconds": 300,
                "video_fps": 7, "jpeg_quality": 70},
     # v1.1.3 — 감시 화면 화질·부하 모드(low · medium · high). 기본은 저부하(480p/15fps).
@@ -449,6 +469,15 @@ DEFAULT_SETTINGS = {
     "display": {"dual_monitor": False, "layout": "even-2x4",
                 "pgm_channel": 1, "pvw_channel": 2,
                 "menu": "top", "alarm_position": "right"},
+    # v1.1.6 — 프로그램 모드(로고 검사): 운영자가 지금 프로그램 중이라고 표시하면
+    # 검사 시간대 방식이 "program"인 채널의 로고 검사가 동작한다. 광고·쉬는 시간에는 끈다.
+    "logo": {"program_mode": False},
+    # v1.1.6 — EPG(편성표) 연동. 우선순위: 플레이아웃(연결 시) > UBC 홈페이지 >
+    # XMLTV 파일 > 없음(채널별 시간대 수동 설정으로 폴백). mapping은 우리 채널 번호 →
+    # EPG 채널 ID(비우면 UBC TV "ubc-tv"로 본다).
+    "epg": {"enabled": True, "ubc_url": UBC_SCHEDULE_URL_DEFAULT, "xmltv_path": "",
+            "playout_path": "", "playout_url": "",
+            "refresh_minutes": EPG_REFRESH_MINUTES_DEFAULT, "mapping": {}},
     "rules": {
         "black_luma": 16.0, "black_sec": 3.0,
         "freeze_pct": 0.5, "freeze_sec": 2.0,
@@ -478,6 +507,25 @@ def _deep_merge(base: dict, over: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+def _clean_http_url(value, label: str, default: str = "", allow_empty: bool = False) -> str:
+    """http(s) 주소 정리 — 끝 슬래시는 뺀다. 잘못된 값은 ValueError.
+
+    allow_empty면 빈 값(자동 생성)을 그대로 두고, 아니면 빈 값일 때 기본값을 쓴다.
+    """
+    text = str(value or "").strip()
+    if not text:
+        if allow_empty:
+            return ""
+        return default
+    scheme = ("https://" if text.startswith("https://")
+              else "http://" if text.startswith("http://") else "")
+    if not scheme or " " in text or len(text) <= len(scheme):
+        raise ValueError(f"{label}는 http:// 또는 https://로 시작하는 주소여야 합니다")
+    if len(text) > 200:
+        raise ValueError(f"{label}가 너무 깁니다(200자 이하)")
+    return text.rstrip("/")
 
 
 def load_json(path: Path, default):
@@ -544,6 +592,17 @@ class Config:
             if not (1 <= inp["port_no"] <= BOARD_PORTS):
                 inp["port_no"] = ch
         self._load_extras(saved.get("extra") or [])
+        # v1.1.6 — 채널별 로고 검출 설정(channels.json "logo"). 없으면 기본값(꺼짐).
+        self.logo_cfg: dict[int, dict] = {}
+        for k, v in (saved.get("logo") or {}).items():
+            if str(k).isdigit() and 1 <= int(k) <= MAX_CHANNELS and isinstance(v, dict):
+                try:
+                    self.logo_cfg[int(k)] = normalize_logo_config(v)
+                except ValueError:
+                    self.logo_cfg[int(k)] = normalize_logo_config(None)
+        # v1.1.6 — EPG(편성표) 관리자. 설정 getter를 넘겨 시험에서 갈아 끼우기 쉽게 한다.
+        self.epg = EpgManager(lambda: self.epg_settings(),
+                              lambda: (self.settings.get("epg") or {}).get("mapping") or {})
 
     # --- 보조 소스 ---
     def _load_extras(self, items) -> None:
@@ -670,9 +729,59 @@ class Config:
         return self.settings
 
     def set_telegram(self, patch: dict) -> dict:
+        if isinstance(patch, dict) and "bot_url" in patch:
+            patch = dict(patch)
+            patch["bot_url"] = _clean_http_url(patch.get("bot_url"),
+                                              "텔레그램 봇 주소",
+                                              default=TELEGRAM_BOT_URL_DEFAULT)
         self.settings["telegram"] = _deep_merge(self.settings["telegram"], patch)
         save_json(self.settings_file, self.settings)
         return self.settings["telegram"]
+
+    def telegram_bot_url(self) -> str:
+        """지금 알림 봇 주소 — 옛 설정 파일에는 없으면 기본 봇 주소를 쓴다."""
+        url = str((self.settings.get("telegram") or {}).get("bot_url") or "").strip()
+        return url or TELEGRAM_BOT_URL_DEFAULT
+
+    # --- 사내 접속 주소(v1.1.6) ---
+    def web_settings(self) -> dict:
+        """지금 웹 설정 — 옛 설정 파일에는 internal_url이 없으면 자동(빈 값)이다."""
+        cur = self.settings.get("web") or {}
+        out = copy.deepcopy(DEFAULT_SETTINGS["web"])
+        if isinstance(cur, dict):
+            out.update({k: v for k, v in cur.items() if k in out})
+        return out
+
+    def set_web_settings(self, patch: dict) -> dict:
+        """사내 접속 주소 저장 — 잘못된 값은 받지 않는다(400).
+
+        internal_url이 비어 있으면 설치 후 실행 중인 PC의 사내 IP로 자동 생성한다.
+        직접 넣을 때는 http:// 또는 https://로 시작하는 주소여야 한다.
+        """
+        if not isinstance(patch, dict):
+            raise ValueError("web은 {\"internal_url\": ...} 형식입니다")
+        cur = self.web_settings()
+        for key, val in patch.items():
+            if key == "internal_url":
+                cur["internal_url"] = _clean_http_url(val, "사내 접속 주소",
+                                                     allow_empty=True)
+            elif key == "port":
+                try:
+                    port = int(val)
+                except (TypeError, ValueError):
+                    raise ValueError("웹 포트는 1~65535 사이 숫자여야 합니다")
+                if not 1 <= port <= 65535:
+                    raise ValueError("웹 포트는 1~65535 사이여야 합니다")
+                cur["port"] = port
+            elif key == "allow_remote_control":
+                cur["allow_remote_control"] = bool(val)
+            elif key == "host":
+                cur["host"] = str(val or "0.0.0.0").strip() or "0.0.0.0"
+            else:
+                raise ValueError(f"알 수 없는 웹 설정: {key!r}")
+        self.settings["web"] = cur
+        save_json(self.settings_file, self.settings)
+        return copy.deepcopy(cur)
 
     # --- 감시 화면 화질·부하 모드(v1.1.3) ---
     def preview_profile(self) -> str:
@@ -781,6 +890,7 @@ class Config:
         base["port_no"] = inp["port_no"]
         base["format_code"] = (inp.get("format_code")
                                or self.settings["decklink"].get("default_format", "Hi59"))
+        base["logo"] = self.logo_config(ch)
         return base
 
     def _current_input(self, ch: int) -> dict:
@@ -991,7 +1101,111 @@ class Config:
             "meta": {str(k): v for k, v in self.meta.items()},
             "inputs": {str(k): v for k, v in self.inputs.items()},
             "extra": extra,
+            "logo": {str(k): v for k, v in self.logo_cfg.items()},
         })
+
+    # --- 로고 검출 (v1.1.6) ---
+    def logo_config(self, ch: int) -> dict:
+        """채널별 로고 설정 — 없으면 기본값(꺼짐, 검사 시간대 미지정)."""
+        cur = self.logo_cfg.get(int(ch)) if isinstance(ch, int) or str(ch).isdigit() else None
+        return normalize_logo_config(cur)
+
+    def set_logo_config(self, ch: int, patch: dict) -> dict:
+        """채널별 로고 설정 저장 — 검증에 실패하면 기존 값을 그대로 둔다(원자적)."""
+        if not self.has_channel(ch):
+            raise ValueError("없는 채널입니다")
+        cur = self.logo_config(ch)
+        merged_patch = dict(patch or {})
+        if isinstance(merged_patch.get("schedule"), dict):
+            # schedule은 부분만 와도 나머지를 잃지 않게 안쪽까지 합친다.
+            merged_patch["schedule"] = {**cur["schedule"], **merged_patch["schedule"]}
+        merged = normalize_logo_config({**cur, **merged_patch})
+        old = self.logo_cfg.get(int(ch))
+        self.logo_cfg[int(ch)] = merged
+        try:
+            self._save_channels()
+        except Exception:
+            if old is None:
+                self.logo_cfg.pop(int(ch), None)
+            else:
+                self.logo_cfg[int(ch)] = old
+            raise
+        return copy.deepcopy(merged)
+
+    def set_logo_reference(self, ch: int, present: bool) -> dict:
+        """참조 로고 등록 여부만 바꾼다 — 이미지 파일 저장은 로고 검출기가 한다."""
+        if not self.has_channel(ch):
+            raise ValueError("없는 채널입니다")
+        cfg = self.logo_config(ch)
+        cfg["reference"] = f"ch{int(ch)}.png" if present else ""
+        self.logo_cfg[int(ch)] = cfg
+        self._save_channels()
+        return copy.deepcopy(cfg)
+
+    def program_mode(self) -> bool:
+        """지금 프로그램 중인지(운영자 표시) — 로고 검사 시간대 방식 "program"이 본다."""
+        return bool((self.settings.get("logo") or {}).get("program_mode", False))
+
+    def set_program_mode(self, on: bool) -> bool:
+        """프로그램 모드 켜기/끄기 — 광고·쉬는 시간에는 끄면 로고 검사가 멈춘다."""
+        self.settings.setdefault("logo", {})["program_mode"] = bool(on)
+        save_json(self.settings_file, self.settings)
+        return self.program_mode()
+
+    # --- EPG(편성표) 연동 (v1.1.6) ---
+    def epg_settings(self) -> dict:
+        """지금 EPG 설정 — 저장값이 없으면 기본값(옛 settings.json도 자동)."""
+        cur = self.settings.get("epg") or {}
+        base = copy.deepcopy(DEFAULT_SETTINGS["epg"])
+        out = _deep_merge(base, cur if isinstance(cur, dict) else {})
+        try:
+            out["refresh_minutes"] = int(out.get("refresh_minutes") or
+                                         EPG_REFRESH_MINUTES_DEFAULT)
+        except (TypeError, ValueError):
+            out["refresh_minutes"] = EPG_REFRESH_MINUTES_DEFAULT
+        out["refresh_minutes"] = max(5, min(240, out["refresh_minutes"]))
+        if not isinstance(out.get("mapping"), dict):
+            out["mapping"] = {}
+        return out
+
+    def set_epg_settings(self, patch: dict) -> dict:
+        """EPG 설정 저장 — 잘못된 값은 받지 않는다(400). 저장 파일에 바로 쓴다."""
+        if not isinstance(patch, dict):
+            raise ValueError("epg는 {\"ubc_url\": ...} 형식입니다")
+        cur = self.epg_settings()
+        for key, val in patch.items():
+            if key in ("ubc_url", "xmltv_path", "playout_path", "playout_url"):
+                cur[key] = str(val or "").strip()
+            elif key == "enabled":
+                cur["enabled"] = bool(val)
+            elif key == "refresh_minutes":
+                try:
+                    minutes = int(val)
+                except (TypeError, ValueError):
+                    raise ValueError("EPG 갱신 간격은 5~240분 사이 숫자여야 합니다")
+                if not 5 <= minutes <= 240:
+                    raise ValueError("EPG 갱신 간격은 5~240분 사이여야 합니다")
+                cur["refresh_minutes"] = minutes
+            elif key == "mapping":
+                if not isinstance(val, dict):
+                    raise ValueError("EPG 채널 매핑(mapping)은 객체 형식입니다")
+                mapping = {}
+                for ch, epg_id in val.items():
+                    try:
+                        n = int(ch)
+                    except (TypeError, ValueError):
+                        continue
+                    if not 1 <= n <= MAX_CHANNELS:
+                        continue
+                    text = str(epg_id or "").strip()
+                    if text:
+                        mapping[str(n)] = text[:80]
+                cur["mapping"] = mapping
+            else:
+                raise ValueError(f"알 수 없는 EPG 설정: {key!r}")
+        self.settings["epg"] = cur
+        save_json(self.settings_file, self.settings)
+        return copy.deepcopy(cur)
 
     def rules(self) -> dict:
         return self.settings["rules"]
@@ -1090,6 +1304,7 @@ class Config:
         r["artifact_sec"] = val("artifact", "sec", 1.5)
         r["artifact_ratio"] = val("artifact", "ratio", 4.0)
         r["artifact_spike"] = val("artifact", "spike", 1.8)
+        r["logo_sec"] = val("logo", "sec", 10.0)
 
     def issue_items(self) -> dict:
         """항목별 기준(워커가 판정에 쓰는 값)."""
