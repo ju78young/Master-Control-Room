@@ -341,7 +341,7 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   font-size:14px;font-weight:700;line-height:1.2;color:#fff;background:#2e3f51;
   border:1px solid #5ac8fa;border-radius:6px;white-space:nowrap}
 .x:hover{background:#3d5469;border-color:#8fd4e8;color:#fff}
-.drawer-body{flex:1;overflow:auto;padding:12px}
+.drawer-body{flex:1;min-height:0;overflow:auto;padding:12px}
 .panel{display:none}
 .panel.on{display:block}
 .panel h4{margin:2px 0 10px;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.4px;text-transform:uppercase}
@@ -888,24 +888,45 @@ body.rules-wide .drawer{width:620px}
 .mbtn#menu-toggle{color:#8fd0e8;font-weight:800}
 .menubar-hint{margin-left:auto;font-size:11.5px;color:#93a8bc;white-space:nowrap}
 body.menu-collapsed .menubar .mbtn[data-panel], body.menu-collapsed .menubar .menubar-hint{display:none}
+/* 메뉴 끄기 — 메뉴바 오른쪽 끝에 고정. 닫혀 있으면 흐리게, 열리면 또렷하게(v1.1.9) */
+.mbtn.menu-off{position:sticky;right:0;z-index:2;flex:0 0 auto;min-height:32px;margin-left:8px;
+  padding:6px 14px;color:#a9bccd;background:#141d27;border:1px solid #40566b;
+  font-weight:700;opacity:.65;box-shadow:-8px 0 12px #10161e}
+.mbtn.menu-off.on{color:#fff;background:#9b2c2c;border-color:#ff8a8a;font-weight:800;opacity:1}
+.mbtn.menu-off.on:hover{background:#b33838;color:#fff}
+.mbtn.menu-off:disabled{cursor:default}
 
-/* 상단 메뉴 모드(기본) — 설정창이 위에서 아래로 펼쳐진다 */
+/* 상단 메뉴 모드(기본) — 설정창이 위에서 아래로 펼쳐진다.
+   화면을 전부 덮지 않게 높이를 제한해 아래 멀티뷰어를 누르면 닫을 수 있게 한다(v1.1.9).
+   내용이 길면 .drawer-body 안에서 스크롤된다. */
 .drawer{top:102px;left:0;right:0;bottom:auto;width:auto;max-width:none;
-  max-height:calc(100vh - 102px);border-left:none;border-bottom:1px solid #253340;
+  max-height:min(75vh,calc(100vh - 102px));border-left:none;border-bottom:1px solid #253340;
   box-shadow:0 18px 50px rgba(0,0,0,.5);transform:translateY(-115%)}
 .drawer.open{transform:none}
 .drawer .drawer-tabs{display:none}
 body.rules-wide .drawer{width:auto}
 
-/* 오른쪽 메뉴 모드 — 예전 방식(오른쪽에서 밀고 들어오기) */
+/* 오른쪽 메뉴 모드 — 예전 방식(오른쪽에서 밀고 들어오기).
+   메뉴바는 숨기되, 드로어가 열리면 [메뉴 끄기] 버튼만 드로어 왼쪽에 띄운다. */
 body.menu-right .menubar{display:none}
+body.menu-right.drawer-open .menubar{display:flex;position:fixed;top:8px;
+  right:min(452px,94vw);z-index:35;height:auto;padding:0;background:transparent;
+  border-bottom:0;overflow:visible}
+body.menu-right.rules-wide.drawer-open .menubar{right:min(632px,94vw)}
+body.menu-right.drawer-open .menubar>*:not(#btn-menu-off){display:none}
+body.menu-right.drawer-open .mbtn.menu-off{margin-left:0;box-shadow:0 4px 16px rgba(0,0,0,.45)}
 body.menu-right .drawer{top:0;right:0;left:auto;bottom:0;width:440px;max-width:94vw;
   max-height:none;border-left:1px solid #253340;border-bottom:none;
   box-shadow:-18px 0 50px rgba(0,0,0,.5);transform:translateX(100%)}
 body.menu-right .drawer.open{transform:none}
 body.menu-right .drawer .drawer-tabs{display:flex}
 body.menu-right.rules-wide .drawer{width:620px}
-@media (max-width:768px){ body.menu-right .drawer,body.menu-right.rules-wide .drawer{width:100%;max-width:100%} }
+@media (max-width:768px){
+  body.menu-right .drawer,body.menu-right.rules-wide .drawer{width:100%;max-width:100%}
+  /* 폰에서는 드로어가 전체 폭이라 [메뉴 끄기]를 머리글 아래 왼쪽에 띄운다 */
+  body.menu-right.drawer-open .menubar,
+  body.menu-right.rules-wide.drawer-open .menubar{left:8px;right:auto;top:56px}
+}
 
 /* ---------- 알람 카드 독 ---------- */
 .alarm-dock{flex:0 0 320px;min-width:0;display:flex;flex-direction:column;

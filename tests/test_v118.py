@@ -29,9 +29,9 @@ def _html() -> str:
     return (STATIC / "index.html").read_text(encoding="utf-8")
 
 
-def test_version_118():
-    assert VERSION == "1.1.8"
-    assert ">v1.1.8</span>" in _html()
+def test_current_version():
+    assert VERSION == "1.1.9"
+    assert ">v1.1.9</span>" in _html()
 
 
 # ---------------------------------------------------------- 또렷한 닫기 버튼
@@ -75,7 +75,7 @@ def test_outside_click_closes_in_both_modes():
     # 상단 모드(scrim 없음): 문서 클릭 감지, 드로어 안·여는 버튼은 제외
     assert "document.addEventListener('click'" in js
     assert "e.target.closest('#drawer')" in js
-    assert "#menubar [data-panel], #btn-settings, #btn-history, #btn-fault" in js
+    assert "#menubar [data-panel], #btn-menu-off, #btn-settings, #btn-history, #btn-fault" in js
 
 
 def test_escape_closes_drawer_and_modals():
@@ -96,4 +96,4 @@ def test_close_then_reopen_not_hidden_by_old_timer():
     js = _js()
     assert "clearTimeout(drawerCloseTimer)" in js
     # 닫을 때 상태가 즉시 풀려 토글이 바로 동작한다
-    assert re.search(r"function closeDrawer\(\) \{[^}]*S\.drawer = null;", js, re.S)
+    assert re.search(r"function closeDrawer\([^)]*\) \{[^}]*S\.drawer = null;", js, re.S)

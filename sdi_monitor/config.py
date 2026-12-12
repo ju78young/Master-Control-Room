@@ -24,7 +24,7 @@ from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManag
 from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.8"
+VERSION = "1.1.9"
 
 # 멀티뷰어 레이아웃 템플릿(v1.1.5) — 16채널(4×4)까지만 고려한다.
 #   even-2x4: 4×2 균등(기본) · even-4x4: 4×4 균등

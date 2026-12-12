@@ -1246,13 +1246,22 @@ function updateBrand() {
 }
 
 /* ---------------- 드로어 ---------------- */
-// 나가는 길 네 가지 (v1.1.8): 머리글 [닫기] 버튼 · ESC · 바깥쪽 클릭 ·
-// 같은 메뉴 버튼 다시 누르기(토글). 설정만이 아니라 모든 패널 공통이다.
+// 나가는 길 네 가지 (v1.1.8, v1.1.9에서 바깥 클릭 보강): 머리글 [닫기] 버튼 · ESC ·
+// 바깥쪽 클릭 · 같은 메뉴 버튼 다시 누르기(토글). 설정만이 아니라 모든 패널 공통이다.
 const PANEL_TITLES = {
   fault: '강제 장애', input: '입력', channels: '채널', history: '이력',
   rules: '장애 기준', logo: '로고', settings: '설정',
 };
 let drawerCloseTimer = 0;
+function syncMenuOffButton() {
+  const open = !!S.drawer;
+  document.body.classList.toggle('drawer-open', open);
+  const b = $('#btn-menu-off');
+  if (!b) return;
+  b.disabled = !open;
+  b.classList.toggle('on', open);
+  b.setAttribute('aria-disabled', String(!open));
+}
 function openDrawer(panel) {
   const d = $('#drawer');
   // 이미 열린 같은 패널의 메뉴 버튼을 다시 누르면 닫는다
@@ -1266,18 +1275,25 @@ function openDrawer(panel) {
   requestAnimationFrame(() => d.classList.add('open'));
   switchPanel(panel);
 }
-function closeDrawer() {
+function closeDrawer(keepScrim) {
   const d = $('#drawer');
   if (d.hidden && !S.drawer) return;
   S.drawer = null;
+  syncMenuOffButton();
   $$('#menubar [data-panel]').forEach(b => b.classList.remove('on'));
   $$('.dtab').forEach(b => b.classList.remove('on'));
   d.classList.remove('open');
   clearTimeout(drawerCloseTimer);
-  drawerCloseTimer = setTimeout(() => { d.hidden = true; $('#scrim').hidden = true; }, 180);
+  // 텔레그램 창처럼 어두운 막을 이어서 쓰는 모달은 keepScrim=true로 막을 남긴다.
+  // (버튼 onclick으로 불리면 첫 인자가 클릭 이벤트라 === true일 때만 적용된다.)
+  drawerCloseTimer = setTimeout(() => {
+    d.hidden = true;
+    if (keepScrim !== true) $('#scrim').hidden = true;
+  }, 180);
 }
 function switchPanel(p) {
   S.drawer = p;
+  syncMenuOffButton();
   // 장애 기준 표는 칸이 많아 드로어를 넓게 연다(폰에서는 그대로 전체 폭).
   document.body.classList.toggle('rules-wide', p === 'rules');
   $$('.panel').forEach(x => x.classList.toggle('on', x.id === 'panel-' + p));
@@ -2884,6 +2900,7 @@ function playPCM(buf) {
 }
 
 function openClip(inc) {
+  closeDrawer();
   audioStop(true);
   if (Z.ch) removeCanvas(Z.ch, $('#zoom-canvas'));
   Z.ch = null;
@@ -2904,6 +2921,7 @@ function openClip(inc) {
 function openLive(chNo) {
   const ch = (S.data?.channels || []).find(c => c.ch === chNo);
   if (!ch) return;
+  closeDrawer();
   const m = $('#modal');
   m.hidden = false;
   $('#zoom-stage').hidden = false;
@@ -2960,6 +2978,7 @@ async function pickAddSourceFile() {
 }
 
 function openAddSource() {
+  closeDrawer();
   $('#addsrc').hidden = false;
   $('#as-msg').className = 'msg';
   $('#as-msg').textContent = '';
@@ -3069,6 +3088,7 @@ function stopTgTimer() {
 }
 
 async function openTelegram() {
+  closeDrawer(true);
   $('#tgwin').hidden = false;
   $('#scrim').hidden = false;
   const m = $('#tgwin-msg');
@@ -3233,6 +3253,7 @@ async function openUpdFolder() {
 }
 
 async function openUpdate() {
+  closeDrawer();
   $('#upd').hidden = false;
   $('#upd-cur').textContent = 'v' + (S.data?.version || '');
   $('#upd-notes').hidden = true;
@@ -3574,15 +3595,18 @@ async function boot() {
     try { localStorage.setItem('sdi.vol', vol.value); } catch (e) { }
   };
   $('#drawer-close').onclick = closeDrawer;
+  $('#btn-menu-off').onclick = closeDrawer;
+  syncMenuOffButton();
   $('#scrim').onclick = closeDrawer;
   // 바깥쪽 클릭으로 닫기 — 상단 메뉴 모드는 scrim이 없어 문서 클릭으로 잡는다.
+  // 캡처 단계에서 잡아야 채널 카드 버튼처럼 stopPropagation 하는 곳을 눌러도 닫힌다.
   // 드로어 안쪽과 여는 버튼(상단 메뉴·도구 버튼)은 제외한다(토글은 openDrawer가 맡음).
   document.addEventListener('click', e => {
     if (!S.drawer) return;
     if (e.target.closest('#drawer')) return;
-    if (e.target.closest('#menubar [data-panel], #btn-settings, #btn-history, #btn-fault')) return;
+    if (e.target.closest('#menubar [data-panel], #btn-menu-off, #btn-settings, #btn-history, #btn-fault')) return;
     closeDrawer();
-  });
+  }, true);
   $('#modal-close').onclick = closeModal;
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
   $('#btn-update').onclick = openUpdate;
