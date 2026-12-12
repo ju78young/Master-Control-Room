@@ -45,8 +45,8 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_1110():
-    assert VERSION == "1.1.11"
-    assert ">v1.1.11</span>" in _html()
+    assert VERSION == "1.1.12"
+    assert ">v1.1.12</span>" in _html()
 
 
 def test_index_assets_get_current_version_query():
@@ -288,7 +288,8 @@ const names = [
   'addCanvas','removeCanvas','setAudioState','audioChannel','audioUI','syncAudioVolume',
   'toggleAudio','audioFail','audioStart','audioStop','resample','playPCM',
   'openLive','closeModal','updMsg','fetchJsonTimeout','closeUpdate','checkUpdate',
-  'renderUpdateInfo','syncFullscreenButton','toggleFullscreen','bindCriticalControls'
+  'renderUpdateInfo','quitApp','closeQuitConfirm','doQuit',
+  'syncFullscreenButton','toggleFullscreen','bindCriticalControls'
 ];
 const code = names.map(extract).join('\n');
 
@@ -404,7 +405,7 @@ const sandbox={
   drawerCloseTimer:0,
   Z:{ch:null,on:false,ws:null,ctx:null,gain:null,next:0,rate:48000,vol:0.8,bytes:0,seq:0,dataTimer:0,err:''},
   U:{info:null,status:null,timer:null,checking:false,statusChecking:false},
-  criticalControlsBound:false,
+  criticalControlsBound:false, quitting:false,
   pct:db=>Math.max(0,Math.min(100,((Number(db)+60)/60)*100)),
   renderFaultPanel(){}, renderInputPanel(){}, renderChannelPanel(){}, renderRules(){},
   renderLogoPanel(){}, renderSettings(){}, scanDecklink:async()=>{},
@@ -423,6 +424,7 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
   // 초기 상태
   $('#drawer').hidden=true; $('#scrim').hidden=true; $('#modal').hidden=true;
   $('#upd').hidden=true; $('#addsrc').hidden=true; $('#tgwin').hidden=true;
+  $('#quit-confirm').hidden=true; $('#quit-screen').hidden=true;
   $('#modal-close').parent=$('#modal');
   $('#audio-toggle').parent=$('#modal');
   $('#panel-history').parent=$('.drawer-body');

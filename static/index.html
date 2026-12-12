@@ -59,7 +59,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.11</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.12</span>
       <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
@@ -387,6 +387,21 @@
 </div>
 
 <script src="/static/app.js"></script>
+
+<button class="btn fullscreen-exit" id="btn-fullscreen-exit" type="button" title="전체화면을 끄고 원래 크기로 돌아옵니다 — ESC도 됩니다">전체화면 끄기</button>
+
+<!-- 프로그램 종료 확인 — 앱 창에서 브라우저 confirm이 안 뜰 수 있어 화면 안에서 묻는다 -->
+<div id="quit-confirm" hidden role="dialog" aria-modal="true" aria-labelledby="quit-confirm-title">
+  <div class="qbox">
+    <b id="quit-confirm-title">프로그램을 종료할까요?</b>
+    <p>감시 서버와 수신 스레드가 모두 끝나고, 사내망 화면도 끊깁니다.</p>
+    <p class="quit-error" id="quit-error" hidden></p>
+    <div class="quit-actions">
+      <button class="btn" id="quit-cancel" type="button">취소</button>
+      <button class="btn quit" id="quit-yes" type="button">종료</button>
+    </div>
+  </div>
+</div>
 
 <!-- 프로그램 종료(로컬 화면의 [프로그램 종료]) 후 안내 -->
 <div id="quit-screen" hidden>

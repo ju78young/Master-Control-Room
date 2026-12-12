@@ -37,8 +37,8 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_119():
-    assert VERSION == "1.1.11"
-    assert ">v1.1.11</span>" in _html()
+    assert VERSION == "1.1.12"
+    assert ">v1.1.12</span>" in _html()
 
 
 def test_top_menu_drawer_leaves_outside_area_and_scrolls_inside():

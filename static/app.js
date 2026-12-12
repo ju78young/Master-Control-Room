@@ -3818,20 +3818,62 @@ function applyRole() {
   if (dmsg && S.readOnly) dmsg.textContent = '';
 }
 
-/* 프로그램 종료 — 서버·수신 스레드까지 끝낸다. 실수 방지를 위해 확인을 먼저 받는다. */
-async function quitApp() {
-  if (!confirm('프로그램을 종료할까요?\n감시 서버와 수신 스레드가 모두 끝나고, 사내망 화면도 끊깁니다.')) return;
+/* 프로그램 종료 — 서버·수신 스레드까지 끝낸다. 실수 방지를 위해 확인을 먼저 받는다.
+   앱 창(pywebview)에서는 브라우저 confirm 창이 안 뜨고 조용히 취소될 수 있어,
+   확인은 화면 안 창(#quit-confirm)으로 묻는다. 버튼 연결은 핵심 버튼 단계에서 한다. */
+let quitting = false;
+function quitApp() {
+  const box = $('#quit-confirm');
+  if (!box) { void doQuit(); return; }
+  const err = $('#quit-error');
+  if (err) { err.hidden = true; err.textContent = ''; }
+  box.hidden = false;
+  const yes = $('#quit-yes');
+  if (yes) yes.focus();
+}
+function closeQuitConfirm() {
+  if (quitting) return;
+  const box = $('#quit-confirm');
+  if (box) box.hidden = true;
+}
+async function doQuit() {
+  if (quitting) return;
+  quitting = true;
   const btn = $('#btn-quit');
+  const yes = $('#quit-yes');
+  const cancel = $('#quit-cancel');
   if (btn) { btn.disabled = true; btn.textContent = '종료 중…'; }
+  if (yes) { yes.disabled = true; yes.textContent = '종료 중…'; }
+  if (cancel) cancel.disabled = true;
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 5000) : 0;
   try {
-    const r = await fetch('/api/shutdown', { method: 'POST' });
+    const r = await fetch('/api/shutdown', { method: 'POST', signal: ctl ? ctl.signal : undefined });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    const box = $('#quit-confirm');
+    if (box) box.hidden = true;
     const q = $('#quit-screen');
     if (q) q.hidden = false;
   } catch (err) {
+    quitting = false;
     if (btn) { btn.disabled = false; btn.textContent = '프로그램 종료'; }
-    alert('종료하지 못했습니다: ' + (err && err.message ? err.message : err));
+    if (yes) { yes.disabled = false; yes.textContent = '종료'; }
+    if (cancel) cancel.disabled = false;
+    const msg = err && err.name === 'AbortError'
+      ? '서버가 응답하지 않습니다. 잠시 뒤 다시 눌러 주세요.'
+      : (err && err.message ? err.message : String(err));
+    const box = $('#quit-confirm');
+    const errEl = $('#quit-error');
+    if (box && errEl) {
+      box.hidden = false;
+      errEl.hidden = false;
+      errEl.textContent = '종료하지 못했습니다: ' + msg;
+    } else {
+      console.error('종료 실패:', err);
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -3845,12 +3887,17 @@ function clock() {
 /* 전체화면(v1.1.10): 멀티뷰어를 큰 화면에 띄울 때 쓴다. 다시 누르거나
    ESC를 누르면 브라우저가 원래 크기로 돌리고, 버튼 글자도 함께 맞춘다. */
 function syncFullscreenButton() {
+  const onNow = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  document.body.classList.toggle('is-fullscreen', onNow);
+  if (onNow && S.drawer) closeDrawer();
   const b = $('#btn-fullscreen');
   if (!b) return;
   const root = document.documentElement;
   const supported = !!(root && (root.requestFullscreen || root.webkitRequestFullscreen) &&
     (document.exitFullscreen || document.webkitExitFullscreen));
   const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  document.body.classList.toggle('is-fullscreen', on);
+  if (on && S.drawer) closeDrawer();
   b.disabled = !supported;
   b.textContent = supported ? (on ? '전체화면 끄기' : '전체화면') : '전체화면 불가';
   b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -3907,7 +3954,12 @@ function bindCriticalControls() {
   }, true);
 
   safeBind('#btn-update', () => openUpdate());
+  safeBind('#btn-quit', () => quitApp());
+  safeBind('#quit-yes', () => { void doQuit(); });
+  safeBind('#quit-cancel', () => closeQuitConfirm());
+  safeBind('#quit-confirm', e => { if (e.target.id === 'quit-confirm') closeQuitConfirm(); });
   safeBind('#btn-fullscreen', () => { void toggleFullscreen(); });
+  safeBind('#btn-fullscreen-exit', () => { void toggleFullscreen(); });
   safeBind(document, syncFullscreenButton, 'fullscreenchange');
   safeBind(document, syncFullscreenButton, 'webkitfullscreenchange');
   syncFullscreenButton();
@@ -3923,6 +3975,11 @@ function bindCriticalControls() {
 
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
+    const qc = $('#quit-confirm');
+    if (qc && !qc.hidden) { closeQuitConfirm(); return; }
+    // 전체화면에서는 ESC가 전체화면을 끄는 키다. 메뉴·모달 닫기와 겹치지 않게
+    // 브라우저에 맡기고, 다음 ESC에서 창을 닫는다.
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
     // 계통도 연결/선택 취소가 먼저인 상황은 기존 단축키 처리에 맡긴다.
     if (DG.editing && (DG.connect || DG.selNode || DG.selEdge >= 0)) return;
     // ESC는 맨 위 창 하나만 닫는다. 확대 화면과 메뉴가 겹쳐 있어도
@@ -4025,7 +4082,6 @@ async function boot() {
   $('#as-cancel').onclick = closeAddSource;
   $('#as-go').onclick = submitAddSource;
   $('#addsrc').onclick = e => { if (e.target.id === 'addsrc') closeAddSource(); };
-  $('#btn-quit').onclick = quitApp;
   $('#upd-download').onclick = downloadUpdate;
   $('#upd-apply').onclick = applyUpdate;
   $('#upd-open').onclick = openUpdFolder;
