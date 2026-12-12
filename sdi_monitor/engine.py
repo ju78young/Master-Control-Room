@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import queue
 import re
 import threading
@@ -75,6 +76,130 @@ def is_normal_verdict(v: dict | None) -> bool:
     if not isinstance(v, dict):
         return False
     return str(v.get("cause", "")) == "이상 없음" or str(v.get("rule", "")) == "정상"
+
+
+def _incident_text(value, fallback: str = "", max_length: int = 1000) -> str:
+    """이력 칸을 화면·파일에 안전한 짧은 글자로 바꾼다."""
+    if isinstance(value, str):
+        text = value.strip()
+    elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        text = str(value)
+    else:
+        text = ""
+    if not text:
+        text = fallback
+    return text[:max_length]
+
+
+def _incident_number(value, fallback: float = 0.0) -> float:
+    if isinstance(value, bool):
+        return fallback
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return number if math.isfinite(number) else fallback
+
+
+def _normalize_verdict(value) -> dict:
+    verdict = value if isinstance(value, dict) else {}
+    return {
+        "cause": _incident_text(verdict.get("cause")),
+        "note": _incident_text(verdict.get("note")),
+        "action": _incident_text(verdict.get("action")),
+        "chain": _incident_text(verdict.get("chain")),
+        "rule": _incident_text(verdict.get("rule"), max_length=100),
+    }
+
+
+def _normalize_incident(inc, index: int = 0) -> dict:
+    """옛 형식·깨진 이력 기록도 화면이 멈추지 않는 모양으로 채운다.
+
+    verdict/media/started_at/channel이 빠진 기록이 파일에 남아 있어도
+    상태 응답과 이력 화면은 기본값으로 계속 동작해야 한다.
+    """
+    valid = isinstance(inc, dict)
+    out = dict(inc) if valid else {}
+
+    ch_number = _incident_number(out.get("ch"), 0)
+    ch = int(ch_number) if ch_number > 0 else 0
+    grade_number = _incident_number(out.get("grade"), 0)
+    grade = int(grade_number) if grade_number in (0, 1, 2) else 0
+
+    started_at = _incident_text(out.get("started_at"), max_length=80)
+    started_ts = _incident_number(out.get("started_ts"), 0)
+    if started_ts <= 0 and started_at:
+        try:
+            started_ts = datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            started_ts = 0
+    if not started_at and started_ts > 0:
+        try:
+            started_at = _iso(datetime.fromtimestamp(started_ts).astimezone())
+        except Exception:
+            started_at = ""
+
+    verdict_open = _normalize_verdict(out.get("verdict_open"))
+    if not any(verdict_open.values()):
+        verdict_open = {}
+    verdict = _normalize_verdict(out.get("verdict"))
+    # 예전 파일에 ‘이상 없음’으로 저장됐거나 판정이 빠진 건은 발생 당시 판정을 쓴다.
+    if (not verdict["cause"] or is_normal_verdict(verdict)) and verdict_open.get("cause"):
+        verdict = dict(verdict_open)
+    if not verdict["cause"]:
+        verdict["cause"] = "판정 정보 없음"
+
+    raw_issues = out.get("issues") if isinstance(out.get("issues"), list) else []
+    issues = []
+    for raw_issue in raw_issues:
+        if not isinstance(raw_issue, dict):
+            continue
+        issue_type = _incident_text(raw_issue.get("type"), "unknown", 100)
+        issue_grade_number = _incident_number(raw_issue.get("grade"), 0)
+        issues.append({
+            **raw_issue,
+            "type": issue_type,
+            "label": _incident_text(raw_issue.get("label"), issue_type, 200),
+            "grade": int(issue_grade_number) if issue_grade_number in (0, 1, 2) else 0,
+            "sec": max(0.0, _incident_number(raw_issue.get("sec"), 0)),
+        })
+
+    media = out.get("media") if isinstance(out.get("media"), dict) else {}
+
+    def media_path(name: str):
+        path = _incident_text(out.get(name), max_length=1000)
+        if not path:
+            path = _incident_text(media.get(name), max_length=1000)
+            if path.startswith("/media/"):
+                path = path[len("/media/"):]
+        return path or None
+
+    forced_raw = out.get("forced") if isinstance(out.get("forced"), list) else []
+    out.update({
+        "id": _incident_text(out.get("id"), f"INC-UNKNOWN-{index + 1}", 200),
+        "ch": ch,
+        "badge": _incident_text(out.get("badge"), f"CH{ch}" if ch else "기록", 50),
+        "title": _incident_text(out.get("title"), "제목 없음" if valid else "형식 오류", 200),
+        "type": _incident_text(out.get("type"), "unknown", 100),
+        "label": _incident_text(out.get("label"), "증상 정보 없음", 200),
+        "grade": grade,
+        "started_at": started_at,
+        "started_ts": started_ts,
+        "ended_at": _incident_text(out.get("ended_at"), max_length=80) or None,
+        "duration_sec": max(0.0, _incident_number(out.get("duration_sec"), 0)),
+        "status": _incident_text(out.get("status"), "종료", 50),
+        "issues": issues,
+        "verdict": verdict,
+        "verdict_open": verdict_open,
+        "evidence": dict(out["evidence"]) if isinstance(out.get("evidence"), dict) else {},
+        "snapshot": media_path("snapshot"),
+        "clip": media_path("clip"),
+        "graph": media_path("graph"),
+        "test": bool(out.get("test")),
+        "forced": [_incident_text(v, max_length=100) for v in forced_raw
+                   if _incident_text(v, max_length=100)],
+    })
+    return out
 
 
 class MonitorEngine:
@@ -311,19 +436,26 @@ class MonitorEngine:
         changed = False
         with self._lock:
             for inc in self.open_incidents.values():
+                if not isinstance(inc, dict):
+                    continue
+                ch = int(_incident_number(inc.get("ch"), 0))
+                if not ch:
+                    continue
                 # 이 채널의 장애가 풀렸으면(복구) 발생 당시 판정을 그대로 둔다.
                 # 복구 시점의 8채널 상태로 다시 판정하면 "이상 없음"이 되어
                 # 이력의 장애 원인이 지워진다.
-                if states.get(inc["ch"], "ok") == "ok":
+                if states.get(ch, "ok") == "ok":
                     continue
-                v = self._judge(inc["ch"], inc.get("label", ""), states)
+                v = self._judge(ch, _incident_text(inc.get("label")), states)
                 d = v.as_dict()
                 if is_normal_verdict(d):
                     continue
                 if d != inc.get("verdict"):
                     inc["verdict"] = d
                     changed = True
-                    self._log({"event": "verdict_update", "id": inc["id"], "verdict": d})
+                    self._log({"event": "verdict_update",
+                               "id": _incident_text(inc.get("id"), "INC-UNKNOWN"),
+                               "verdict": d})
         if changed:
             self._request_save()
             self._request_report()
@@ -391,14 +523,22 @@ class MonitorEngine:
 
     def _close_incident(self, inc: dict, now: datetime, persist: bool = True) -> None:
         """장애를 닫는다. persist=False면 상태만 바꾸고 저장·리포트는 부르는 쪽이 한 번만 한다."""
+        if not isinstance(inc, dict):
+            return
         inc["status"] = "종료"
         inc["ended_at"] = _iso(now)
-        inc["duration_sec"] = round(max(time.time() - inc["started_ts"], 0.0), 1)
+        started_ts = _incident_number(inc.get("started_ts"), 0)
+        inc["duration_sec"] = round(max(time.time() - started_ts, 0.0), 1) if started_ts else \
+            max(0.0, _incident_number(inc.get("duration_sec"), 0))
         # 종료 시점에 ‘이상 없음’으로 남아 있으면 발생 당시 판정으로 되돌린다.
-        if is_normal_verdict(inc.get("verdict")) and inc.get("verdict_open"):
-            inc["verdict"] = dict(inc["verdict_open"])
-        self.open_incidents.pop(inc["ch"], None)
-        self._log({"event": "incident_close", "id": inc["id"], "duration": inc["duration_sec"]})
+        verdict_open = _normalize_verdict(inc.get("verdict_open"))
+        if (is_normal_verdict(inc.get("verdict")) or not _normalize_verdict(inc.get("verdict"))["cause"]) \
+                and verdict_open.get("cause"):
+            inc["verdict"] = verdict_open
+        self.open_incidents.pop(int(_incident_number(inc.get("ch"), 0)), None)
+        self._log({"event": "incident_close",
+                   "id": _incident_text(inc.get("id"), "INC-UNKNOWN"),
+                   "duration": inc["duration_sec"]})
         if persist:
             # 장애 닫힘도 한 번뿐이라 즉시 저장한다(닫자마자 파일을 읽는 쪽이 바로 봐야 한다).
             self._save_incidents()
@@ -540,39 +680,45 @@ class MonitorEngine:
         return True
 
     def _notify_start(self, inc: dict) -> None:
-        if not self._alarm_allowed(inc) or not self._grade_allowed(inc["grade"]):
+        if not isinstance(inc, dict):
+            return
+        safe = _normalize_incident(inc)
+        if not self._alarm_allowed(safe) or not self._grade_allowed(safe["grade"]):
             inc["notified"] = "filtered"
             return
-        key = (inc["ch"], inc["type"])
+        key = (safe["ch"], safe["type"])
         last = self._last_notified.get(key, 0.0)
         dedupe = float(self.config.settings["alerts"].get("dedupe_seconds", 300))
-        if inc["grade"] != 1 and time.time() - last < dedupe:
+        if safe["grade"] != 1 and time.time() - last < dedupe:
             inc["notified"] = "묶음(중복 억제)"
             return
         self._last_notified[key] = time.time()
-        text = format_incident(inc, self.web_url())
+        text = format_incident(safe, self.web_url())
         res = self.notifier.send_text(text)
         inc["notified"] = "발송" if res.get("ok") else "실패"
         inc["notify_result"] = {k: v for k, v in res.items() if k != "text"}
-        self._log({"event": "telegram_text", "id": inc["id"], "result": res})
+        self._log({"event": "telegram_text", "id": safe["id"], "result": res})
         self._request_save()
 
     def _notify_evidence(self, inc: dict) -> None:
-        if inc.get("notified") in ("filtered", "묶음(중복 억제)"):
+        if not isinstance(inc, dict) or inc.get("notified") in ("filtered", "묶음(중복 억제)"):
             return
         tg = self.config.settings["telegram"]
         if not tg.get("enabled"):
             return
-        mark = "[시험] " if inc.get("test") else ""
-        caption = (f"{mark}{inc['badge']} {inc['title']} — {inc['label']} "
-                   f"{inc['duration_sec']}초 · {inc['verdict'].get('cause', '')}")
+        safe = _normalize_incident(inc)
+        mark = "[시험] " if safe.get("test") else ""
+        caption = (f"{mark}{safe['badge']} {safe['title']} — {safe['label']} "
+                   f"{safe['duration_sec']}초 · {safe['verdict'].get('cause', '')}")
         results = {}
-        if tg.get("send_photo") and inc.get("snapshot"):
-            results["photo"] = self.notifier.send_photo(STORAGE.runtime / inc["snapshot"], caption)
-        if tg.get("send_video") and inc.get("clip"):
-            results["video"] = self.notifier.send_video(STORAGE.runtime / inc["clip"], caption + f" · 클립 {inc.get('clip_seconds')}초")
-        if inc.get("graph"):
-            results["graph"] = self.notifier.send_photo(STORAGE.runtime / inc["graph"], caption + " · 라우드니스")
+        if tg.get("send_photo") and safe.get("snapshot"):
+            results["photo"] = self.notifier.send_photo(STORAGE.runtime / safe["snapshot"], caption)
+        if tg.get("send_video") and safe.get("clip"):
+            results["video"] = self.notifier.send_video(
+                STORAGE.runtime / safe["clip"],
+                caption + f" · 클립 {_incident_number(inc.get('clip_seconds'), 0)}초")
+        if safe.get("graph"):
+            results["graph"] = self.notifier.send_photo(STORAGE.runtime / safe["graph"], caption + " · 라우드니스")
         inc["evidence_result"] = results
         self._request_save()
 
@@ -582,24 +728,26 @@ class MonitorEngine:
         frame_no = int((w.position % 1.0) * max(w.fps, 1))
         return f"{d:%H:%M:%S}:{frame_no:02d}"
 
-    def public_incident(self, inc: dict, cfg: Optional[dict] = None) -> dict:
-        out = {k: v for k, v in inc.items() if not k.startswith("_")}
-        # 예전 파일(v1.0.2 이하)에 ‘이상 없음’으로 저장된 건도 발생 당시 판정으로 보여 준다.
-        if is_normal_verdict(out.get("verdict")) and out.get("verdict_open"):
-            out["verdict"] = dict(out["verdict_open"])
+    def public_incident(self, inc: dict, cfg: dict | None = None) -> dict:
+        normalized = _normalize_incident(inc)
+        out = {k: v for k, v in normalized.items() if not k.startswith("_")}
         # v1.1.4 — cfg를 주면 config.channel()의 deepcopy를 다시 하지 않는다(P5).
         # 스냅샷이 채널 정의를 한 번만 만들어 30건 이력에 나눠 쓴다.
-        if cfg is None:
-            cfg = self.config.channel(inc["ch"])
-        out["title"] = cfg["title"]
-        out["badge"] = cfg["badge"]
-        out["grade_text"] = GRADE_TEXT.get(inc.get("grade", 2), "2등급")
-        out["test"] = bool(inc.get("test"))
-        out["label_display"] = ("[시험] " if out["test"] else "") + str(inc.get("label", ""))
+        # 채널 번호가 깨진 옛 기록은 저장된 badge/title 기본값으로 보여 준다.
+        if cfg is None and normalized["ch"]:
+            try:
+                cfg = self.config.channel(normalized["ch"])
+            except Exception:
+                cfg = {}
+        cfg = cfg if isinstance(cfg, dict) else {}
+        out["title"] = _incident_text(cfg.get("title"), out["title"], 200)
+        out["badge"] = _incident_text(cfg.get("badge"), out["badge"], 50)
+        out["grade_text"] = GRADE_TEXT.get(out["grade"], "경고")
+        out["label_display"] = ("[시험] " if out["test"] else "") + out["label"]
         out["media"] = {
-            "snapshot": f"/media/{inc['snapshot']}" if inc.get("snapshot") else None,
-            "clip": f"/media/{inc['clip']}" if inc.get("clip") else None,
-            "graph": f"/media/{inc['graph']}" if inc.get("graph") else None,
+            "snapshot": f"/media/{out['snapshot']}" if out.get("snapshot") else None,
+            "clip": f"/media/{out['clip']}" if out.get("clip") else None,
+            "graph": f"/media/{out['graph']}" if out.get("graph") else None,
         }
         return out
 
@@ -679,15 +827,27 @@ class MonitorEngine:
     def snapshot(self) -> dict:
         chs, counts, cfg_by_ch = self._channels_state()
         with self._lock:
-            ongoing = [i for i in self.incidents if i.get("status") == "진행"]
-            latest = (self.public_incident(ongoing[-1], cfg_by_ch.get(ongoing[-1]["ch"]))
-                      if ongoing else None)
+            raw_incidents = list(self.incidents) if isinstance(self.incidents, list) else []
+            ongoing = next(
+                (i for i in reversed(raw_incidents)
+                 if isinstance(i, dict) and _incident_text(i.get("status")) == "진행"),
+                None,
+            )
+            latest = (self.public_incident(
+                ongoing, cfg_by_ch.get(int(_incident_number(ongoing.get("ch"), 0))))
+                if ongoing else None)
             # [시험] 주입 건은 실제 장애 건수에서 빼고 따로 센다.
-            today_count = sum(1 for i in self.incidents
-                              if i.get("grade") in (1, 2) and not i.get("test"))
-            today_test_count = sum(1 for i in self.incidents if i.get("test"))
-            recent = [self.public_incident(i, cfg_by_ch.get(i["ch"]))
-                      for i in self.incidents[-30:]][::-1]
+            today_count = sum(
+                1 for i in raw_incidents
+                if isinstance(i, dict)
+                and _incident_number(i.get("grade"), 0) in (1, 2)
+                and not i.get("test"))
+            today_test_count = sum(
+                1 for i in raw_incidents if isinstance(i, dict) and i.get("test"))
+            recent = [self.public_incident(
+                i, cfg_by_ch.get(int(_incident_number(i.get("ch"), 0))
+                                  if isinstance(i, dict) else 0))
+                for i in raw_incidents[-30:]][::-1]
         web = self.config.settings["web"]
         return {
             "version": VERSION,
@@ -721,15 +881,18 @@ class MonitorEngine:
 
     def incidents_public(self, limit: int = 100) -> list[dict]:
         # v1.1.4 — 채널 정의는 채널마다 한 번만 만든다(P5).
+        # 깨진 기록·과도한 limit가 상태 응답을 거대하게 만들지 않게 최대 100건으로 제한한다.
+        safe_limit = max(0, min(100, int(_incident_number(limit, 100))))
         with self._lock:
-            items = list(self.incidents[::-1][:limit])
+            raw_incidents = list(self.incidents) if isinstance(self.incidents, list) else []
+            items = list(reversed(raw_incidents[-safe_limit:])) if safe_limit else []
         cfg_cache: dict[int, dict] = {}
         out = []
         for i in items:
-            ch = i.get("ch")
+            ch = int(_incident_number(i.get("ch"), 0)) if isinstance(i, dict) else 0
             if ch not in cfg_cache:
                 try:
-                    cfg_cache[ch] = self.config.channel(ch)
+                    cfg_cache[ch] = self.config.channel(ch) if ch else {}
                 except Exception:
                     cfg_cache[ch] = {}
             out.append(self.public_incident(i, cfg_cache[ch]))
@@ -744,7 +907,9 @@ class MonitorEngine:
         if date != self._today and path.exists():
             return path.read_text(encoding="utf-8")
         with self._lock:
-            incs = [i for i in self.incidents if _incident_day(i) == date]
+            raw_incidents = list(self.incidents) if isinstance(self.incidents, list) else []
+            incs = [_normalize_incident(i, index) for index, i in enumerate(raw_incidents)
+                    if isinstance(i, dict) and (_incident_day(i) == date or not _incident_text(i.get("started_at")))]
         test_count = sum(1 for i in incs if i.get("test"))
         lines = [f"# {date} SDI 출력 감시 일일 리포트", "",
                  f"- 생성 시각: {datetime.now():%Y-%m-%d %H:%M:%S}",
@@ -756,10 +921,11 @@ class MonitorEngine:
                  "| 시각 | 채널 | 증상 | 등급 | 지속 | 판정 | 1차 조치 |",
                  "|---|---|---|---|---|---|---|"]
         for i in incs:
-            v = i.get("verdict", {})
+            v = i["verdict"]
             mark = "[시험] " if i.get("test") else ""
-            lines.append(f"| {i['started_at'][11:19]} | {i['badge']} {i['title'][:14]} | {mark}{i['label']} "
-                         f"| {GRADE_TEXT.get(i['grade'])} | {i['duration_sec']}초 | {v.get('cause', '')} "
+            started_time = i["started_at"][11:19] if len(i["started_at"]) >= 19 else "--:--:--"
+            lines.append(f"| {started_time} | {i['badge']} {i['title'][:14]} | {mark}{i['label']} "
+                         f"| {GRADE_TEXT.get(i['grade'], '경고')} | {i['duration_sec']}초 | {v.get('cause', '')} "
                          f"| {v.get('action', '')} |")
         if not incs:
             lines.append("| - | - | 이상 없음 | - | - | - | - |")
@@ -1044,7 +1210,11 @@ class MonitorEngine:
         """이력을 날짜 파일에 저장한다. day를 주면 그 날짜 파일에 쓴다."""
         target = day or self._today
         with self._lock:
-            data = [{k: v for k, v in i.items() if not k.startswith("_")} for i in self.incidents]
+            raw_incidents = list(self.incidents) if isinstance(self.incidents, list) else []
+            # 저장할 때도 기본값을 채워, 깨진 옛 기록이 다음 실행에서 다시 문제를 만들지 않게 한다.
+            data = [{k: v for k, v in _normalize_incident(i, index).items()
+                     if not k.startswith("_")}
+                    for index, i in enumerate(raw_incidents) if isinstance(i, dict)]
         try:
             path = STORAGE.incidents / f"{target}.json"
             tmp = path.with_suffix(".tmp")
@@ -1062,7 +1232,14 @@ class MonitorEngine:
         if not isinstance(data, list):
             data = []
         # 전날 장애가 오늘 파일/이력에 섞이지 않도록 시작 날짜로 걸러 낸다.
-        kept = [inc for inc in data if isinstance(inc, dict) and _incident_day(inc) == self._today]
+        # 시작 시각이 빠진 깨진 기록은 오늘 파일에 있던 것으로 보고 기본값으로 살린다.
+        kept = []
+        for index, raw in enumerate(data):
+            if not isinstance(raw, dict):
+                continue
+            if _incident_day(raw) != self._today and _incident_text(raw.get("started_at")):
+                continue
+            kept.append(_normalize_incident(raw, index))
         dropped = len(data) - len(kept)
         if dropped:
             self._log({"event": "incidents_day_filter", "date": self._today, "dropped": dropped})

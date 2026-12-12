@@ -327,11 +327,14 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 #scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}
 .drawer{
   position:fixed;top:0;right:0;bottom:0;width:440px;max-width:94vw;z-index:30;display:flex;flex-direction:column;
+  min-height:0;overflow:hidden;
   background:#0a0f14;border-left:1px solid #253340;box-shadow:-18px 0 50px rgba(0,0,0,.5);
-  transform:translateX(100%);transition:transform .18s ease;
+  transform:translateX(calc(100% + 24px));transition:transform .18s ease;
 }
 .drawer.open{transform:none}
-.drawer-head{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line)}
+/* 머리글([닫기] 줄)은 본문 스크롤과 함께 밀려 사라지지 않게 항상 위에 고정한다. */
+.drawer-head{flex:0 0 auto;position:relative;z-index:2;background:#0a0f14;
+  display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line)}
 .drawer-tabs{display:flex;gap:2px;flex:1;overflow:auto}
 .dtab{display:inline-flex;align-items:center;min-height:24px;font-size:11px;color:var(--muted);padding:5px 9px;border-radius:4px;white-space:nowrap}
 .dtab.on{background:#16222c;color:#eaf4ff}
@@ -341,8 +344,9 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   font-size:14px;font-weight:700;line-height:1.2;color:#fff;background:#2e3f51;
   border:1px solid #5ac8fa;border-radius:6px;white-space:nowrap}
 .x:hover{background:#3d5469;border-color:#8fd4e8;color:#fff}
-.drawer-body{flex:1;min-height:0;overflow:auto;padding:12px}
-.panel{display:none}
+.drawer-body{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;padding:12px}
+.panel{display:none;min-height:0}
 .panel.on{display:block}
 .panel h4{margin:2px 0 10px;font-size:11px;color:var(--muted);font-weight:600;letter-spacing:.4px;text-transform:uppercase}
 .note{font-size:11px;color:var(--dim);line-height:1.5;margin:0 0 10px}
@@ -900,8 +904,9 @@ body.menu-collapsed .menubar .mbtn[data-panel], body.menu-collapsed .menubar .me
    화면을 전부 덮지 않게 높이를 제한해 아래 멀티뷰어를 누르면 닫을 수 있게 한다(v1.1.9).
    내용이 길면 .drawer-body 안에서 스크롤된다. */
 .drawer{top:102px;left:0;right:0;bottom:auto;width:auto;max-width:none;
-  max-height:min(75vh,calc(100vh - 102px));border-left:none;border-bottom:1px solid #253340;
-  box-shadow:0 18px 50px rgba(0,0,0,.5);transform:translateY(-115%)}
+  height:min(75vh,calc(100dvh - 102px));max-height:min(75vh,calc(100dvh - 102px));
+  border-left:none;border-bottom:1px solid #253340;
+  box-shadow:0 18px 50px rgba(0,0,0,.5);transform:translateY(calc(-100% - 24px))}
 .drawer.open{transform:none}
 .drawer .drawer-tabs{display:none}
 body.rules-wide .drawer{width:auto}
@@ -916,8 +921,8 @@ body.menu-right.rules-wide.drawer-open .menubar{right:min(632px,94vw)}
 body.menu-right.drawer-open .menubar>*:not(#btn-menu-off){display:none}
 body.menu-right.drawer-open .mbtn.menu-off{margin-left:0;box-shadow:0 4px 16px rgba(0,0,0,.45)}
 body.menu-right .drawer{top:0;right:0;left:auto;bottom:0;width:440px;max-width:94vw;
-  max-height:none;border-left:1px solid #253340;border-bottom:none;
-  box-shadow:-18px 0 50px rgba(0,0,0,.5);transform:translateX(100%)}
+  height:auto;max-height:none;border-left:1px solid #253340;border-bottom:none;
+  box-shadow:-18px 0 50px rgba(0,0,0,.5);transform:translateX(calc(100% + 24px))}
 body.menu-right .drawer.open{transform:none}
 body.menu-right .drawer .drawer-tabs{display:flex}
 body.menu-right.rules-wide .drawer{width:620px}

@@ -28,7 +28,7 @@ def _html() -> str:
 
 
 def test_version_unchanged():
-    assert VERSION == "1.1.9"
+    assert VERSION == "1.1.10"
 
 
 # ---------------------------------------------------------------- §4 이모지 금지

@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate, max-age=0">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>SDI 주조정실 출력 감시</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -56,10 +59,11 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.9</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.10</span>
       <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
+      <button class="btn" id="btn-fullscreen" type="button" aria-pressed="false" title="화면 전체로 크게 봅니다 — 다시 누르거나 ESC를 누르면 원래대로 돌아옵니다">전체화면</button>
       <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
       <button class="btn" id="btn-history" title="장애 이력">이력</button>
       <button class="btn" id="btn-settings" title="설정">설정</button>

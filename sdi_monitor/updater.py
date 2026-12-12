@@ -31,7 +31,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import queue
 import re
 import shlex
 import socket
@@ -135,20 +137,26 @@ def install_kind(system: str | None = None) -> str:
 
 def normalize_release(payload: dict) -> dict:
     """GitHub releases/latest 응답 → 화면·판단에 쓰기 좋은 모양."""
+    payload = payload if isinstance(payload, dict) else {}
     tag = str(payload.get("tag_name") or payload.get("name") or "").strip()
     version = ".".join(str(n) for n in parse_version(tag)) or tag.lstrip("vV")
     assets: list[dict] = []
-    for a in payload.get("assets") or []:
+    raw_assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
+    for a in raw_assets:
         if not isinstance(a, dict) or not a.get("name"):
             continue
         digest = str(a.get("digest") or "")
         sha = digest.split(":", 1)[1].strip().lower() if digest.startswith("sha256:") else ""
         if not sha and a.get("sha256"):
             sha = str(a["sha256"]).strip().lower()
+        try:
+            size = max(0, int(float(a.get("size") or 0)))
+        except (TypeError, ValueError, OverflowError):
+            size = 0
         assets.append({
             "name": str(a["name"]),
             "url": str(a.get("browser_download_url") or a.get("url") or ""),
-            "size": int(a.get("size") or 0),
+            "size": size,
             "sha256": sha,
         })
     notes = str(payload.get("body") or "")
@@ -250,6 +258,37 @@ def _get_json(url: str, timeout: float, opener=None) -> dict:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def _get_json_with_deadline(url: str, timeout: float, opener=None) -> dict:
+    """DNS·연결·응답 읽기를 합쳐 timeout 안에 끝나지 않으면 시간 초과로 돌린다.
+
+    urllib의 timeout은 소켓 동작마다 적용돼 전체 확인이 8초를 넘길 수 있다.
+    화면이 ‘확인하는 중…’에 멈춰 보이지 않도록 전체 마감 시간을 따로 건다.
+    """
+    try:
+        budget = float(timeout)
+    except (TypeError, ValueError):
+        budget = 8.0
+    if not math.isfinite(budget) or budget <= 0:
+        budget = 8.0
+    result: queue.Queue = queue.Queue(maxsize=1)
+
+    def run() -> None:
+        try:
+            result.put((True, _get_json(url, budget, opener)))
+        except BaseException as exc:  # noqa: BLE001 — 아래에서 원래 예외로 다시 던진다
+            result.put((False, exc))
+
+    worker = threading.Thread(target=run, name="update-check", daemon=True)
+    worker.start()
+    worker.join(budget)
+    if worker.is_alive():
+        raise TimeoutError("timed out")
+    ok, value = result.get_nowait()
+    if ok:
+        return value
+    raise value
+
+
 def check(current: str | None = None, timeout: float = 8.0, system: str | None = None,
           kind: str | None = None, opener=None) -> dict:
     """최신 릴리즈 조회 — 새 버전 여부·릴리즈 노트·받을 파일을 돌려준다.
@@ -261,16 +300,18 @@ def check(current: str | None = None, timeout: float = 8.0, system: str | None =
     out = {
         "ok": False, "current": current, "latest": "", "has_update": False,
         "tag": "", "name": "", "notes": "", "page": PAGE_LATEST, "published": "",
-        "asset": None, "assets": [], "error": "", "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "asset": None, "assets": [], "error": "", "error_kind": "",
+        "checked_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "platform": platform_key(system), "install_kind": kind or install_kind(system),
     }
     try:
-        payload = _get_json(API_LATEST, timeout, opener)
+        payload = _get_json_with_deadline(API_LATEST, timeout, opener)
     except urllib.error.HTTPError as e:
         out["error"] = ("아직 등록된 릴리즈가 없습니다." if e.code == 404
                         else ("GitHub 요청 한도를 넘었습니다(403) — 잠시 뒤 다시 확인하세요."
                               if e.code == 403
                               else f"GitHub 응답 오류({e.code}) — 잠시 뒤 다시 확인하세요."))
+        out["error_kind"] = "not_found" if e.code == 404 else "rate_limit" if e.code == 403 else "http"
         return out
     except Exception as e:                                   # noqa: BLE001 — 화면에 사유만 보여 준다
         out["error"] = _net_error(e)
@@ -278,9 +319,14 @@ def check(current: str | None = None, timeout: float = 8.0, system: str | None =
                              "timeout" if "시간 초과" in out["error"] else "network")
         return out
 
+    if not isinstance(payload, dict):
+        out["error"] = "GitHub 응답 형식이 올바르지 않습니다. 잠시 뒤 다시 확인하세요."
+        out["error_kind"] = "response"
+        return out
     info = normalize_release(payload)
     if not info["version"]:
         out["error"] = "최신 릴리즈에서 버전을 읽지 못했습니다."
+        out["error_kind"] = "response"
         return out
     asset = select_asset(info["assets"], system, out["install_kind"])
     out.update({

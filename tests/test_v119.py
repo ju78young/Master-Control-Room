@@ -37,14 +37,15 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_119():
-    assert VERSION == "1.1.9"
-    assert ">v1.1.9</span>" in _html()
+    assert VERSION == "1.1.10"
+    assert ">v1.1.10</span>" in _html()
 
 
 def test_top_menu_drawer_leaves_outside_area_and_scrolls_inside():
     css = _css()
-    assert "max-height:min(75vh,calc(100vh - 102px))" in css
-    assert ".drawer-body{flex:1;min-height:0;overflow:auto;padding:12px}" in css
+    assert "height:min(75vh,calc(100dvh - 102px))" in css
+    assert "max-height:min(75vh,calc(100dvh - 102px))" in css
+    assert "flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden" in css
     # 오른쪽 메뉴 모드는 예전처럼 화면 전체 높이
     assert re.search(
         r"body\.menu-right \.drawer\{top:0;right:0;left:auto;bottom:0;.*?max-height:none;",
@@ -70,7 +71,7 @@ def test_outside_click_uses_capture_phase():
 def test_opening_modal_closes_drawer_first():
     js = _js()
     for name in ("openClip", "openLive", "openAddSource", "openUpdate"):
-        assert "closeDrawer();" in _function_body(js, name), name
+        assert "closeDrawer()" in _function_body(js, name), name
     # 텔레그램 창은 어두운 막을 이어 쓰므로 막을 남기고 닫는다
     assert "closeDrawer(true);" in _function_body(js, "openTelegram")
 
@@ -88,7 +89,7 @@ def test_menu_off_button_at_right_end_of_menubar():
 
 def test_menu_off_button_state_and_click():
     js = _js()
-    assert "$('#btn-menu-off').onclick = closeDrawer;" in js
+    assert "safeBind('#btn-menu-off', () => closeDrawer());" in js
     body = _function_body(js, "syncMenuOffButton")
     assert "document.body.classList.toggle('drawer-open', open);" in body
     assert "b.disabled = !open;" in body
@@ -121,11 +122,9 @@ def test_menu_off_button_works_in_right_menu_mode():
 
 def test_existing_close_paths_still_present():
     js = _js()
-    assert "$('#drawer-close').onclick = closeDrawer;" in js
+    assert "safeBind('#drawer-close', () => closeDrawer());" in js
     assert "if (S.drawer === panel && !d.hidden) { closeDrawer(); return; }" in js
-    assert (
-        "if (e.key === 'Escape') { closeModal(); closeDrawer(); "
-        "closeUpdate(); closeAddSource(); closeTelegram(); }"
-    ) in js
+    assert "if (e.key !== 'Escape') return;" in js
+    assert "safeRun('메뉴 닫기', () => closeDrawer());" in js
     # 다른 메뉴 버튼은 패널 전환을 유지한다
-    assert "b.onclick = () => openDrawer(b.dataset.panel)" in js
+    assert "safeBind(b, () => openDrawer(b.dataset.panel))" in js

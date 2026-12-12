@@ -341,17 +341,21 @@ class TelegramNotifier:
 
 def format_incident(inc: dict, web_url: str = "") -> str:
     """계획서 X장 실제 발송 형식."""
-    grade = inc.get("grade", 1)
-    grade_txt = {1: "1등급(즉시)", 2: "2등급", 0: "경고"}.get(grade, "2등급")
-    verdict = inc.get("verdict") or {}
-    t = inc.get("started_at", "")
-    hm = t[11:19] if len(t) >= 19 else t
+    inc = inc if isinstance(inc, dict) else {}
+    try:
+        grade = int(inc.get("grade", 1))
+    except (TypeError, ValueError):
+        grade = 0
+    grade_txt = {1: "1등급(즉시)", 2: "2등급", 0: "경고"}.get(grade, "경고")
+    verdict = inc.get("verdict") if isinstance(inc.get("verdict"), dict) else {}
+    t = inc.get("started_at") if isinstance(inc.get("started_at"), str) else ""
+    hm = t[11:19] if len(t) >= 19 else (t or "--:--:--")
     mark = "[시험] " if inc.get("test") else ""
     lines = [
         f"{mark}[SDI 출력 감시] {hm} · {grade_txt}",
         f"지점·증상: {inc.get('badge', '')} {inc.get('title', '')} — {inc.get('test') and '[시험] ' or ''}{inc.get('label', '')} {inc.get('duration_sec', 0)}초",
         f"상·하류: {verdict.get('chain', '')}",
-        f"판정: {verdict.get('cause', '')} / {verdict.get('note', '')}",
+        f"판정: {verdict.get('cause', '판정 정보 없음')} / {verdict.get('note', '')}",
         f"1차 조치: {verdict.get('action', '')}",
         "첨부: 클립 20초(mp4) · 스냅샷 · 라우드니스 그래프",
     ]

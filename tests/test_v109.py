@@ -451,7 +451,7 @@ def test_update_ui_shows_downloaded_path_and_folder_button():
     assert "내려받은 파일" in html and "폴더 열기" in html
     assert "/api/update/open-folder" in js
     assert "function openUpdFolder" in js and "function showUpdFile" in js
-    assert "showUpdFile(j.downloaded, true)" in js
+    assert "showUpdFile(incidentText(j.downloaded, '', 1000), true)" in js
     assert ".upd-file" in css
 
 

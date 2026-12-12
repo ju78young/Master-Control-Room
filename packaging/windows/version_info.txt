@@ -2,8 +2,8 @@
 # 고칠 때는 sdi_monitor/config.py의 VERSION과 네 자리를 맞춘다(test_packaging.py가 확인).
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 1, 9, 0),
-    prodvers=(1, 1, 9, 0),
+    filevers=(1, 1, 10, 0),
+    prodvers=(1, 1, 10, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
         '041204B0',
         [StringStruct('CompanyName', '울산방송 기술국'),
          StringStruct('FileDescription', 'SDI 주조정실 출력 감시'),
-         StringStruct('FileVersion', '1.1.9'),
+         StringStruct('FileVersion', '1.1.10'),
          StringStruct('InternalName', 'SDI_Monitor'),
          StringStruct('LegalCopyright', '사내 시연용 · 무료 배포'),
          StringStruct('OriginalFilename', 'SDI_Monitor.exe'),
          StringStruct('ProductName', 'SDI 주조정실 출력 감시'),
-         StringStruct('ProductVersion', '1.1.9')])
+         StringStruct('ProductVersion', '1.1.10')])
     ]),
     VarFileInfo([VarStruct('Translation', [1042, 1200])])
   ]

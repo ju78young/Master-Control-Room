@@ -30,8 +30,8 @@ def _html() -> str:
 
 
 def test_current_version():
-    assert VERSION == "1.1.9"
-    assert ">v1.1.9</span>" in _html()
+    assert VERSION == "1.1.10"
+    assert ">v1.1.10</span>" in _html()
 
 
 # ---------------------------------------------------------- 또렷한 닫기 버튼
@@ -71,7 +71,7 @@ def test_same_menu_button_toggles_closed():
 def test_outside_click_closes_in_both_modes():
     js = _js()
     # 오른쪽 모드: scrim 클릭
-    assert "$('#scrim').onclick = closeDrawer;" in js
+    assert "safeBind('#scrim', () => closeDrawer());" in js
     # 상단 모드(scrim 없음): 문서 클릭 감지, 드로어 안·여는 버튼은 제외
     assert "document.addEventListener('click'" in js
     assert "e.target.closest('#drawer')" in js
@@ -80,8 +80,9 @@ def test_outside_click_closes_in_both_modes():
 
 def test_escape_closes_drawer_and_modals():
     js = _js()
-    assert ("if (e.key === 'Escape') { closeModal(); closeDrawer(); "
-            "closeUpdate(); closeAddSource(); closeTelegram(); }") in js
+    assert "if (e.key !== 'Escape') return;" in js
+    for fn in ("closeModal", "closeDrawer", "closeUpdate", "closeAddSource", "closeTelegram"):
+        assert fn in js
 
 
 def test_modals_close_on_backdrop_click():

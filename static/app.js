@@ -4,6 +4,98 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+/* 핵심 버튼 방어(v1.1.10): 화면 일부가 없거나 시작 중 다른 코드가 오류를 내도
+   메뉴 닫기·업데이트 확인은 살아 있어야 한다. 요소가 없으면 조용히 건너뛴다. */
+function safeBind(selector, handler, event = 'click') {
+  try {
+    const el = typeof selector === 'string' ? $(selector) : selector;
+    if (!el || typeof el.addEventListener !== 'function') return false;
+    el.addEventListener(event, handler);
+    return true;
+  } catch (e) {
+    console.error('버튼 연결 실패:', selector, e);
+    return false;
+  }
+}
+function safeRun(label, fn) {
+  try { return fn(); } catch (e) { console.error(label + ' 실패:', e); return undefined; }
+}
+function setHidden(selector, hidden) {
+  const el = $(selector);
+  if (el) el.hidden = !!hidden;
+  return el;
+}
+function setDisabled(selector, disabled) {
+  const el = $(selector);
+  if (el) el.disabled = !!disabled;
+  return el;
+}
+function setText(selector, text) {
+  const el = $(selector);
+  if (el) el.textContent = text;
+  return el;
+}
+
+/* 장애 이력 방어(v1.1.10): 옛 형식·깨진 기록 하나 때문에 이력 화면과
+   메뉴 전체가 멈추지 않게, 화면에 쓰기 전에 모든 칸에 기본값을 채운다.
+   긴 글도 잘라 거대한 DOM이 화면을 얼리지 않게 한다. */
+function incidentObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+function incidentText(value, fallback = '', maxLength = 500) {
+  let text = '';
+  if (typeof value === 'string') text = value.trim();
+  else if (typeof value === 'number' && Number.isFinite(value)) text = String(value);
+  if (!text) text = fallback;
+  return text.length > maxLength ? text.slice(0, maxLength) + '…' : text;
+}
+function incidentNumber(value, fallback = 0) {
+  if (typeof value === 'boolean') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+function incidentView(raw) {
+  const valid = !!raw && typeof raw === 'object' && !Array.isArray(raw);
+  const i = incidentObject(raw);
+  const verdict = incidentObject(i.verdict);
+  const media = incidentObject(i.media);
+  const gradeNumber = incidentNumber(i.grade, 0);
+  const grade = [0, 1, 2].includes(gradeNumber) ? gradeNumber : 0;
+  const startedAt = incidentText(i.started_at, '', 80);
+  const timeMatch = startedAt.match(/T(\d{2}:\d{2}:\d{2})/);
+  const label = incidentText(i.label, '증상 정보 없음', 200);
+  return {
+    invalid: !valid,
+    id: incidentText(i.id, '', 200),
+    ch: incidentNumber(i.ch, 0),
+    grade,
+    grade_text: incidentText(i.grade_text, grade === 1 ? '1등급' : grade === 2 ? '2등급' : '경고', 50),
+    badge: incidentText(i.badge, valid ? 'CH?' : '기록', 50),
+    title: incidentText(i.title, valid ? '제목 없음' : '형식 오류', 200),
+    label,
+    label_display: incidentText(i.label_display, label, 250),
+    status: incidentText(i.status, '상태 없음', 50),
+    duration_sec: Math.max(0, incidentNumber(i.duration_sec, 0)),
+    started_at: startedAt,
+    started_time: timeMatch ? timeMatch[1] : '--:--:--',
+    test: !!i.test,
+    verdict: {
+      cause: incidentText(verdict.cause, '판정 정보 없음'),
+      note: incidentText(verdict.note),
+      action: incidentText(verdict.action),
+      chain: incidentText(verdict.chain),
+    },
+    media: {
+      clip: incidentText(media.clip, '', 1000),
+      snapshot: incidentText(media.snapshot, '', 1000),
+      graph: incidentText(media.graph, '', 1000),
+    },
+  };
+}
+function incidentList() {
+  return Array.isArray(S.data?.incidents) ? S.data.incidents : [];
+}
 const FAULT_LABEL = { black: '블랙', freeze: '프리즈', nosignal: '무신호', mute: '무음', subtitle: '자막 정지', clip: '클리핑' };
 
 const S = {
@@ -246,8 +338,10 @@ function primaryIssue(ch) {
   return (ch.issues || []).slice().sort((a, b) => rank(a.grade) - rank(b.grade))[0] || null;
 }
 function causeFor(ch) {
-  const inc = (S.data?.incidents || []).find(i => i.ch === ch && i.status === '진행');
-  return inc ? inc.verdict.cause : '';
+  const inc = incidentList()
+    .map(incidentView)
+    .find(i => i.ch === ch && i.status === '진행');
+  return inc && inc.verdict.cause !== '판정 정보 없음' ? inc.verdict.cause : '';
 }
 
 function render() {
@@ -267,10 +361,11 @@ function render() {
     renderCell(ch);
     renderNode(ch);
   }
-  renderBanner(d.latest_incident);
-  renderAlarmDock();
+  safeRun('장애 배너 표시', () => renderBanner(d.latest_incident));
+  safeRun('알람 카드 표시', renderAlarmDock);
   renderDemoBar(d.channels);
-  if (S.drawer === 'history') renderHistory();
+  // 이력 한 건이 깨져도 1초 주기 갱신과 메뉴 닫기가 함께 멈추지 않게 격리한다.
+  if (S.drawer === 'history') safeRun('이력 화면 표시', renderHistory);
   renderZoom();
   drawLinks();
   // v1.1.6 — 프로그램 모드 버튼(상단 메뉴) — 지금 켜졌는지 표시만 한다
@@ -457,45 +552,53 @@ function renderZoom() {
   if (!Z.ch) return;
   const ch = (S.data?.channels || []).find(c => c.ch === Z.ch);
   if (!ch) return;
-  $('#modal-title').textContent = `${ch.badge} ${ch.title} — 확대 · 실시간`;
+  setText('#modal-title', `${ch.badge || ''} ${ch.title || ''} — 확대 · 실시간`);
   const a = (ch.metrics || {}).audio || {};
-  $('#zml').style.height = (ch.audio_available ? pct(a.l_db) : 0) + '%';
-  $('#zmr').style.height = (ch.audio_available ? pct(a.r_db) : 0) + '%';
-  $('#audio-toggle').disabled = !ch.audio_available && !Z.on;
-  if (!Z.on) {
+  const zml = $('#zml'), zmr = $('#zmr');
+  if (zml) zml.style.height = (ch.audio_available ? pct(a.l_db) : 0) + '%';
+  if (zmr) zmr.style.height = (ch.audio_available ? pct(a.r_db) : 0) + '%';
+  audioUI();
+  if (!Z.on && !Z.err) {
     setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
   }
   const p = primaryIssue(ch);
   const aud = ch.audio_available
     ? (a.lufs != null ? `${a.lufs} LUFS` : `${a.l_db ?? '-'} dB`)
     : '소리 없음';
-  $('#modal-meta').innerHTML =
-    `${ch.node} · ${ch.sub}<br>` +
-    `${p ? `<b style="color:#ff9a9b">${p.label} ${Number(p.sec).toFixed(1)}초</b> · ${causeFor(ch.ch) || ''}`
-        : '정상'}` +
-    `<br>소스 ${escapeAttr(ch.source || '소스 없음')} · TC ${ch.timecode} · 오디오 ${aud}` +
-    `<br><span style="color:#6f8192">클릭한 채널을 크게 보며, [소리 켜기]로 이 채널의 소리를 PC 스피커로 바로 듣습니다.</span>`;
+  const meta = $('#modal-meta');
+  if (meta) {
+    meta.innerHTML =
+      `${escapeAttr(ch.node || '')} · ${escapeAttr(ch.sub || '')}<br>` +
+      `${p ? `<b style="color:#ff9a9b">${escapeAttr(p.label)} ${Number(p.sec || 0).toFixed(1)}초</b> · ${escapeAttr(causeFor(ch.ch) || '')}`
+          : '정상'}` +
+      `<br>소스 ${escapeAttr(ch.source || '소스 없음')} · TC ${escapeAttr(ch.timecode || '--:--:--:--')} · 오디오 ${escapeAttr(aud)}` +
+      `<br><span style="color:#6f8192">클릭한 채널을 크게 보며, [소리 켜기]로 이 채널의 소리를 PC 스피커로 바로 듣습니다.</span>`;
+  }
 }
-
-function renderBanner(inc) {
+function renderBanner(rawInc) {
   const b = $('#banner'), btn = $('#btn-clip');
-  if (!inc) {
+  if (!b || !btn) return;
+  const inc = rawInc ? incidentView(rawInc) : null;
+  if (!inc || inc.invalid) {
     b.className = 'banner ok';
-    $('#b-grade').textContent = '정상';
-    const n = S.data?.today_count || 0;
-    $('#b-text').textContent = n ? `모든 채널 정상 — 오늘 장애 ${n}건 (이력 참조)` : '모든 채널 정상 — 최근 이상 없음';
+    setText('#b-grade', '정상');
+    const n = incidentNumber(S.data?.today_count, 0);
+    setText('#b-text', n ? `모든 채널 정상 — 오늘 장애 ${n}건 (이력 참조)` : '모든 채널 정상 — 최근 이상 없음');
     btn.hidden = true;
     return;
   }
   b.className = 'banner ' + (inc.grade === 1 ? 'fault' : inc.grade === 2 ? 'warn' : 'ok');
-  $('#b-grade').textContent = inc.grade === 1 ? '1등급' : inc.grade === 2 ? '2등급' : '경고';
-  const v = inc.verdict || {};
+  setText('#b-grade', inc.grade_text);
+  const v = inc.verdict;
   const mark = inc.test ? '[시험] ' : '';
-  $('#b-text').innerHTML =
-    `<b>${mark}${inc.badge} ${inc.title}</b> · ${inc.label_display || inc.label} ${inc.duration_sec}초 · ${v.chain || ''} ` +
-    `→ <span class="cause">${v.cause || ''}</span> / ${v.note || ''} ` +
-    `<span class="act">· 조치: ${v.action || ''}</span>`;
-  if (inc.media && inc.media.clip) { btn.hidden = false; btn.onclick = () => openClip(inc); }
+  const text = $('#b-text');
+  if (text) {
+    text.innerHTML =
+      `<b>${escapeAttr(mark + inc.badge + ' ' + inc.title)}</b> · ${escapeAttr(inc.label_display)} ${inc.duration_sec}초 · ${escapeAttr(v.chain)} ` +
+      `→ <span class="cause">${escapeAttr(v.cause)}</span> / ${escapeAttr(v.note)} ` +
+      `<span class="act">· 조치: ${escapeAttr(v.action)}</span>`;
+  }
+  if (inc.media.clip) { btn.hidden = false; btn.onclick = () => openClip(inc); }
   else btn.hidden = true;
 }
 
@@ -513,7 +616,9 @@ function saveAlarmAck() {
   try { localStorage.setItem('sdi.ack', JSON.stringify([...S.alarmAck].slice(-200))); } catch (e) { }
 }
 function activeIncidents() {
-  return (S.data?.incidents || []).filter(i => i.status === '진행' && !S.alarmAck.has(i.id));
+  return incidentList()
+    .map(incidentView)
+    .filter(i => !i.invalid && i.status === '진행' && !S.alarmAck.has(i.id));
 }
 function renderAlarmDock() {
   const dock = $('#alarm-dock');
@@ -533,29 +638,31 @@ function renderAlarmDock() {
   const show = S.alarmOpen && S.view === 'multiview';
   dock.hidden = !show;
   if (!show) return;
-  $('#alarm-n').textContent = `${act.length}건 진행 중`;
+  setText('#alarm-n', `${act.length}건 진행 중`);
   const list = $('#alarm-list');
-  $('#alarm-empty').hidden = act.length > 0;
-  list.innerHTML = act.map(inc => {
-    const v = inc.verdict || {};
+  if (!list) return;
+  setHidden('#alarm-empty', act.length > 0);
+  // 진행 건이 비정상적으로 많아도 카드 DOM은 최근 30개까지만 만든다.
+  list.innerHTML = act.slice(0, 30).map(inc => {
+    const v = inc.verdict;
     return `<div class="alarm-card g${inc.grade === 1 ? 1 : 2}" data-id="${escapeAttr(inc.id)}">
       <div class="ac-top"><span class="ac-badge">${escapeAttr(inc.badge)}</span>
         <span class="ac-title">${escapeAttr(inc.title)}</span>
-        <span class="ac-grade">${inc.grade === 1 ? '1등급' : inc.grade === 2 ? '2등급' : '경고'}</span></div>
-      <div class="ac-label">${escapeAttr(inc.label_display || inc.label)} · ${escapeAttr(v.cause || '')}</div>
-      <div class="ac-meta">${escapeAttr((inc.started_at || '').slice(11, 19))} 시작 · ${inc.duration_sec}초 경과</div>
+        <span class="ac-grade">${escapeAttr(inc.grade_text)}</span></div>
+      <div class="ac-label">${escapeAttr(inc.label_display)} · ${escapeAttr(v.cause)}</div>
+      <div class="ac-meta">${escapeAttr(inc.started_time)} 시작 · ${inc.duration_sec}초 경과</div>
       <div class="ac-btns">
         <button class="btn small primary" data-ack="${escapeAttr(inc.id)}">확인</button>
-        ${inc.media && inc.media.clip ? `<button class="btn small" data-clip="${escapeAttr(inc.id)}">20초 클립</button>` : ''}
+        ${inc.media.clip && inc.id ? `<button class="btn small" data-clip="${escapeAttr(inc.id)}">20초 클립</button>` : ''}
       </div>
     </div>`;
   }).join('');
   $$('#alarm-list [data-ack]').forEach(b => b.onclick = () => {
-    S.alarmAck.add(b.dataset.ack); saveAlarmAck(); renderAlarmDock();
+    S.alarmAck.add(b.dataset.ack); saveAlarmAck(); safeRun('알람 카드 표시', renderAlarmDock);
   });
   $$('#alarm-list [data-clip]').forEach(b => b.onclick = () => {
-    const inc = (S.data?.incidents || []).find(i => i.id === b.dataset.clip);
-    if (inc) openClip(inc);
+    const inc = incidentList().map(incidentView).find(i => i.id === b.dataset.clip);
+    if (inc) safeRun('클립 열기', () => openClip(inc));
   });
 }
 
@@ -1264,6 +1371,7 @@ function syncMenuOffButton() {
 }
 function openDrawer(panel) {
   const d = $('#drawer');
+  if (!d) return;
   // 이미 열린 같은 패널의 메뉴 버튼을 다시 누르면 닫는다
   if (S.drawer === panel && !d.hidden) { closeDrawer(); return; }
   clearTimeout(drawerCloseTimer);
@@ -1271,24 +1379,30 @@ function openDrawer(panel) {
   d.hidden = false;
   // 오른쪽 메뉴 모드에서는 어두운 막(scrim)을 깔아 바깥 클릭으로 닫는다.
   // 상단 메뉴 모드에서는 막 없이, 문서 클릭 감지로 바깥 클릭을 잡는다.
-  $('#scrim').hidden = !document.body.classList.contains('menu-right');
+  setHidden('#scrim', !document.body.classList.contains('menu-right'));
   requestAnimationFrame(() => d.classList.add('open'));
-  switchPanel(panel);
+  // 패널 내용 그리기가 실패해도 메뉴 자체와 닫기 버튼은 살아 있게 한다.
+  safeRun('메뉴 화면 표시', () => switchPanel(panel));
+  syncMenuOffButton();
 }
 function closeDrawer(keepScrim) {
   const d = $('#drawer');
-  if (d.hidden && !S.drawer) return;
+  if ((!d || d.hidden) && !S.drawer) {
+    S.drawer = null;
+    syncMenuOffButton();
+    return;
+  }
   S.drawer = null;
   syncMenuOffButton();
   $$('#menubar [data-panel]').forEach(b => b.classList.remove('on'));
   $$('.dtab').forEach(b => b.classList.remove('on'));
-  d.classList.remove('open');
+  if (d) d.classList.remove('open');
   clearTimeout(drawerCloseTimer);
   // 텔레그램 창처럼 어두운 막을 이어서 쓰는 모달은 keepScrim=true로 막을 남긴다.
-  // (버튼 onclick으로 불리면 첫 인자가 클릭 이벤트라 === true일 때만 적용된다.)
+  // (버튼 클릭으로 불리면 첫 인자가 클릭 이벤트라 === true일 때만 적용된다.)
   drawerCloseTimer = setTimeout(() => {
-    d.hidden = true;
-    if (keepScrim !== true) $('#scrim').hidden = true;
+    if (d) d.hidden = true;
+    if (keepScrim !== true) setHidden('#scrim', true);
   }, 180);
 }
 function switchPanel(p) {
@@ -1301,13 +1415,22 @@ function switchPanel(p) {
   $$('#menubar [data-panel]').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
   const dt = $('#drawer-title');
   if (dt) dt.textContent = PANEL_TITLES[p] || '메뉴';
-  if (p === 'fault') renderFaultPanel();
-  if (p === 'input') { renderInputPanel(); if (!S.dl) scanDecklink(); }
-  if (p === 'channels') renderChannelPanel();
-  if (p === 'history') renderHistory();
-  if (p === 'rules') renderRules();
-  if (p === 'logo') renderLogoPanel();
-  if (p === 'settings') renderSettings();
+  // 긴 메뉴를 바꿔 열 때는 머리글 아래 본문 맨 위부터 보이게 한다.
+  const drawerBody = $('.drawer-body');
+  if (drawerBody) drawerBody.scrollTop = 0;
+  // 패널 내용 하나가 실패해도 드로어·닫기·다른 메뉴 전환은 계속 동작해야 한다.
+  if (p === 'fault') safeRun('강제 장애 화면 표시', renderFaultPanel);
+  if (p === 'input') {
+    safeRun('입력 화면 표시', () => {
+      renderInputPanel();
+      if (!S.dl) void Promise.resolve(scanDecklink()).catch(e => console.error('DeckLink 조회 실패:', e));
+    });
+  }
+  if (p === 'channels') safeRun('채널 화면 표시', renderChannelPanel);
+  if (p === 'history') safeRun('이력 화면 표시', renderHistory);
+  if (p === 'rules') safeRun('장애 기준 화면 표시', renderRules);
+  if (p === 'logo') safeRun('로고 화면 표시', renderLogoPanel);
+  if (p === 'settings') safeRun('설정 화면 표시', renderSettings);
 }
 
 function renderFaultPanel() {
@@ -1399,28 +1522,43 @@ function renderChannelPanel() {
   };
 }
 
+function historyCardHtml(raw) {
+  const i = incidentView(raw);
+  const g = i.grade === 1 ? 'g1' : i.grade === 2 ? 'g2' : 'g0';
+  return `<div class="hcard">
+      <div class="h1"><span class="${g}">${escapeAttr(i.grade_text)}</span><b>${escapeAttr(i.started_time)}</b>
+        <span style="color:#9fb0bf">${escapeAttr((i.test ? '[시험] ' : '') + i.badge + ' ' + i.title)}</span>
+        <span style="margin-left:auto;color:${i.status === '진행' ? '#ff9a9b' : '#7e8d9b'}">${escapeAttr(i.status)} ${i.duration_sec}초</span></div>
+      <div class="h2">${escapeAttr(i.label_display)} · ${escapeAttr(i.verdict.cause)} / ${escapeAttr(i.verdict.note)}<br>조치: ${escapeAttr(i.verdict.action)}</div>
+      <div class="acts">
+        ${i.media.clip && i.id ? `<a href="#" data-clip="${escapeAttr(i.id)}">클립</a>` : ''}
+        ${i.media.snapshot ? `<a href="${escapeAttr(i.media.snapshot)}" target="_blank" rel="noopener">스냅샷</a>` : ''}
+        ${i.media.graph ? `<a href="${escapeAttr(i.media.graph)}" target="_blank" rel="noopener">그래프</a>` : ''}
+      </div></div>`;
+}
 function renderHistory() {
   const p = $('#panel-history');
-  const incs = S.data?.incidents || [];
-  if (!incs.length) { p.innerHTML = '<h4>장애 이력</h4><p class="note">오늘 기록된 장애가 없습니다.</p>'; return; }
-  p.innerHTML = `<h4>장애 이력 (오늘 · 최근 30건)</h4><div class="hist">${incs.map(i => {
-    const g = i.grade === 1 ? 'g1' : i.grade === 2 ? 'g2' : 'g0';
-    const cls = i.grade === 1 ? '1등급' : i.grade === 2 ? '2등급' : '경고';
-    return `<div class="hcard">
-      <div class="h1"><span class="${g}">${cls}</span><b>${i.started_at.slice(11, 19)}</b>
-        <span style="color:#9fb0bf">${i.test ? '[시험] ' : ''}${i.badge} ${i.title}</span>
-        <span style="margin-left:auto;color:${i.status === '진행' ? '#ff9a9b' : '#7e8d9b'}">${i.status} ${i.duration_sec}초</span></div>
-      <div class="h2">${i.label_display || i.label} · ${i.verdict.cause} / ${i.verdict.note}<br>조치: ${i.verdict.action}</div>
-      <div class="acts">
-        ${i.media.clip ? `<a href="#" data-clip="${i.id}">클립</a>` : ''}
-        ${i.media.snapshot ? `<a href="${i.media.snapshot}" target="_blank" rel="noopener">스냅샷</a>` : ''}
-        ${i.media.graph ? `<a href="${i.media.graph}" target="_blank" rel="noopener">그래프</a>` : ''}
-      </div></div>`;
-  }).join('')}</div>`;
+  if (!p) return;
+  const body = p.closest ? p.closest('.drawer-body') : null;
+  const scrollTop = body ? body.scrollTop : 0;
+  const incs = incidentList();
+  if (!incs.length) {
+    p.innerHTML = '<h4>장애 이력</h4><p class="note">오늘 기록된 장애가 없습니다.</p>';
+    if (body) body.scrollTop = scrollTop;
+    return;
+  }
+  // 제목의 약속대로 최근 30건만 DOM으로 만든다. 전체가 수천 건이어도 화면이 얼지 않는다.
+  const shown = incs.slice(0, 30);
+  const countText = incs.length > shown.length
+    ? `오늘 · 전체 ${incs.length}건 중 최근 ${shown.length}건`
+    : `오늘 · 최근 ${shown.length}건`;
+  p.innerHTML = `<h4>장애 이력 (${countText})</h4><div class="hist">${shown.map(historyCardHtml).join('')}</div>`;
+  // 1초 주기 갱신으로 다시 그려도 읽던 위치가 위아래로 튀지 않게 되돌린다.
+  if (body) body.scrollTop = scrollTop;
   $$('#panel-history [data-clip]').forEach(a => a.onclick = e => {
     e.preventDefault();
-    const inc = incs.find(i => i.id === a.dataset.clip);
-    if (inc) openClip(inc);
+    const inc = shown.map(incidentView).find(i => i.id === a.dataset.clip);
+    if (inc) safeRun('클립 열기', () => openClip(inc));
   });
 }
 
@@ -2242,7 +2380,9 @@ function renderSettings() {
 }
 
 function escapeAttr(s) {
-  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /* ---------------- 입력 (입력 종류: 테스트 영상 / 로컬 파일 / URL / SDI 보드) ----------------
@@ -2794,7 +2934,7 @@ async function bulkApplyFiles() {
    소리는 /ws/audio/{ch}로 48kHz·16bit·스테레오 PCM을 받아 AudioBuffer로 이어 붙인다. */
 const Z = {
   ch: null, on: false, ws: null, ctx: null, gain: null,
-  next: 0, rate: 48000, vol: 0.8, bytes: 0,
+  next: 0, rate: 48000, vol: 0.8, bytes: 0, seq: 0, dataTimer: 0, err: '',
 };
 
 function addCanvas(ch, cv) {
@@ -2813,52 +2953,164 @@ function setAudioState(text, cls) {
   el.textContent = text;
   el.className = 'audio-state' + (cls ? ' ' + cls : '');
 }
+function audioChannel() {
+  return (S.data?.channels || []).find(c => c.ch === Z.ch) || null;
+}
 function audioUI() {
   const b = $('#audio-toggle');
   if (!b) return;
+  const ch = audioChannel();
   b.textContent = Z.on ? '소리 끄기' : '소리 켜기';
   b.classList.toggle('on', Z.on);
   b.setAttribute('aria-pressed', Z.on ? 'true' : 'false');
-  b.disabled = !Z.ch;
+  // 켜진 상태에서는 소리가 없어도 끌 수 있게 버튼을 살려 둔다.
+  b.disabled = !Z.ch || (!Z.on && !!ch && !ch.audio_available);
+}
+function syncAudioVolume(fromInput) {
+  const input = $('#audio-vol'), label = $('#audio-vol-tx');
+  let percent = Math.round((Number.isFinite(Z.vol) ? Z.vol : 0.8) * 100);
+  if (fromInput && input) percent = Number(input.value);
+  else if (!fromInput) {
+    try {
+      const saved = localStorage.getItem('sdi.vol');
+      if (saved != null && saved !== '') percent = Number(saved);
+      else if (input) percent = Number(input.value);
+    } catch (e) { if (input) percent = Number(input.value); }
+  }
+  if (!Number.isFinite(percent)) percent = 80;
+  percent = Math.max(0, Math.min(100, Math.round(percent)));
+  Z.vol = percent / 100;
+  if (input) input.value = String(percent);
+  if (label) label.textContent = percent + '%';
+  if (Z.gain && Z.gain.gain) {
+    try {
+      if (Z.ctx && typeof Z.gain.gain.setTargetAtTime === 'function') {
+        Z.gain.gain.setTargetAtTime(Z.vol, Z.ctx.currentTime, 0.02);
+      } else Z.gain.gain.value = Z.vol;
+    } catch (e) { try { Z.gain.gain.value = Z.vol; } catch (_) { } }
+  }
+  if (fromInput) {
+    try { localStorage.setItem('sdi.vol', String(percent)); } catch (e) { }
+  }
+  return percent;
+}
+function toggleAudio() {
+  if (Z.on) audioStop(false);
+  else void audioStart();
+}
+function audioFail(message, seq) {
+  if (seq != null && seq !== Z.seq) return;
+  audioStop(true);
+  Z.err = message;
+  setAudioState(message, 'err');
+  audioUI();
 }
 async function audioStart() {
   if (!Z.ch) return;
+  const ch = audioChannel();
+  if (ch && !ch.audio_available) {
+    audioFail('이 채널은 소리가 없습니다');
+    return;
+  }
   audioStop(true);
+  Z.err = '';
+  const seq = ++Z.seq;
   const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) { setAudioState('이 브라우저는 소리 재생을 지원하지 않습니다', 'err'); return; }
-  try { Z.ctx = new AC({ sampleRate: 48000 }); } catch (e) { Z.ctx = new AC(); }
-  try { if (Z.ctx.state === 'suspended') await Z.ctx.resume(); } catch (e) { }
-  Z.rate = Z.ctx.sampleRate || 48000;
-  Z.gain = Z.ctx.createGain();
-  Z.gain.gain.value = Z.vol;
-  Z.gain.connect(Z.ctx.destination);
+  if (!AC) { audioFail('이 브라우저는 소리 재생을 지원하지 않습니다', seq); return; }
+  let ctx;
+  try {
+    try { ctx = new AC({ sampleRate: 48000 }); } catch (e) { ctx = new AC(); }
+  } catch (e) {
+    audioFail('소리 재생을 시작하지 못했습니다 — [소리 켜기]를 다시 눌러 보세요', seq);
+    return;
+  }
+  Z.ctx = ctx;
+  // 자동재생 정책: 사용자가 버튼을 누른 이 순간에 resume을 걸어야 소리가 난다.
+  // resume이 멈춰 있어도 화면이 먹통처럼 보이지 않게 짧게만 기다린다.
+  try {
+    const resumed = ctx.resume ? ctx.resume() : null;
+    if (resumed && typeof resumed.then === 'function') {
+      await Promise.race([
+        resumed,
+        new Promise(resolve => setTimeout(resolve, 1500)),
+      ]);
+    }
+  } catch (e) { /* 아래 state 검사에서 실패로 표시한다 */ }
+  if (seq !== Z.seq || Z.ctx !== ctx) return;   // 기다리는 동안 껐거나 채널이 바뀜
+  if (ctx.state !== 'running') {
+    audioFail('브라우저가 소리 재생을 막았습니다 — [소리 켜기]를 다시 눌러 보세요', seq);
+    return;
+  }
+  try {
+    Z.rate = ctx.sampleRate || 48000;
+    Z.gain = ctx.createGain();
+    Z.gain.gain.value = Z.vol;
+    Z.gain.connect(ctx.destination);
+  } catch (e) {
+    audioFail('소리 재생을 시작하지 못했습니다 — [소리 켜기]를 다시 눌러 보세요', seq);
+    return;
+  }
   Z.next = 0; Z.bytes = 0; Z.on = true;
   audioUI();
   setAudioState('연결 중…');
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws/audio/${Z.ch}`);
+  let ws;
+  try {
+    ws = new WebSocket(`${proto}://${location.host}/ws/audio/${Z.ch}`);
+  } catch (e) {
+    audioFail('소리 연결을 만들지 못했습니다 — 다시 켜 보세요', seq);
+    return;
+  }
   ws.binaryType = 'arraybuffer';
   Z.ws = ws;
+  clearTimeout(Z.dataTimer);
+  Z.dataTimer = setTimeout(() => {
+    if (seq === Z.seq && Z.on && !Z.bytes) {
+      audioFail('소리 데이터가 오지 않습니다 — 채널 소리를 확인하고 다시 켜 보세요', seq);
+    }
+  }, 3000);
   ws.onmessage = ev => {
+    if (seq !== Z.seq || Z.ws !== ws) return;
     if (typeof ev.data === 'string') {
       try {
         const j = JSON.parse(ev.data);
-        if (j.type === 'error') setAudioState(j.message || '이 채널의 소리를 받을 수 없습니다', 'err');
+        if (j.type === 'error') {
+          audioFail(j.message || '이 채널의 소리를 받을 수 없습니다', seq);
+        } else if (j.type === 'info') {
+          if (j.available === false) audioFail('이 채널은 소리가 없습니다', seq);
+          else if (!Z.bytes) setAudioState('소리 기다리는 중…');
+        }
       } catch (e) { }
       return;
     }
-    playPCM(ev.data);
+    playPCM(ev.data, seq);
   };
-  ws.onopen = () => { if (Z.on) setAudioState('재생 중'); };
-  ws.onclose = () => { if (Z.on) setAudioState('오디오 연결이 끊겼습니다 — 다시 켜 보세요', 'err'); };
-  ws.onerror = () => { };
+  ws.onopen = () => {
+    if (seq === Z.seq && Z.ws === ws && Z.on && !Z.bytes) setAudioState('소리 기다리는 중…');
+  };
+  ws.onclose = () => {
+    if (seq === Z.seq && Z.ws === ws && Z.on) {
+      audioFail('오디오 연결이 끊겼습니다 — 다시 켜 보세요', seq);
+    }
+  };
+  ws.onerror = () => {
+    if (seq === Z.seq && Z.ws === ws && Z.on) {
+      audioFail('오디오 연결에 실패했습니다 — 다시 켜 보세요', seq);
+    }
+  };
   window.__sdiAudioState = () => ({ ch: Z.ch, on: Z.on, bytes: Z.bytes, rate: Z.rate,
                                     ctx: Z.ctx ? Z.ctx.state : '' });
 }
 function audioStop(silent) {
-  if (Z.ws) { try { Z.ws.onclose = null; Z.ws.close(); } catch (e) { } Z.ws = null; }
-  if (Z.ctx) { try { Z.ctx.close(); } catch (e) { } Z.ctx = null; }
+  Z.seq += 1;                    // 진행 중인 audioStart가 뒤늦게 다시 켜지 못하게
+  clearTimeout(Z.dataTimer); Z.dataTimer = 0;
+  if (Z.ws) {
+    const ws = Z.ws; Z.ws = null;
+    try { ws.onclose = null; ws.onerror = null; ws.onmessage = null; ws.close(); } catch (e) { }
+  }
+  if (Z.ctx) { const ctx = Z.ctx; Z.ctx = null; try { ctx.close(); } catch (e) { } }
   Z.gain = null; Z.next = 0; Z.on = false;
+  if (!silent) Z.err = '';
   audioUI();
   if (!silent && Z.ch) setAudioState('소리 꺼짐 — [소리 켜기]');
 }
@@ -2874,9 +3126,14 @@ function resample(x, from, to) {
   }
   return out;
 }
-function playPCM(buf) {
-  if (!Z.ctx || !Z.gain || !buf) return;
-  const i16 = new Int16Array(buf);
+function playPCM(buf, seq) {
+  if (seq != null && seq !== Z.seq) return;
+  if (!Z.ctx || Z.ctx.state !== 'running' || !Z.gain || !buf) return;
+  const byteLength = Number(buf.byteLength) || 0;
+  const usable = byteLength - (byteLength % 4);   // 16bit 스테레오 한 프레임=4바이트
+  if (usable <= 0) return;
+  const view = usable === byteLength ? buf : buf.slice(0, usable);
+  const i16 = new Int16Array(view);
   const n = i16.length >> 1;
   if (!n) return;
   let l = new Float32Array(n), r = new Float32Array(n);
@@ -2895,57 +3152,79 @@ function playPCM(buf) {
   if (Z.next < now + 0.02 || Z.next > now + 0.7) Z.next = now + 0.06;   // 밀리면 따라잡는다
   src.start(Z.next);
   Z.next += ab.duration;
-  Z.bytes += buf.byteLength || 0;
+  const firstData = !Z.bytes;
+  Z.bytes += usable;
+  if (firstData) { clearTimeout(Z.dataTimer); Z.dataTimer = 0; }
   setAudioState(`재생 중 · ${Math.round(Z.rate / 100) / 10}kHz`);
 }
 
-function openClip(inc) {
-  closeDrawer();
-  audioStop(true);
-  if (Z.ch) removeCanvas(Z.ch, $('#zoom-canvas'));
+function openClip(rawInc) {
+  const inc = incidentView(rawInc);
+  safeRun('메뉴 닫기', () => closeDrawer());
+  safeRun('확대 화면 소리 끄기', () => audioStop(true));
+  if (Z.ch) safeRun('확대 화면 정리', () => removeCanvas(Z.ch, $('#zoom-canvas')));
   Z.ch = null;
-  const m = $('#modal');
-  m.hidden = false;
-  $('#zoom-stage').hidden = true;
-  $('#modal-title').textContent = `${inc.badge} ${inc.title} — ${inc.label} ${inc.duration_sec}초`;
+  const m = setHidden('#modal', false);
+  if (!m) return;
+  setHidden('#zoom-stage', true);
+  setText('#modal-title', `${inc.badge} ${inc.title} — ${inc.label} ${inc.duration_sec}초`);
   const v = $('#modal-video'), img = $('#modal-img');
-  img.hidden = true;
-  if (inc.media.clip) { v.hidden = false; v.src = inc.media.clip; v.play().catch(() => { }); }
-  else if (inc.media.snapshot) { v.hidden = true; img.hidden = false; img.src = inc.media.snapshot; }
-  $('#modal-meta').innerHTML =
-    `시각 ${inc.started_at.replace('T', ' ')} · ${inc.grade_text}<br>
-     판정: <b>${inc.verdict.cause}</b> / ${inc.verdict.note}<br>
-     상·하류: ${inc.verdict.chain}<br>1차 조치: ${inc.verdict.action}<br>
-     ${inc.media.graph ? `<a style="color:#7ec9f0" href="${inc.media.graph}" target="_blank" rel="noopener">라우드니스 그래프 열기</a>` : ''}`;
+  if (img) img.hidden = true;
+  if (v) v.hidden = true;
+  if (inc.media.clip && v) {
+    v.hidden = false;
+    v.src = inc.media.clip;
+    const played = v.play();
+    if (played && typeof played.catch === 'function') played.catch(() => { });
+  } else if (inc.media.snapshot && img) {
+    img.hidden = false;
+    img.src = inc.media.snapshot;
+  }
+  const meta = $('#modal-meta');
+  if (meta) {
+    meta.innerHTML =
+      `시각 ${escapeAttr(inc.started_at.replace('T', ' ') || '시각 정보 없음')} · ${escapeAttr(inc.grade_text)}<br>
+     판정: <b>${escapeAttr(inc.verdict.cause)}</b> / ${escapeAttr(inc.verdict.note)}<br>
+     상·하류: ${escapeAttr(inc.verdict.chain)}<br>1차 조치: ${escapeAttr(inc.verdict.action)}<br>
+     ${inc.media.graph ? `<a style="color:#7ec9f0" href="${escapeAttr(inc.media.graph)}" target="_blank" rel="noopener">라우드니스 그래프 열기</a>` : ''}`;
+  }
 }
 function openLive(chNo) {
   const ch = (S.data?.channels || []).find(c => c.ch === chNo);
   if (!ch) return;
-  closeDrawer();
-  const m = $('#modal');
-  m.hidden = false;
-  $('#zoom-stage').hidden = false;
-  const v = $('#modal-video');
-  v.hidden = true; v.pause(); v.removeAttribute('src');
-  const img = $('#modal-img');
-  img.hidden = true; img.removeAttribute('src');
+  safeRun('메뉴 닫기', () => closeDrawer());
+  if (Z.ch && Z.ch !== chNo) {
+    safeRun('이전 확대 화면 정리', () => removeCanvas(Z.ch, $('#zoom-canvas')));
+  }
   Z.ch = chNo;
+  Z.err = '';
+  safeRun('확대 화면 소리 끄기', () => audioStop(true));
+  setHidden('#modal', false);
+  setHidden('#zoom-stage', false);
+  const v = $('#modal-video');
+  if (v) { v.hidden = true; try { v.pause(); } catch (e) { } v.removeAttribute('src'); }
+  const img = $('#modal-img');
+  if (img) { img.hidden = true; img.removeAttribute('src'); }
   addCanvas(chNo, $('#zoom-canvas'));
-  audioStop(true);
   audioUI();
-  renderZoom();
+  safeRun('확대 화면 표시', renderZoom);
   setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
 }
 function closeModal() {
-  audioStop(true);
-  if (Z.ch) removeCanvas(Z.ch, $('#zoom-canvas'));
+  // 화면부터 먼저 숨긴다. 소리·캔버스 정리가 실패해도 닫힌 화면이 남지 않게 한다.
+  const chNo = Z.ch;
   Z.ch = null;
-  $('#modal').hidden = true;
-  $('#zoom-stage').hidden = true;
-  const v = $('#modal-video'); v.pause(); v.removeAttribute('src');
-  $('#modal-img').removeAttribute('src');
+  Z.err = '';
+  setHidden('#modal', true);
+  setHidden('#zoom-stage', true);
+  safeRun('확대 화면 소리 끄기', () => audioStop(true));
+  if (chNo) safeRun('확대 화면 정리', () => removeCanvas(chNo, $('#zoom-canvas')));
+  const v = $('#modal-video');
+  if (v) { try { v.pause(); } catch (e) { } v.removeAttribute('src'); }
+  const img = $('#modal-img');
+  if (img) img.removeAttribute('src');
+  audioUI();
 }
-
 /* ---------------- 보조 소스(CH9~) 추가·삭제 ---------------- */
 function syncAddSourceKind() {
   const kindEl = $('#as-kind');
@@ -2985,7 +3264,7 @@ function openAddSource() {
   syncAddSourceKind();
   setTimeout(() => { try { $('#as-title').focus(); } catch (e) { } }, 30);
 }
-function closeAddSource() { $('#addsrc').hidden = true; }
+function closeAddSource() { setHidden('#addsrc', true); }
 
 async function submitAddSource() {
   const title = $('#as-title').value.trim();
@@ -3099,8 +3378,8 @@ async function openTelegram() {
 }
 
 function closeTelegram() {
-  $('#tgwin').hidden = true;
-  if (!S.drawer) $('#scrim').hidden = true;
+  setHidden('#tgwin', true);
+  if (!S.drawer) setHidden('#scrim', true);
   stopTgTimer();
 }
 
@@ -3207,12 +3486,36 @@ async function telegramWindowTest() {
 /* ---------------- 업데이트 (v1.0.4) ----------------
    서버가 GitHub 릴리즈를 조회하고(/api/update/check), 내려받기 진행률을 알려 주면
    (/api/update/status) 화면이 그대로 보여 준다. 적용은 조정실 PC(로컬)에서만 된다. */
-const U = { info: null, status: null, timer: null, checking: false };
+const U = { info: null, status: null, timer: null, checking: false, statusChecking: false };
 
 function updMsg(text, cls) {
   const el = $('#upd-state');
+  if (!el) return;
   el.className = 'upd-state' + (cls ? ' ' + cls : '');
   el.textContent = text;
+}
+
+async function fetchJsonTimeout(url, options = {}, timeoutMs = 15000) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : 0;
+  try {
+    const r = await fetch(url, {
+      cache: 'no-store', ...options, ...(ctl ? { signal: ctl.signal } : {}),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || j.error || `서버 응답 오류 (HTTP ${r.status})`);
+    return j;
+  } catch (e) {
+    if (e && e.name === 'AbortError') {
+      throw new Error(`서버 응답이 늦어 확인을 중단했습니다 (${Math.round(timeoutMs / 1000)}초 시간 초과). 잠시 뒤 다시 눌러 주세요.`);
+    }
+    if (e instanceof TypeError || /failed to fetch|network/i.test(String(e && e.message || e))) {
+      throw new Error('서버에 연결하지 못했습니다. 프로그램이 켜져 있는지와 네트워크 연결을 확인하세요.');
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function stopUpdPoll() {
@@ -3236,87 +3539,128 @@ function showUpdFile(path, visible) {
   if (!box) return;
   const p = path || '';
   box.hidden = !(visible && p);
-  $('#upd-file-path').textContent = p;
+  setText('#upd-file-path', p);
   // 폴더 열기는 조정실 PC에서만 — 원격 화면은 읽기 전용(서버도 403).
-  $('#upd-open').hidden = !!S.readOnly;
+  setHidden('#upd-open', !!S.readOnly);
 }
 
 async function openUpdFolder() {
   if (S.readOnly) { updMsg('폴더 열기는 조정실 PC에서만 할 수 있습니다.', 'err'); return; }
   try {
-    const j = await (await fetch('/api/update/open-folder', { method: 'POST' })).json();
+    const j = await fetchJsonTimeout('/api/update/open-folder', { method: 'POST' });
     if (!j.ok) updMsg(j.error || '폴더를 열지 못했습니다.', 'err');
-    else if (j.path) $('#upd-file-path').textContent = j.path;
+    else if (j.path) setText('#upd-file-path', j.path);
   } catch (e) {
-    updMsg('폴더를 열지 못했습니다 — 서버 연결을 확인하세요.', 'err');
+    updMsg('폴더를 열지 못했습니다 — ' + (e.message || '서버 연결을 확인하세요.'), 'err');
   }
 }
 
-async function openUpdate() {
-  closeDrawer();
-  $('#upd').hidden = false;
-  $('#upd-cur').textContent = 'v' + (S.data?.version || '');
-  $('#upd-notes').hidden = true;
-  $('#upd-notes').textContent = '';
-  $('#upd-bar').hidden = true;
-  $('#upd-apply').hidden = true;
-  $('#upd-apply').disabled = false;
-  $('#upd-download').disabled = false;
-  showUpdFile('', false);
-  $('#upd-ro').hidden = !S.readOnly;
+async function loadUpdateInfo() {
   try {
-    const j = await (await fetch('/api/update/info', { cache: 'no-store' })).json();
-    $('#upd-kind').textContent = updKindLabel(j.context);
+    const j = await fetchJsonTimeout('/api/update/info');
+    setText('#upd-kind', updKindLabel(j.context));
     if (j.context && !j.context.supported && j.context.reason) {
-      $('#upd-sub').textContent = j.context.reason;
+      setText('#upd-sub', j.context.reason);
     }
-  } catch (e) { }
-  await refreshUpdateStatus();
-  if (!U.status || ['idle', 'error', 'checking'].includes(U.status.state)) checkUpdate();
-  else renderUpdateStatus(U.status);
+  } catch (e) {
+    // 종류 표시만 실패한 경우다. 실제 버전 확인 결과/실패 이유는 checkUpdate가 보여 준다.
+    setText('#upd-kind', '설치 종류 확인 실패');
+  }
+}
+
+function openUpdate() {
+  safeRun('메뉴 닫기', () => closeDrawer());
+  const box = setHidden('#upd', false);
+  if (!box) return;
+  setText('#upd-cur', 'v' + (S.data?.version || ''));
+  setHidden('#upd-notes', true);
+  setText('#upd-notes', '');
+  setHidden('#upd-bar', true);
+  setHidden('#upd-apply', true);
+  setHidden('#upd-download', true);
+  setDisabled('#upd-apply', false);
+  setDisabled('#upd-download', false);
+  showUpdFile('', false);
+  setHidden('#upd-ro', !S.readOnly);
+  // 서버 응답을 기다리기 전에 먼저 반응을 보여 준다. 정보/상태 조회가 늦어도
+  // 버전 확인은 바로 시작하고, 실패하면 이유를 이 창에 남긴다.
+  updMsg('최신 버전을 확인하는 중…');
+  void loadUpdateInfo();
+  void refreshUpdateStatus();
+  if (U.status && ['downloading', 'ready', 'applying'].includes(U.status.state)) {
+    renderUpdateStatus(U.status);
+  } else {
+    void checkUpdate();
+  }
 }
 
 function closeUpdate() {
-  $('#upd').hidden = true;
+  setHidden('#upd', true);
   stopUpdPoll();
 }
 
 async function checkUpdate() {
-  if (U.checking) return;
-  U.checking = true;
-  $('#upd-check').disabled = true;
+  // 이미 확인 중이어도 눌렀다는 반응은 바로 보여 준다.
   updMsg('최신 버전을 확인하는 중…');
+  if (U.checking) return;
+  if (U.status && ['downloading', 'ready', 'applying'].includes(U.status.state)) {
+    renderUpdateStatus(U.status);
+    return;
+  }
+  U.checking = true;
+  setDisabled('#upd-check', true);
   try {
-    const j = await (await fetch('/api/update/check', { cache: 'no-store' })).json();
+    // 서버의 GitHub 조회 제한은 8초, 화면은 10초에서 반드시 결과를 보여 준다.
+    const j = await fetchJsonTimeout('/api/update/check', {}, 10000);
     U.info = j;
-    renderUpdateInfo(j);
+    if (U.status && ['downloading', 'ready', 'applying'].includes(U.status.state)) {
+      renderUpdateStatus(U.status);
+    } else {
+      renderUpdateInfo(j);
+    }
   } catch (e) {
-    updMsg('확인하지 못했습니다 — 서버 연결을 확인하세요.', 'err');
+    updMsg('확인하지 못했습니다 — ' + (e.message || '서버 연결을 확인하세요.'), 'err');
   } finally {
     U.checking = false;
-    $('#upd-check').disabled = false;
+    setDisabled('#upd-check', false);
   }
 }
 
-function renderUpdateInfo(j) {
-  $('#upd-cur').textContent = 'v' + (j.current || '');
+function renderUpdateInfo(raw) {
+  const j = incidentObject(raw);
+  const current = incidentText(j.current, '', 50);
+  const latest = incidentText(j.latest, '', 50);
+  setText('#upd-cur', current ? 'v' + current : '');
   if (!j.ok) {
-    updMsg(j.error || '최신 버전을 확인하지 못했습니다.', 'err');
+    setHidden('#upd-download', true);
+    updMsg('확인하지 못했습니다 — ' + incidentText(j.error, '최신 버전을 확인하지 못했습니다. 네트워크 연결을 확인한 뒤 다시 눌러 주세요.'), 'err');
     return;
   }
-  $('#upd-latest').textContent = 'v' + j.latest;
-  $('#upd-date').textContent = (j.published || '').slice(0, 10);
-  if (j.page) $('#upd-release').href = j.page;
+  setText('#upd-latest', latest ? 'v' + latest : '');
+  setText('#upd-date', incidentText(j.published, '', 50).slice(0, 10));
+  const release = $('#upd-release');
+  const page = incidentText(j.page, '', 1000);
+  if (page && release) release.href = page;
   const notes = $('#upd-notes');
-  if (j.notes) { notes.hidden = false; notes.textContent = j.notes; }
+  const notesText = incidentText(j.notes, '', 8000);
+  if (notes) {
+    notes.hidden = !notesText;
+    notes.textContent = notesText;
+  }
   if (j.has_update) {
-    const a = j.asset || {};
-    const size = a.size ? ` · ${(a.size / 1048576).toFixed(1)}MB` : '';
-    updMsg(`새 버전 v${j.latest} 이 있습니다.` + (a.name ? `\n받을 파일: ${a.name} (${j.install_kind === 'portable' ? '포터블' : (j.install_kind === 'bundle' ? 'macOS' : '설치형')}${size})` : ''), 'ok');
-    $('#upd-download').hidden = !a.url;
+    const a = incidentObject(j.asset);
+    const assetName = incidentText(a.name, '', 300);
+    const assetUrl = incidentText(a.url, '', 1000);
+    const assetSize = Math.max(0, incidentNumber(a.size, 0));
+    const size = assetSize ? ` · ${(assetSize / 1048576).toFixed(1)}MB` : '';
+    const assetError = incidentText(j.error, '', 500);
+    updMsg(`새 버전 v${latest} 이 있습니다.` +
+      (assetName ? `\n받을 파일: ${assetName} (${j.install_kind === 'portable' ? '포터블' : (j.install_kind === 'bundle' ? 'macOS' : '설치형')}${size})` : '') +
+      (!assetUrl && assetError ? `\n${assetError}` : ''), assetUrl ? 'ok' : 'err');
+    setHidden('#upd-download', !assetUrl);
   } else {
-    updMsg(`최신 버전입니다 (v${j.current}).`);
-    $('#upd-download').hidden = true;
+    updMsg(`최신 버전입니다 (v${current}).`);
+    setHidden('#upd-download', true);
   }
 }
 
@@ -3343,47 +3687,55 @@ async function downloadUpdate() {
 }
 
 async function refreshUpdateStatus() {
+  if (U.statusChecking) return;
+  U.statusChecking = true;
   try {
-    const j = await (await fetch('/api/update/status', { cache: 'no-store' })).json();
-    U.status = j;
-    renderUpdateStatus(j);
-  } catch (e) { }
+    const j = await fetchJsonTimeout('/api/update/status', {}, 5000);
+    U.status = incidentObject(j);
+    safeRun('업데이트 상태 표시', () => renderUpdateStatus(U.status));
+  } catch (e) {
+    // 상태 조회 실패는 버전 확인 결과를 덮지 않는다. 다음 주기에 다시 본다.
+  } finally {
+    U.statusChecking = false;
+  }
 }
 
-function renderUpdateStatus(j) {
+function renderUpdateStatus(raw) {
+  const j = incidentObject(raw);
   const bar = $('#upd-bar'), fill = $('#upd-progress'), pct = $('#upd-pct');
-  if (!j) return;
+  if (!Object.keys(j).length) return;
   if (j.state === 'downloading') {
-    bar.hidden = false;
-    const p = Math.max(0, Math.min(100, j.progress || 0));
-    fill.style.width = p + '%';
-    pct.textContent = `${p.toFixed(0)}%` + (j.total ? ` · ${j.received_text}/${j.total_text}` : '');
-    updMsg(j.message || '내려받는 중…');
-    $('#upd-download').hidden = false;
-    $('#upd-download').disabled = true;
+    if (bar) bar.hidden = false;
+    const p = Math.max(0, Math.min(100, incidentNumber(j.progress, 0)));
+    if (fill) fill.style.width = p + '%';
+    if (pct) pct.textContent = `${p.toFixed(0)}%` + (j.total ? ` · ${incidentText(j.received_text)} / ${incidentText(j.total_text)}` : '');
+    updMsg(incidentText(j.message, '내려받는 중…'));
+    setHidden('#upd-download', false);
+    setDisabled('#upd-download', true);
     startUpdPoll();
   } else if (j.state === 'ready') {
     stopUpdPoll();
-    bar.hidden = false; fill.style.width = '100%';
-    pct.textContent = '100% · ' + (j.verified || '확인');
-    updMsg(j.message || '내려받기 완료 — [적용하고 재시작]을 누르세요.', 'ok');
-    showUpdFile(j.downloaded, true);
-    $('#upd-download').hidden = true;
-    $('#upd-download').disabled = false;
-    $('#upd-apply').hidden = false;
+    if (bar) bar.hidden = false;
+    if (fill) fill.style.width = '100%';
+    if (pct) pct.textContent = '100% · ' + incidentText(j.verified, '확인');
+    updMsg(incidentText(j.message, '내려받기 완료 — [적용하고 재시작]을 누르세요.'), 'ok');
+    showUpdFile(incidentText(j.downloaded, '', 1000), true);
+    setHidden('#upd-download', true);
+    setDisabled('#upd-download', false);
+    setHidden('#upd-apply', false);
   } else if (j.state === 'applying') {
     stopUpdPoll();
-    updMsg(j.message || '앱을 닫고 새 버전으로 다시 엽니다…', 'ok');
-    showUpdFile(j.downloaded, true);
-    $('#upd-apply').disabled = true;
+    updMsg(incidentText(j.message, '앱을 닫고 새 버전으로 다시 엽니다…'), 'ok');
+    showUpdFile(incidentText(j.downloaded, '', 1000), true);
+    setDisabled('#upd-apply', true);
   } else if (j.state === 'error') {
     stopUpdPoll();
-    bar.hidden = true;
-    updMsg(j.error || j.message || '오류가 발생했습니다.', 'err');
+    if (bar) bar.hidden = true;
+    updMsg(incidentText(j.error, incidentText(j.message, '오류가 발생했습니다.')), 'err');
     // 적용이 실패해도 다시 내려받지 않고 받아 둔 파일을 찾아갈 수 있게 경로를 남긴다.
-    showUpdFile(j.downloaded, true);
-    $('#upd-download').disabled = false;
-    $('#upd-download').hidden = false;
+    showUpdFile(incidentText(j.downloaded, '', 1000), true);
+    setDisabled('#upd-download', false);
+    setHidden('#upd-download', false);
   }
 }
 
@@ -3489,8 +3841,105 @@ function clock() {
   $('#today').textContent = `${d.getMonth() + 1}-${p(d.getDate())} ${'일월화수목금토'[d.getDay()]}요일`;
 }
 
+
+/* 전체화면(v1.1.10): 멀티뷰어를 큰 화면에 띄울 때 쓴다. 다시 누르거나
+   ESC를 누르면 브라우저가 원래 크기로 돌리고, 버튼 글자도 함께 맞춘다. */
+function syncFullscreenButton() {
+  const b = $('#btn-fullscreen');
+  if (!b) return;
+  const root = document.documentElement;
+  const supported = !!(root && (root.requestFullscreen || root.webkitRequestFullscreen) &&
+    (document.exitFullscreen || document.webkitExitFullscreen));
+  const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  b.disabled = !supported;
+  b.textContent = supported ? (on ? '전체화면 끄기' : '전체화면') : '전체화면 불가';
+  b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  b.title = supported
+    ? (on ? '전체화면을 끄고 원래 크기로 돌아옵니다 — ESC도 됩니다'
+          : '화면 전체로 크게 봅니다 — 다시 누르거나 ESC를 누르면 원래대로 돌아옵니다')
+    : '이 창에서는 전체화면을 지원하지 않습니다';
+}
+async function toggleFullscreen() {
+  const root = document.documentElement;
+  try {
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) await exit.call(document);
+    } else {
+      const request = root && (root.requestFullscreen || root.webkitRequestFullscreen);
+      if (request) await request.call(root);
+    }
+  } catch (e) {
+    console.error('전체화면 전환 실패:', e);
+  } finally {
+    syncFullscreenButton();
+  }
+}
+
+/* 핵심 버튼은 설정·상태를 받아오기 전, 다른 시작 코드보다 먼저 연결한다.
+   그래야 서버 응답이 늦거나 화면 일부가 없어도 메뉴를 닫고 업데이트를 확인할 수 있다. */
+let criticalControlsBound = false;
+function bindCriticalControls() {
+  if (criticalControlsBound) return;
+  criticalControlsBound = true;
+
+  safeBind('#btn-fault', () => openDrawer('fault'));
+  safeBind('#btn-history', () => openDrawer('history'));
+  safeBind('#btn-settings', () => openDrawer('settings'));
+  $$('#menubar [data-panel]').forEach(b =>
+    safeBind(b, () => openDrawer(b.dataset.panel)));
+
+  safeBind('#drawer-close', () => closeDrawer());
+  safeBind('#btn-menu-off', () => closeDrawer());
+  safeBind('#scrim', () => closeDrawer());
+  syncMenuOffButton();
+
+  // 바깥쪽 클릭으로 닫기 — 캡처 단계에서 잡아야 채널 카드 버튼처럼
+  // stopPropagation 하는 곳을 눌러도 닫힌다. 드로어 안쪽과 여는 버튼은 제외한다.
+  document.addEventListener('click', e => {
+    if (!S.drawer || !e.target || typeof e.target.closest !== 'function') return;
+    if (e.target.closest('#drawer')) return;
+    // 확대·업데이트 등 모달 안 클릭은 모달이 맡는다. 메뉴 바깥클릭 처리가
+    // 캡처 단계에서 가로채 닫기 버튼 동작과 겹치지 않게 한다.
+    if (e.target.closest('#modal, #upd, #addsrc, #tgwin')) return;
+    if (e.target.closest('#menubar [data-panel], #btn-menu-off, #btn-settings, #btn-history, #btn-fault')) return;
+    closeDrawer();
+  }, true);
+
+  safeBind('#btn-update', () => openUpdate());
+  safeBind('#btn-fullscreen', () => { void toggleFullscreen(); });
+  safeBind(document, syncFullscreenButton, 'fullscreenchange');
+  safeBind(document, syncFullscreenButton, 'webkitfullscreenchange');
+  syncFullscreenButton();
+  safeBind('#upd-close', () => closeUpdate());
+  safeBind('#upd-check', () => { void checkUpdate(); });
+  safeBind('#upd', e => { if (e.target.id === 'upd') closeUpdate(); });
+  safeBind('#modal-close', () => closeModal());
+  safeBind('#modal', e => { if (e.target.id === 'modal') closeModal(); });
+  safeBind('#audio-toggle', () => toggleAudio());
+  safeBind('#audio-vol', () => syncAudioVolume(true), 'input');
+  syncAudioVolume(false);
+  audioUI();
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    // 계통도 연결/선택 취소가 먼저인 상황은 기존 단축키 처리에 맡긴다.
+    if (DG.editing && (DG.connect || DG.selNode || DG.selEdge >= 0)) return;
+    // ESC는 맨 위 창 하나만 닫는다. 확대 화면과 메뉴가 겹쳐 있어도
+    // 확대 화면부터 닫히고, 메뉴는 다음 ESC에서 닫힌다.
+    const modal = $('#modal'), upd = $('#upd'), addsrc = $('#addsrc'), tgwin = $('#tgwin');
+    if (modal && !modal.hidden) { safeRun('확대 화면 닫기', closeModal); return; }
+    if (upd && !upd.hidden) { safeRun('업데이트 창 닫기', closeUpdate); return; }
+    if (addsrc && !addsrc.hidden) { safeRun('소스 추가 창 닫기', closeAddSource); return; }
+    if (tgwin && !tgwin.hidden) { safeRun('텔레그램 창 닫기', closeTelegram); return; }
+    safeRun('메뉴 닫기', () => closeDrawer());
+  });
+}
+
 async function boot() {
-  clock(); setInterval(clock, 1000);
+  bindCriticalControls();
+  safeRun('시계 표시', clock);
+  setInterval(() => safeRun('시계 표시', clock), 1000);
   try {
     const l = localStorage.getItem('sdi.layout');
     if (LAYOUT_KEYS.includes(l)) S.layout = l;        // 레이아웃 선택은 이 기기에 기억
@@ -3510,9 +3959,6 @@ async function boot() {
     const btn = e.target.closest('.tab');      // 아이콘·글자를 눌러도 전환되도록
     if (btn && btn.dataset.view) setView(btn.dataset.view);
   };
-  $('#btn-fault').onclick = () => openDrawer('fault');
-  $('#btn-history').onclick = () => openDrawer('history');
-  $('#btn-settings').onclick = () => openDrawer('settings');
   $('#btn-add-source').onclick = openAddSource;
   $('#btn-telegram').onclick = openTelegram;
   $('#demo-all').onclick = () => {
@@ -3533,8 +3979,6 @@ async function boot() {
   syncAddSourceKind();
   const ls = $('#layout-select');
   if (ls) ls.onchange = () => setLayout(ls.value);
-  // 상단 메뉴바 — [☰]는 접기/펴기, 나머지 버튼은 드로어 패널을 연다
-  $$('#menubar [data-panel]').forEach(b => b.onclick = () => openDrawer(b.dataset.panel));
   // v1.1.6 — 프로그램 모드 토글(상단 메뉴) — 광고 시간 오알람 방지 스위치
   const pmBtn = $('#btn-program-mode');
   if (pmBtn) pmBtn.onclick = async () => {
@@ -3581,39 +4025,7 @@ async function boot() {
   $('#as-cancel').onclick = closeAddSource;
   $('#as-go').onclick = submitAddSource;
   $('#addsrc').onclick = e => { if (e.target.id === 'addsrc') closeAddSource(); };
-  $('#audio-toggle').onclick = () => { if (Z.on) audioStop(false); else audioStart(); };
-  const vol = $('#audio-vol');
-  try {
-    const savedVol = localStorage.getItem('sdi.vol');
-    if (savedVol != null) { vol.value = savedVol; Z.vol = Number(savedVol) / 100; }
-  } catch (e) { }
-  $('#audio-vol-tx').textContent = vol.value + '%';
-  vol.oninput = () => {
-    Z.vol = Number(vol.value) / 100;
-    $('#audio-vol-tx').textContent = vol.value + '%';
-    if (Z.gain) Z.gain.gain.value = Z.vol;
-    try { localStorage.setItem('sdi.vol', vol.value); } catch (e) { }
-  };
-  $('#drawer-close').onclick = closeDrawer;
-  $('#btn-menu-off').onclick = closeDrawer;
-  syncMenuOffButton();
-  $('#scrim').onclick = closeDrawer;
-  // 바깥쪽 클릭으로 닫기 — 상단 메뉴 모드는 scrim이 없어 문서 클릭으로 잡는다.
-  // 캡처 단계에서 잡아야 채널 카드 버튼처럼 stopPropagation 하는 곳을 눌러도 닫힌다.
-  // 드로어 안쪽과 여는 버튼(상단 메뉴·도구 버튼)은 제외한다(토글은 openDrawer가 맡음).
-  document.addEventListener('click', e => {
-    if (!S.drawer) return;
-    if (e.target.closest('#drawer')) return;
-    if (e.target.closest('#menubar [data-panel], #btn-menu-off, #btn-settings, #btn-history, #btn-fault')) return;
-    closeDrawer();
-  }, true);
-  $('#modal-close').onclick = closeModal;
-  $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
-  $('#btn-update').onclick = openUpdate;
   $('#btn-quit').onclick = quitApp;
-  $('#upd-close').onclick = closeUpdate;
-  $('#upd').onclick = e => { if (e.target.id === 'upd') closeUpdate(); };
-  $('#upd-check').onclick = checkUpdate;
   $('#upd-download').onclick = downloadUpdate;
   $('#upd-apply').onclick = applyUpdate;
   $('#upd-open').onclick = openUpdFolder;
@@ -3630,12 +4042,11 @@ async function boot() {
     }
     setTimeout(() => { btn.textContent = '명령 복사'; }, 1800);
   };
-  $$('.dtab').forEach(b => b.onclick = () => switchPanel(b.dataset.panel));
+  $$('.dtab').forEach(b => b.onclick = () => safeRun('메뉴 화면 전환', () => switchPanel(b.dataset.panel)));
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && DG.editing && (DG.connect || DG.selNode || DG.selEdge >= 0)) {
       cancelPick(); return;
     }
-    if (e.key === 'Escape') { closeModal(); closeDrawer(); closeUpdate(); closeAddSource(); closeTelegram(); }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (DG.editing && (e.ctrlKey || e.metaKey)) {   // 계통도 편집 단축키
       const k = e.key.toLowerCase();
@@ -3656,4 +4067,4 @@ async function boot() {
   setView(qv === 'diagram' || qv === 'multiview' ? qv : (saved === 'diagram' ? 'diagram' : 'multiview'));
 }
 
-boot();
+boot().catch(e => console.error('화면 시작 실패:', e));

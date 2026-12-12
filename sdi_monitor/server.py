@@ -34,6 +34,34 @@ from .updater import PAGE_LATEST, UpdateManager
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# 업데이트 뒤 브라우저/pywebview가 옛 화면 파일을 재사용하면 새 HTML과 옛 JS가
+# 어긋나 메뉴·업데이트 버튼 핸들러가 죽을 수 있다. 화면 파일은 저장하지 않게 하고,
+# index가 가리키는 JS/CSS 주소에는 현재 버전을 붙여 버전이 바뀔 때 새로 받게 한다.
+_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+_STATIC_ASSET_RE = re.compile(r"(/static/[^\"'\s<>]+\.(?:js|css))(?:\?[^\"'\s<>]*)?")
+_VERSION_PILL_RE = re.compile(
+    r"(<span class=\"ver-pill\" id=\"app-ver\"[^>]*>)v[^<]+(</span>)"
+)
+
+
+class _NoCacheStaticFiles(StaticFiles):
+    """화면 정적 파일을 브라우저 캐시에 남기지 않는다."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.update(_NO_CACHE_HEADERS)
+        return response
+
+
+def _render_index_html(text: str) -> str:
+    """index의 JS/CSS 주소와 버전 표시에 현재 앱 버전을 자동으로 끼워 넣는다."""
+    text = _STATIC_ASSET_RE.sub(rf"\1?v={VERSION}", text)
+    return _VERSION_PILL_RE.sub(rf"\1v{VERSION}\2", text)
+
 
 def _is_local(request: Request | WebSocket) -> bool:
     """조정실 PC에서 연 화면인지. 같은 PC를 LAN 주소로 열어도 로컬로 본다."""
@@ -101,7 +129,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     app.state.updates = updates
 
     if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount("/static", _NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def ensure_channel(ch: int) -> None:
         if not config.has_channel(ch):
@@ -158,8 +186,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     def index() -> HTMLResponse:
         p = STATIC_DIR / "index.html"
         if not p.exists():
-            return HTMLResponse("<h1>static/index.html 없음</h1>", status_code=500)
-        return HTMLResponse(p.read_text(encoding="utf-8"))
+            return HTMLResponse("<h1>static/index.html 없음</h1>", status_code=500,
+                                headers=_NO_CACHE_HEADERS)
+        return HTMLResponse(_render_index_html(p.read_text(encoding="utf-8")),
+                            headers=_NO_CACHE_HEADERS)
 
     # ---------- 상태 ----------
     @app.get("/api/health")
@@ -1048,6 +1078,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         q = w.audio_hub.subscribe()
         try:
             await ws.send_json({"type": "info", "ch": ch,
+                                "available": bool(getattr(w, "audio_available", False)),
                                 "sample_rate": w.audio_hub.sample_rate,
                                 "channels": w.audio_hub.channels, "format": "s16le"})
             while True:
