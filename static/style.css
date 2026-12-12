@@ -53,9 +53,12 @@ b{font-weight:700}
 .tab.on .tab-ic{opacity:1;color:#5fe0ff}
 .tab.on .tab-tx small{color:#8fd4e8}
 .tab:focus-visible{outline:2px solid #5fe0ff;outline-offset:1px}
-.summary{display:flex;gap:12px;font-size:13px;color:#b6c6d4;margin-left:auto;white-space:nowrap;flex:0 0 auto}
-.summary .s{display:flex;align-items:baseline;gap:4px}
-.summary .s b{font-family:var(--mono);font-size:15px}
+.summary{display:flex;gap:8px;font-size:16px;font-weight:700;color:#d7e5f0;margin-left:auto;white-space:nowrap;flex:0 0 auto}
+.summary .s{display:flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;border:1px solid var(--line2);background:#141d27}
+.summary .s b{font-family:var(--mono);font-size:22px;line-height:1}
+.summary .ok{color:#8cf0b8;border-color:#1e5c3a;background:#0d2417}
+.summary .warn{color:#ffd27a;border-color:#6a5210;background:#2a2008}
+.summary .fault{color:#ffb9ba;border-color:#7a2428;background:#2c1013}
 .summary .ok b{color:var(--ok)} .summary .warn b{color:var(--warn)} .summary .fault b{color:var(--fault)}
 .clock{display:flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1.2;
   font-family:var(--mono);min-width:104px;flex:0 0 auto}
@@ -143,8 +146,8 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   font-size:13px;line-height:1.22;
 }
 .badge{
-  background:var(--st,#2a3540);color:#04121a;font-weight:800;font-size:12px;letter-spacing:.3px;
-  padding:1px 6px;border-radius:3px;font-family:var(--mono);
+  background:var(--st,#2a3540);color:#04121a;font-weight:800;font-size:14px;letter-spacing:.3px;
+  padding:2px 8px;border-radius:4px;font-family:var(--mono);
 }
 .cell-head .title{font-weight:700;color:#f2f7fc;text-shadow:0 1px 3px #000;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cell-head .role{font-size:10.5px;color:#0a1418;background:#8fa4b6;border-radius:2px;padding:0 5px;margin-left:auto;flex:0 0 auto}
@@ -154,10 +157,10 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
   padding:14px 7px 5px;background:linear-gradient(0deg,rgba(0,0,0,.85),rgba(0,0,0,0));font-size:12.5px;
 }
 .tc{font-family:var(--mono);color:#ffe066;letter-spacing:.2px}
-.st-text{font-weight:700;color:var(--st)}
+.st-text{font-weight:800;font-size:16px;color:var(--st);text-shadow:0 1px 3px #000}
 .wm{
   position:absolute;z-index:2;left:50%;top:50%;transform:translate(-50%,-50%);
-  font-size:clamp(14px,1.4vw,21px);font-weight:800;letter-spacing:2px;color:#fff;
+  font-size:clamp(18px,1.9vw,28px);font-weight:800;letter-spacing:2px;color:#fff;
   background:rgba(120,10,14,.78);border:1px solid #ff6b6d;padding:5px 13px;border-radius:3px;
   text-shadow:0 1px 4px #000;white-space:nowrap;
 }
@@ -175,7 +178,7 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .vu-track{flex:1;height:6px;background:#28394a;border-radius:1px;overflow:hidden}
 .vu-fill{height:100%;width:0;background:linear-gradient(90deg,#2bb56b,#3ddc84 65%,#ffc53d 88%,#ff4d4f)}
 .db{font-family:var(--mono);color:#c8d6e3;font-size:11.5px;min-width:64px;text-align:right;white-space:nowrap}
-.i-issue{font-size:12.5px;color:#93a4b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.i-issue{font-size:14px;color:#a9bccb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .i-issue.bad{color:#ff9a9b;font-weight:700}
 .i-issue.amber{color:#ffd27a}
 .i-tl{display:flex;align-items:center;gap:7px}
@@ -314,7 +317,7 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .banner.ok{background:linear-gradient(180deg,#08110d,#070c09);border-top-color:#173325}
 .banner.fault{background:linear-gradient(180deg,#170a0b,#0d0708);border-top-color:#4a1618}
 .banner.warn{background:linear-gradient(180deg,#151006,#0c0905);border-top-color:#463612}
-.b-grade{font-weight:800;font-size:11px;padding:3px 8px;border-radius:3px;background:#1e4630;color:#8cf0b8;flex:0 0 auto}
+.b-grade{font-weight:800;font-size:16px;padding:6px 14px;border-radius:6px;background:#1e4630;color:#8cf0b8;flex:0 0 auto}
 .banner.fault .b-grade{background:#5c1417;color:#ffb9ba}
 .banner.warn .b-grade{background:#4a3710;color:#ffd98a}
 .b-text{flex:1;min-width:0;color:#dfe9f2;line-height:1.5;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -322,6 +325,7 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .b-text .act{color:#9fb0bf}
 .b-right{display:flex;align-items:center;gap:10px;flex:0 0 auto}
 .b-time{font-family:var(--mono);font-size:10px;color:var(--dim)}
+.maker{font-size:11px;color:#93a8bc;white-space:nowrap}
 
 /* ---------- 드로어 ---------- */
 #scrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}
@@ -914,6 +918,18 @@ body.rules-wide .drawer{width:auto}
 /* 오른쪽 메뉴 모드 — 예전 방식(오른쪽에서 밀고 들어오기).
    메뉴바는 숨기되, 드로어가 열리면 [메뉴 끄기] 버튼만 드로어 왼쪽에 띄운다. */
 body.menu-right .menubar{display:none}
+/* [메뉴] 열기 버튼 — 상단 메뉴 모드에서는 메뉴바가 이미 있어 숨기고,
+   오른쪽 메뉴 모드(메뉴바 숨김)에서만 보여 드로어를 열 수 있게 한다(v1.1.14) */
+#btn-menu-open{display:none}
+body.menu-right #btn-menu-open{display:inline-flex}
+/* 설정은 우측 상단에만 — 오른쪽 메뉴 모드에서는 드로어 탭에 설정이 있어 숨긴다 */
+body.menu-right #btn-settings{display:none}
+/* 알람 켜기/끄기 — 상단 바에서 크고 또렷하게(v1.1.14) */
+.btn.alarm-toggle{font-size:16px;font-weight:800;padding:8px 18px;min-height:38px;border-radius:8px}
+.btn.alarm-toggle.on{color:#8cf0b8;background:#0d2b1a;border-color:#2f9e5f;box-shadow:inset 0 0 0 1px #2f9e5f}
+.btn.alarm-toggle.on:hover{background:#123a22;color:#b9f2c8}
+.btn.alarm-toggle.off{color:#ffb9ba;background:#2c1013;border-color:#8a3036;box-shadow:inset 0 0 0 1px #8a3036}
+.btn.alarm-toggle.off:hover{background:#3a1418;color:#ffd7d8}
 body.menu-right.drawer-open .menubar{display:flex;position:fixed;top:8px;
   right:min(452px,94vw);z-index:35;height:auto;padding:0;background:transparent;
   border-bottom:0;overflow:visible}
@@ -951,7 +967,7 @@ body.menu-right.rules-wide .drawer{width:620px}
 .alarm-card .ac-badge{font-family:var(--mono);font-size:11px;font-weight:700;color:#8fd0e8}
 .alarm-card .ac-title{font-size:13px;font-weight:700;flex:1;min-width:0;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.alarm-card .ac-grade{font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:3px;
+.alarm-card .ac-grade{font-size:13px;font-weight:800;padding:3px 9px;border-radius:4px;
   background:#4a3710;color:#ffd98a}
 .alarm-card.g1 .ac-grade{background:#5c1417;color:#ffb9ba}
 .alarm-card .ac-label{font-size:12px;color:#c3d2de;line-height:1.4}

@@ -682,6 +682,10 @@ class MonitorEngine:
     def _notify_start(self, inc: dict) -> None:
         if not isinstance(inc, dict):
             return
+        # 알람 꺼짐 — 텔레그램만 보내지 않는다. 판정·클립 저장은 그대로다.
+        if hasattr(self.config, "alarm_on") and not self.config.alarm_on():
+            inc["notified"] = "알람 꺼짐"
+            return
         safe = _normalize_incident(inc)
         if not self._alarm_allowed(safe) or not self._grade_allowed(safe["grade"]):
             inc["notified"] = "filtered"
@@ -701,7 +705,7 @@ class MonitorEngine:
         self._request_save()
 
     def _notify_evidence(self, inc: dict) -> None:
-        if not isinstance(inc, dict) or inc.get("notified") in ("filtered", "묶음(중복 억제)"):
+        if not isinstance(inc, dict) or inc.get("notified") in ("filtered", "묶음(중복 억제)", "알람 꺼짐"):
             return
         tg = self.config.settings["telegram"]
         if not tg.get("enabled"):
@@ -872,6 +876,8 @@ class MonitorEngine:
             # v1.1.6 — 로고 프로그램 모드 + EPG(편성표) 소스 상태
             "logo_program_mode": self.config.program_mode()
             if hasattr(self.config, "program_mode") else False,
+            "alarm_on": self.config.alarm_on()
+            if hasattr(self.config, "alarm_on") else True,
             "epg": self.epg_status(),
             "telegram": {"mode": self.notifier.mode(),
                          "min_grade": self.config.settings["telegram"].get("min_grade", 2),
@@ -1041,6 +1047,12 @@ class MonitorEngine:
                 "reference_url": (f"/media/logos/ch{ch}.png"
                                   if w.logo_detector.has_reference() else None),
                 "model": w.logo_detector.model_status()}
+
+    def set_alarm_on(self, on: bool) -> dict:
+        """알람 켜기/끄기 — 끄면 텔레그램·팝업만 멈추고 판정·클립은 계속된다."""
+        state = self.config.set_alarm_on(bool(on))
+        self._log({"event": "alarm_on", "on": state})
+        return {"alarm_on": state}
 
     def set_program_mode(self, on: bool) -> dict:
         """프로그램 모드 켜기/끄기 — "program" 방식 채널의 로고 검사가 함께 바뀐다."""

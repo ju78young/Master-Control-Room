@@ -95,8 +95,8 @@ def test_css_enlarges_top_menu_status_and_clock():
     assert "font-size:14.5px" in css                     # 보기 탭 이름
     assert ".clock #clock{font-size:18px" in css          # HH:MM:SS
     assert ".clock #today{font-size:11.5px" in css        # 날짜·요일
-    assert re.search(r"\.summary\{display:flex;gap:12px;font-size:13px", css)
-    assert re.search(r"\.summary \.s b\{font-family:var\(--mono\);font-size:15px\}", css)
+    assert re.search(r"\.summary\{display:flex;gap:8px;font-size:16px", css)  # v1.1.14 더 크게
+    assert re.search(r"\.summary \.s b\{font-family:var\(--mono\);font-size:22px", css)  # v1.1.14 더 크게
     assert ".btn{\n  font-size:13px" in css
     assert ".btn.add-src{" in css and "font-size:13.5px" in css
 

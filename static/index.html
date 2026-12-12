@@ -59,14 +59,17 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.13</span>
-      <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 <b id="alarm-count" hidden>0</b></button>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.14</span>
+      <button class="btn alarm-toggle on" id="btn-alarm-toggle" type="button" aria-pressed="true" title="알람 켜기/끄기 — 끄면 텔레그램 알림과 알람 팝업이 나가지 않습니다. 장애 판정과 클립 저장은 그대로 계속됩니다">알람 켜짐</button>
+      <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 카드 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
       <button class="btn" id="btn-fullscreen" type="button" aria-pressed="false" title="화면 전체로 크게 봅니다 — 다시 누르거나 ESC를 누르면 원래대로 돌아옵니다">전체화면</button>
-      <button class="btn" id="btn-fault" title="강제 장애 주입">강제 장애</button>
-      <button class="btn" id="btn-history" title="장애 이력">이력</button>
-      <button class="btn" id="btn-settings" title="설정">설정</button>
+      <!-- 메뉴 중복 정리(v1.1.14): 강제 장애·이력은 좌측 메뉴바에만,
+           설정은 우측 상단에만 둔다. [메뉴]는 메뉴 위치가 '오른쪽'일 때만
+           보인다 — 그때는 메뉴바가 숨겨져 드로어를 여는 길이 필요하기 때문이다. -->
+      <button class="btn" id="btn-menu-open" type="button" title="메뉴 열기 — 강제 장애·입력·채널·이력·장애 기준·로고·설정">메뉴</button>
+      <button class="btn" id="btn-settings" title="설정 — 화면·레이아웃·알림">설정</button>
       <button class="btn quit" id="btn-quit" title="프로그램을 완전히 종료합니다 — 앱 창·서버·수신 스레드까지 끝냅니다">프로그램 종료</button>
     </div>
   </header>
@@ -78,10 +81,9 @@
     <button class="mbtn" data-panel="channels" title="채널 — 이름·설명 바꾸기">채널</button>
     <button class="mbtn" data-panel="rules" title="장애 기준 — 항목별 지속 시간·등급·제외">장애 기준</button>
     <button class="mbtn" data-panel="history" title="장애 이력 — 오늘 장애·클립">이력</button>
-    <button class="mbtn" data-panel="settings" title="설정 — 화면·레이아웃·알림">설정</button>
     <button class="mbtn" data-panel="fault" title="강제 장애 — 시험용 신호 끊기">강제 장애</button>
     <button class="mbtn" data-panel="logo" title="로고 — 로고 검출·EPG(편성표) 연동">로고</button>
-    <button class="mbtn prog-mode" id="btn-program-mode" aria-pressed="false" title="프로그램 모드 — 켜면 '프로그램 중' 방식 채널의 로고 검사가 동작합니다. 광고 시간 오알람을 막는 스위치입니다">프로그램 모드: 꺼짐</button>
+    <button class="mbtn prog-mode" id="btn-program-mode" aria-pressed="false" title="로고감지 켜기/끄기 — 켜면 프로그램 시간에만 로고를 검사합니다. 광고 시간에는 꺼 두면 오알람을 막습니다">로고감지: 꺼짐</button>
     <span class="menubar-hint" id="menubar-hint">설정은 상단 메뉴에서 — 레이아웃·듀얼 모니터·알람 위치</span>
     <button class="mbtn menu-off" id="btn-menu-off" type="button" disabled aria-disabled="true" title="열려 있는 메뉴 화면을 닫습니다">메뉴 끄기</button>
   </div>
@@ -197,6 +199,7 @@
     <div class="b-right">
       <button class="btn small" id="btn-clip" hidden>20초 클립 재생</button>
       <span class="b-time" id="b-time"></span>
+      <span class="maker" title="이 프로그램을 만든 사람">제작: Jang Juyoung</span>
     </div>
   </footer>
 </div>

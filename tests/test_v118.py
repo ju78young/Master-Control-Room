@@ -30,8 +30,8 @@ def _html() -> str:
 
 
 def test_current_version():
-    assert VERSION == "1.1.13"
-    assert ">v1.1.13</span>" in _html()
+    assert VERSION == "1.1.14"
+    assert ">v1.1.14</span>" in _html()
 
 
 # ---------------------------------------------------------- 또렷한 닫기 버튼
@@ -75,7 +75,7 @@ def test_outside_click_closes_in_both_modes():
     # 상단 모드(scrim 없음): 문서 클릭 감지, 드로어 안·여는 버튼은 제외
     assert "document.addEventListener('click'" in js
     assert "e.target.closest('#drawer')" in js
-    assert "#menubar [data-panel], #btn-menu-off, #btn-settings, #btn-history, #btn-fault" in js
+    assert "#menubar [data-panel], #btn-menu-off, #btn-menu-open" in js
 
 
 def test_escape_closes_drawer_and_modals():

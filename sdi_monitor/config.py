@@ -24,7 +24,7 @@ from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManag
 from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.13"
+VERSION = "1.1.14"
 
 # 멀티뷰어 레이아웃 템플릿(v1.1.5) — 16채널(4×4)까지만 고려한다.
 #   even-2x4: 4×2 균등(기본) · even-4x4: 4×4 균등
@@ -460,8 +460,10 @@ DEFAULT_SETTINGS = {
     # 사내 IP로 자동 생성한다(고정 주소를 하드코딩하지 않는다 — 아직 정해지지 않음).
     "web": {"host": "0.0.0.0", "port": 8080, "allow_remote_control": False,
             "internal_url": ""},
+    # alarm_on: 알람 켜기/끄기(v1.1.14) — 끄면 텔레그램·팝업만 멈추고
+    # 장애 판정·클립 저장은 그대로 계속된다. settings.json에 저장돼 유지된다.
     "alerts": {"clip_pre": 10.0, "clip_post": 10.0, "dedupe_seconds": 300,
-               "video_fps": 7, "jpeg_quality": 70},
+               "video_fps": 7, "jpeg_quality": 70, "alarm_on": True},
     # v1.1.3 — 감시 화면 화질·부하 모드(low · medium · high). 기본은 저부하(480p/15fps).
     "preview": {"profile": PREVIEW_PROFILE_DEFAULT},
     # v1.1.5 — 화면 표시 설정. 레이아웃·PGM 채널·메뉴 위치·알람창 위치.
@@ -1141,6 +1143,16 @@ class Config:
         self.logo_cfg[int(ch)] = cfg
         self._save_channels()
         return copy.deepcopy(cfg)
+
+    def alarm_on(self) -> bool:
+        """알람 켜짐 여부 — 끄면 텔레그램 알림·알람 팝업만 멈춘다."""
+        return bool((self.settings.get("alerts") or {}).get("alarm_on", True))
+
+    def set_alarm_on(self, on: bool) -> bool:
+        """알람 켜기/끄기 — settings.json에 저장돼 다시 켜도 유지된다."""
+        self.settings.setdefault("alerts", {})["alarm_on"] = bool(on)
+        save_json(self.settings_file, self.settings)
+        return self.alarm_on()
 
     def program_mode(self) -> bool:
         """지금 프로그램 중인지(운영자 표시) — 로고 검사 시간대 방식 "program"이 본다."""

@@ -582,7 +582,19 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         require_control(request)
         return {"ok": True, **engine.download_logo_model()}
 
-    # ---------- 프로그램 모드 (v1.1.6) ----------
+    # ---------- 알람 켜기/끄기 (v1.1.14) ----------
+    @app.get("/api/alarm")
+    def alarm_get() -> dict:
+        return {"ok": True, "alarm_on": config.alarm_on()}
+
+    @app.post("/api/alarm")
+    def alarm_set(request: Request, body: dict | None = None) -> dict:
+        """알람 켜기/끄기 — 끄면 텔레그램·팝업만 멈추고 판정·클립은 계속된다."""
+        require_control(request)
+        on = bool((body or {}).get("on", True))
+        return {"ok": True, **engine.set_alarm_on(on)}
+
+    # ---------- 로고감지 켜기/끄기 (v1.1.6, 옛 이름: 프로그램 모드) ----------
     @app.get("/api/logo/program")
     def program_mode_get() -> dict:
         return {"ok": True, "program_mode": config.program_mode()}

@@ -45,8 +45,8 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_1110():
-    assert VERSION == "1.1.13"
-    assert ">v1.1.13</span>" in _html()
+    assert VERSION == "1.1.14"
+    assert ">v1.1.14</span>" in _html()
 
 
 def test_index_assets_get_current_version_query():

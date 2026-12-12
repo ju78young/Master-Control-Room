@@ -376,11 +376,20 @@ function render() {
   if (S.drawer === 'history') safeRun('이력 화면 표시', renderHistory);
   renderZoom();
   drawLinks();
-  // v1.1.6 — 프로그램 모드 버튼(상단 메뉴) — 지금 켜졌는지 표시만 한다
+  // 로고감지 켜기/끄기 버튼(상단 메뉴) — 지금 켜졌는지 표시만 한다
+  // 알람 켜기/끄기 버튼(상단 바) — 지금 켜졌는지 크게 표시한다
+  S.alarmOn = d.alarm_on !== false;
+  const atb = $('#btn-alarm-toggle');
+  if (atb) {
+    atb.textContent = S.alarmOn ? '알람 켜짐' : '알람 꺼짐';
+    atb.classList.toggle('on', S.alarmOn);
+    atb.classList.toggle('off', !S.alarmOn);
+    atb.setAttribute('aria-pressed', S.alarmOn ? 'true' : 'false');
+  }
   const pm = $('#btn-program-mode');
   if (pm) {
     const on = !!d.logo_program_mode;
-    pm.textContent = on ? '프로그램 모드: 켜짐' : '프로그램 모드: 꺼짐';
+    pm.textContent = on ? '로고감지: 켜짐' : '로고감지: 꺼짐';
     pm.classList.toggle('on', on);
     pm.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
@@ -640,7 +649,7 @@ function renderAlarmDock() {
   }
   // 1등급이 새로 생기면 독을 자동으로 연다
   for (const inc of act) {
-    if (inc.grade === 1 && !_seenAlarmIds.has(inc.id)) S.alarmOpen = true;
+    if (inc.grade === 1 && !_seenAlarmIds.has(inc.id) && S.alarmOn !== false) S.alarmOpen = true;
     _seenAlarmIds.add(inc.id);
   }
   const show = S.alarmOpen && S.view === 'multiview';
@@ -1418,6 +1427,7 @@ function closeDrawer(keepScrim) {
 }
 function switchPanel(p) {
   S.drawer = p;
+  S.lastPanel = p;
   syncMenuOffButton();
   // 장애 기준 표는 칸이 많아 드로어를 넓게 연다(폰에서는 그대로 전체 폭).
   document.body.classList.toggle('rules-wide', p === 'rules');
@@ -1792,11 +1802,11 @@ async function resetRules() {
 
 /* ---------------- 로고 검출 (v1.1.6) ----------------
    로고는 프로그램 시간에만 화면에 나옵니다. 광고 시간에 로고가 없다고
-   장애로 잡으면 오알람이 나므로, 검사 시간대·프로그램 모드·EPG(편성표)로
+   장애로 잡으면 오알람이 나므로, 검사 시간대·로고감지 스위치·EPG(편성표)로
    "지금 프로그램 중인지"를 보고 그때만 로고 검사를 합니다.
    로고 없음은 기본 2등급(경고) — 1등급은 [장애 기준]에서 따로 올립니다. */
 const LOGO_MODE_LABEL = { off: '검사 안 함', check: '검사 중', warn: '경고만' };
-const LOGO_SCHED_LABEL = { always: '항상 검사', windows: '시간대 지정', program: '프로그램 모드', epg: 'EPG(편성표)' };
+const LOGO_SCHED_LABEL = { always: '항상 검사', windows: '시간대 지정', program: '로고감지 켜짐일 때만', epg: 'EPG(편성표)' };
 const LOGO_DAYS = ['월', '화', '수', '목', '금', '토', '일'];
 
 function logoWindowsText(wins) {
@@ -1909,13 +1919,13 @@ async function renderLogoPanel() {
   box.innerHTML = `
     <h4>로고 검출 <span class="rsum-cap">프로그램 시간에만 검사 — 광고 시간 오알람 방지</span></h4>
     <p class="note">로고는 <b>프로그램이 나갈 때만</b> 화면에 나옵니다. 광고 시간에는 로고가 없어도
-      장애가 아니므로, 검사 시간대·프로그램 모드·EPG(편성표)로 <b>지금 프로그램 중일 때만</b> 검사합니다.
+      장애가 아니므로, 검사 시간대·로고감지 스위치·EPG(편성표)로 <b>지금 프로그램 중일 때만</b> 검사합니다.
       로고가 정한 시간(기본 10초) 안 보이면 <b>기본 2등급</b> 장애로 잡고, 알림·클립 저장 흐름을 그대로 탑니다.
       1등급으로 올리려면 [장애 기준] 탭에서 등급을 바꾸세요.</p>
 
     <div class="logo-pm ${pmOn ? 'on' : ''}">
-      <b>프로그램 모드 ${pmOn ? '켜짐' : '꺼짐'}</b>
-      <span>켜면 ‘프로그램 모드’ 방식 채널의 로고 검사가 동작합니다. 광고·정파 시간에는 꺼 두세요.</span>
+      <b>로고감지 ${pmOn ? '켜짐' : '꺼짐'}</b>
+      <span>켜면 프로그램 시간에만 로고를 검사합니다. 광고·정파 시간에는 꺼 두세요.</span>
       <button class="btn small" id="logo-pm-toggle">${pmOn ? '끄기' : '켜기'}</button>
     </div>
 
@@ -3842,8 +3852,8 @@ function openDiagramWindow() {
 }
 function applyRole() {
   $('#ro-pill').hidden = !S.readOnly;
-  $('#btn-fault').hidden = S.readOnly;
-  $('#btn-settings').hidden = S.readOnly;
+  const bs = $('#btn-settings'); if (bs) bs.hidden = S.readOnly;
+  const at = $('#btn-alarm-toggle'); if (at) at.hidden = S.readOnly;
   /* [프로그램 종료]는 조정실 PC 화면에서만 — 사내망 화면은 서버를 끝낼 수 없다 */
   const quit = $('#btn-quit');
   if (quit) quit.hidden = !S.local || S.readOnly;
@@ -3971,9 +3981,13 @@ function bindCriticalControls() {
   if (criticalControlsBound) return;
   criticalControlsBound = true;
 
-  safeBind('#btn-fault', () => openDrawer('fault'));
-  safeBind('#btn-history', () => openDrawer('history'));
+  // 오른쪽 메뉴 모드 전용 [메뉴] — 상단 모드에서는 CSS가 숨긴다.
+  // 열려 있으면 닫고, 닫혀 있으면 마지막으로 본 화면(없으면 설정)을 연다.
   safeBind('#btn-settings', () => openDrawer('settings'));
+  safeBind('#btn-menu-open', () => {
+    if (S.drawer) closeDrawer();
+    else openDrawer(S.lastPanel || 'settings');
+  });
   $$('#menubar [data-panel]').forEach(b =>
     safeBind(b, () => openDrawer(b.dataset.panel)));
 
@@ -3990,10 +4004,18 @@ function bindCriticalControls() {
     // 확대·업데이트 등 모달 안 클릭은 모달이 맡는다. 메뉴 바깥클릭 처리가
     // 캡처 단계에서 가로채 닫기 버튼 동작과 겹치지 않게 한다.
     if (e.target.closest('#modal, #upd, #addsrc, #tgwin')) return;
-    if (e.target.closest('#menubar [data-panel], #btn-menu-off, #btn-settings, #btn-history, #btn-fault')) return;
+    if (e.target.closest('#menubar [data-panel], #btn-menu-off, #btn-menu-open, #btn-settings')) return;
     closeDrawer();
   }, true);
 
+  safeBind('#btn-alarm-toggle', async () => {
+    const on = S.alarmOn === false;
+    try {
+      const r = await fetch('/api/alarm', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
+      if (r.ok) { S.alarmOn = on; fetchState(); }
+    } catch (e) { console.error('알람 켜기/끄기 실패:', e); }
+  });
   safeBind('#btn-update', () => openUpdate());
   safeBind('#btn-quit', () => quitApp());
   safeBind('#quit-yes', () => { void doQuit(); });
@@ -4077,7 +4099,7 @@ async function boot() {
   safeRun('소스 추가 종류 표시', syncAddSourceKind);
   const ls = $('#layout-select');
   if (ls) safeBind(ls, () => setLayout(ls.value), 'change');
-  // v1.1.6 — 프로그램 모드 토글(상단 메뉴) — 광고 시간 오알람 방지 스위치
+  // 로고감지 켜기/끄기 토글(상단 메뉴) — 광고 시간 오알람 방지 스위치
   const pmBtn = $('#btn-program-mode');
   if (pmBtn) safeBind(pmBtn, async () => {
     const on = !pmBtn.classList.contains('on');
