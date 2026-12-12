@@ -56,7 +56,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.7</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.8</span>
       <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
       <button class="btn upd-btn" id="btn-update" title="GitHub 릴리즈에서 새 버전 확인 · 내려받기">업데이트 확인</button>
@@ -114,7 +114,7 @@
     <aside id="alarm-dock" class="alarm-dock" aria-label="진행 중 장애 알람" hidden>
       <div class="alarm-head">
         <b>알람</b><span class="alarm-n" id="alarm-n">0건 진행 중</span>
-        <button class="x" id="alarm-close" aria-label="알람창 닫기">×</button>
+        <button class="x" id="alarm-close" aria-label="알람창 닫기">닫기</button>
       </div>
       <div class="alarm-list" id="alarm-list"></div>
       <div class="alarm-empty" id="alarm-empty">진행 중 장애가 없습니다</div>
@@ -199,6 +199,7 @@
 <!-- 우측 드로어 -->
 <aside id="drawer" class="drawer" hidden>
   <div class="drawer-head">
+    <b class="drawer-title" id="drawer-title">설정</b>
     <div class="drawer-tabs">
       <button class="dtab on" data-panel="fault">강제 장애</button>
       <button class="dtab" data-panel="input">입력</button>
@@ -208,7 +209,7 @@
       <button class="dtab" data-panel="logo" title="로고 검출 — 참조 로고·검사 시간대·EPG(편성표) 연동">로고</button>
       <button class="dtab" data-panel="settings">설정</button>
     </div>
-    <button class="x" id="drawer-close" aria-label="닫기">×</button>
+    <button class="x" id="drawer-close" aria-label="닫기">닫기</button>
   </div>
   <div class="drawer-body">
     <section class="panel on" id="panel-fault"></section>
@@ -228,7 +229,7 @@
     <div class="modal-head">
       <b>업데이트</b>
       <span class="upd-sub" id="upd-sub">GitHub 릴리즈에서 새 버전을 확인합니다</span>
-      <button class="x" id="upd-close" aria-label="닫기">×</button>
+      <button class="x" id="upd-close" aria-label="닫기">닫기</button>
     </div>
     <div class="upd-body">
       <div class="upd-vers">
@@ -287,7 +288,7 @@
     <div class="modal-head">
       <b>보조 소스 추가</b>
       <span class="upd-sub">SDI 8채널은 그대로, CH9부터 덧붙입니다</span>
-      <button class="x" id="addsrc-close" aria-label="닫기">×</button>
+      <button class="x" id="addsrc-close" aria-label="닫기">닫기</button>
     </div>
     <div class="addsrc-body">
       <p class="note">유튜브·RTMP·RTSP·HLS 주소와 로컬 파일을 보조 채널로 붙일 수 있습니다.
@@ -319,7 +320,7 @@
   <div class="modal-box">
     <div class="modal-head">
       <b id="modal-title">클립</b>
-      <button class="x" id="modal-close">×</button>
+      <button class="x" id="modal-close" aria-label="닫기">닫기</button>
     </div>
     <div id="zoom-stage" hidden>
       <div class="zoom-wrap">
@@ -350,7 +351,7 @@
     <div class="modal-head">
       <b>텔레그램</b>
       <span class="upd-sub" id="tgwin-sub">앱이 보낸 알람과 봇 대화를 함께 봅니다</span>
-      <button class="x" id="tgwin-close" aria-label="닫기">×</button>
+      <button class="x" id="tgwin-close" aria-label="닫기">닫기</button>
     </div>
     <div class="tgwin-body">
       <div class="tgwin-bot" id="tgwin-bot">

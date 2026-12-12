@@ -335,8 +335,12 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .drawer-tabs{display:flex;gap:2px;flex:1;overflow:auto}
 .dtab{display:inline-flex;align-items:center;min-height:24px;font-size:11px;color:var(--muted);padding:5px 9px;border-radius:4px;white-space:nowrap}
 .dtab.on{background:#16222c;color:#eaf4ff}
-.x{font-size:20px;line-height:1;color:#93a3b2;padding:2px 8px;border-radius:4px}
-.x:hover{background:#16202a;color:#fff}
+/* 닫기 — 글자 버튼으로 또렷하게, 머리글 오른쪽에 고정 (v1.1.8) */
+.drawer-title{font-size:15px;color:#eaf4ff;white-space:nowrap}
+.x{margin-left:auto;flex:0 0 auto;min-height:36px;min-width:64px;padding:6px 14px;
+  font-size:14px;font-weight:700;line-height:1.2;color:#fff;background:#2e3f51;
+  border:1px solid #5ac8fa;border-radius:6px;white-space:nowrap}
+.x:hover{background:#3d5469;border-color:#8fd4e8;color:#fff}
 .drawer-body{flex:1;overflow:auto;padding:12px}
 .panel{display:none}
 .panel.on{display:block}

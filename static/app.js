@@ -1246,19 +1246,35 @@ function updateBrand() {
 }
 
 /* ---------------- 드로어 ---------------- */
+// 나가는 길 네 가지 (v1.1.8): 머리글 [닫기] 버튼 · ESC · 바깥쪽 클릭 ·
+// 같은 메뉴 버튼 다시 누르기(토글). 설정만이 아니라 모든 패널 공통이다.
+const PANEL_TITLES = {
+  fault: '강제 장애', input: '입력', channels: '채널', history: '이력',
+  rules: '장애 기준', logo: '로고', settings: '설정',
+};
+let drawerCloseTimer = 0;
 function openDrawer(panel) {
-  S.drawer = panel;
   const d = $('#drawer');
+  // 이미 열린 같은 패널의 메뉴 버튼을 다시 누르면 닫는다
+  if (S.drawer === panel && !d.hidden) { closeDrawer(); return; }
+  clearTimeout(drawerCloseTimer);
+  S.drawer = panel;
   d.hidden = false;
-  // 상단 메뉴 모드에서는 드로어가 아래로 펼쳐지는 메뉴라 멀티뷰어를 막지 않는다
+  // 오른쪽 메뉴 모드에서는 어두운 막(scrim)을 깔아 바깥 클릭으로 닫는다.
+  // 상단 메뉴 모드에서는 막 없이, 문서 클릭 감지로 바깥 클릭을 잡는다.
   $('#scrim').hidden = !document.body.classList.contains('menu-right');
   requestAnimationFrame(() => d.classList.add('open'));
   switchPanel(panel);
 }
 function closeDrawer() {
   const d = $('#drawer');
+  if (d.hidden && !S.drawer) return;
+  S.drawer = null;
+  $$('#menubar [data-panel]').forEach(b => b.classList.remove('on'));
+  $$('.dtab').forEach(b => b.classList.remove('on'));
   d.classList.remove('open');
-  setTimeout(() => { d.hidden = true; $('#scrim').hidden = true; S.drawer = null; }, 180);
+  clearTimeout(drawerCloseTimer);
+  drawerCloseTimer = setTimeout(() => { d.hidden = true; $('#scrim').hidden = true; }, 180);
 }
 function switchPanel(p) {
   S.drawer = p;
@@ -1267,6 +1283,8 @@ function switchPanel(p) {
   $$('.panel').forEach(x => x.classList.toggle('on', x.id === 'panel-' + p));
   $$('.dtab').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
   $$('#menubar [data-panel]').forEach(b => b.classList.toggle('on', b.dataset.panel === p));
+  const dt = $('#drawer-title');
+  if (dt) dt.textContent = PANEL_TITLES[p] || '메뉴';
   if (p === 'fault') renderFaultPanel();
   if (p === 'input') { renderInputPanel(); if (!S.dl) scanDecklink(); }
   if (p === 'channels') renderChannelPanel();
@@ -3557,6 +3575,14 @@ async function boot() {
   };
   $('#drawer-close').onclick = closeDrawer;
   $('#scrim').onclick = closeDrawer;
+  // 바깥쪽 클릭으로 닫기 — 상단 메뉴 모드는 scrim이 없어 문서 클릭으로 잡는다.
+  // 드로어 안쪽과 여는 버튼(상단 메뉴·도구 버튼)은 제외한다(토글은 openDrawer가 맡음).
+  document.addEventListener('click', e => {
+    if (!S.drawer) return;
+    if (e.target.closest('#drawer')) return;
+    if (e.target.closest('#menubar [data-panel], #btn-settings, #btn-history, #btn-fault')) return;
+    closeDrawer();
+  });
   $('#modal-close').onclick = closeModal;
   $('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
   $('#btn-update').onclick = openUpdate;
