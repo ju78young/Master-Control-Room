@@ -21,8 +21,8 @@ def _read(name: str) -> str:
 
 
 def test_version_1112():
-    assert VERSION == "1.1.12"
-    assert ">v1.1.12</span>" in _read("index.html")
+    assert VERSION == "1.1.13"
+    assert ">v1.1.13</span>" in _read("index.html")
 
 
 def test_quit_button_bound_in_critical_controls():

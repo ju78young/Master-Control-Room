@@ -10,7 +10,15 @@ const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 function safeBind(selector, handler, event = 'click') {
   try {
     const el = typeof selector === 'string' ? $(selector) : selector;
-    if (!el || typeof el.addEventListener !== 'function') return false;
+    if (!el || typeof el.addEventListener !== 'function') {
+      // 스크립트보다 뒤에 있는 요소는 아직 DOM에 없을 수 있다. 조용히 버리면
+      // 창은 뜨는데 안의 버튼만 안 먹는 사고가 나므로, DOM 완성 뒤 다시 연결한다.
+      if (typeof selector === 'string' && document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => safeBind(selector, handler, event), { once: true });
+        return true;
+      }
+      return false;
+    }
     el.addEventListener(event, handler);
     return true;
   } catch (e) {
@@ -1380,7 +1388,10 @@ function openDrawer(panel) {
   // 오른쪽 메뉴 모드에서는 어두운 막(scrim)을 깔아 바깥 클릭으로 닫는다.
   // 상단 메뉴 모드에서는 막 없이, 문서 클릭 감지로 바깥 클릭을 잡는다.
   setHidden('#scrim', !document.body.classList.contains('menu-right'));
-  requestAnimationFrame(() => d.classList.add('open'));
+  // 창이 가려져 있으면 requestAnimationFrame이 멈춰 드로어가 화면 밖에
+  // 남을 수 있다. 강제 리플로 뒤 바로 열어 애니메이션과 표시를 모두 지킨다.
+  void d.offsetWidth;
+  d.classList.add('open');
   // 패널 내용 그리기가 실패해도 메뉴 자체와 닫기 버튼은 살아 있게 한다.
   safeRun('메뉴 화면 표시', () => switchPanel(panel));
   syncMenuOffButton();
@@ -1450,13 +1461,24 @@ function renderFaultPanel() {
   $$('#panel-fault .chip').forEach(b => b.onclick = async () => {
     const on = !b.classList.contains('on');
     b.classList.toggle('on', on);
+    // 화면 상태도 같이 맞춘다 — 안 그러면 패널을 다시 그릴 때 옛 상태로 돌아간다
+    const ch = (S.data?.channels || []).find(c => c.ch === +b.dataset.ch);
+    if (ch) {
+      ch.forced = (ch.forced || []).filter(k => k !== b.dataset.kind);
+      if (on) ch.forced.push(b.dataset.kind);
+    }
     await fetch(`/api/channels/${b.dataset.ch}/fault`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ kind: b.dataset.kind, on })
     });
   });
   const clr = $('#fault-clear');
-  if (clr) clr.onclick = async () => { await fetch('/api/faults/clear', { method: 'POST' }); renderFaultPanel(); };
+  if (clr) clr.onclick = async () => {
+    await fetch('/api/faults/clear', { method: 'POST' });
+    (S.data?.channels || []).forEach(c => { c.forced = []; });
+    await fetchState();
+    renderFaultPanel();
+  };
 }
 
 function renderChannelPanel() {
@@ -1971,7 +1993,11 @@ async function renderLogoPanel() {
     const msg = $('#epg-msg');
     const r = await fetch('/api/settings', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (r.ok) { msg.className = 'msg'; msg.textContent = '저장했습니다'; renderLogoPanel(); }
+    if (r.ok) {
+      await renderLogoPanel();
+      const m2 = $('#epg-msg');
+      if (m2) { m2.className = 'msg'; m2.textContent = '저장했습니다'; }
+    }
     else { msg.className = 'msg err'; msg.textContent = (await r.json()).detail || '저장 실패'; }
   };
   const epgRef = $('#epg-refresh');
@@ -1979,7 +2005,11 @@ async function renderLogoPanel() {
     const msg = $('#epg-msg');
     msg.className = 'msg'; msg.textContent = '가져오는 중…';
     const r = await fetch('/api/epg/refresh', { method: 'POST' });
-    if (r.ok) { msg.textContent = '가져왔습니다'; renderLogoPanel(); fetchState(); }
+    if (r.ok) {
+      await renderLogoPanel(); fetchState();
+      const m2 = $('#epg-msg');
+      if (m2) { m2.className = 'msg'; m2.textContent = '가져왔습니다'; }
+    }
     else { msg.className = 'msg err'; msg.textContent = '가져오기 실패'; }
   };
   const dlBtn = $('#logo-model-dl');
@@ -3602,13 +3632,21 @@ function closeUpdate() {
 async function checkUpdate() {
   // 이미 확인 중이어도 눌렀다는 반응은 바로 보여 준다.
   updMsg('최신 버전을 확인하는 중…');
-  if (U.checking) return;
+  if (U.checking) {
+    updMsg('이미 최신 버전을 확인하는 중입니다. 잠시만 기다려 주세요.');
+    return;
+  }
   if (U.status && ['downloading', 'ready', 'applying'].includes(U.status.state)) {
     renderUpdateStatus(U.status);
     return;
   }
   U.checking = true;
-  setDisabled('#upd-check', true);
+  // 버튼을 비활성화하면 창을 열자마자 자동 확인이 도는 동안 눌러도 무반응처럼 보인다.
+  // 클릭은 받아서 '확인 중'이라고 답하고, 글자로 진행 상태를 보여 준다.
+  setDisabled('#upd-check', false);
+  setText('#upd-check', '확인 중…');
+  const checkBtn = $('#upd-check');
+  if (checkBtn) checkBtn.setAttribute('aria-busy', 'true');
   try {
     // 서버의 GitHub 조회 제한은 8초, 화면은 10초에서 반드시 결과를 보여 준다.
     const j = await fetchJsonTimeout('/api/update/check', {}, 10000);
@@ -3623,6 +3661,9 @@ async function checkUpdate() {
   } finally {
     U.checking = false;
     setDisabled('#upd-check', false);
+    setText('#upd-check', '업데이트 확인');
+    const checkBtn = $('#upd-check');
+    if (checkBtn) checkBtn.setAttribute('aria-busy', 'false');
   }
 }
 
@@ -4012,62 +4053,62 @@ async function boot() {
   connectState();
   connectVideo();
 
-  $('#view-tabs').onclick = e => {
+  safeBind('#view-tabs', e => {
     const btn = e.target.closest('.tab');      // 아이콘·글자를 눌러도 전환되도록
     if (btn && btn.dataset.view) setView(btn.dataset.view);
-  };
-  $('#btn-add-source').onclick = openAddSource;
-  $('#btn-telegram').onclick = openTelegram;
-  $('#demo-all').onclick = () => {
+  });
+  safeBind('#btn-add-source', openAddSource);
+  safeBind('#btn-telegram', openTelegram);
+  safeBind('#demo-all', () => {
     if (!S.data) return;
     setDemoCut(S.data.channels.map(c => c.ch), true);
-  };
-  $('#demo-restore').onclick = () => {
+  });
+  safeBind('#demo-restore', () => {
     const cuts = (S.data && S.data.demo_cuts) || [];
     setDemoCut(cuts.length ? cuts : (S.data ? S.data.channels.map(c => c.ch) : []), false);
-  };
-  $('#tgwin-close').onclick = closeTelegram;
-  $('#tgwin').onclick = e => { if (e.target.id === 'tgwin') closeTelegram(); };
-  $('#tgwin-refresh').onclick = refreshTelegramWindow;
-  $('#tgwin-test').onclick = telegramWindowTest;
-  $('#tgwin-settings').onclick = () => { closeTelegram(); openDrawer('settings'); };
-  $('#as-kind').onchange = syncAddSourceKind;
-  $('#as-pick').onclick = pickAddSourceFile;
-  syncAddSourceKind();
+  });
+  safeBind('#tgwin-close', closeTelegram);
+  safeBind('#tgwin', e => { if (e.target.id === 'tgwin') closeTelegram(); });
+  safeBind('#tgwin-refresh', refreshTelegramWindow);
+  safeBind('#tgwin-test', telegramWindowTest);
+  safeBind('#tgwin-settings', () => { closeTelegram(); openDrawer('settings'); });
+  safeBind('#as-kind', syncAddSourceKind, 'change');
+  safeBind('#as-pick', pickAddSourceFile);
+  safeRun('소스 추가 종류 표시', syncAddSourceKind);
   const ls = $('#layout-select');
-  if (ls) ls.onchange = () => setLayout(ls.value);
+  if (ls) safeBind(ls, () => setLayout(ls.value), 'change');
   // v1.1.6 — 프로그램 모드 토글(상단 메뉴) — 광고 시간 오알람 방지 스위치
   const pmBtn = $('#btn-program-mode');
-  if (pmBtn) pmBtn.onclick = async () => {
+  if (pmBtn) safeBind(pmBtn, async () => {
     const on = !pmBtn.classList.contains('on');
     const r = await fetch('/api/logo/program', { method: 'POST',
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) });
     if (r.ok) fetchState();
-  };
+  });
   const mt = $('#menu-toggle');
-  if (mt) mt.onclick = () => {
+  if (mt) safeBind(mt, () => {
     const collapsed = document.body.classList.toggle('menu-collapsed');
     mt.textContent = collapsed ? '☰ 메뉴 보기' : '☰ 메뉴 접기';
     try { localStorage.setItem('sdi.menuCollapsed', collapsed ? '1' : '0'); } catch (e) { }
-  };
-  $('#btn-alarm').onclick = () => { S.alarmOpen = !S.alarmOpen; renderAlarmDock(); };
-  $('#alarm-close').onclick = () => { S.alarmOpen = false; renderAlarmDock(); };
-  $('#btn-edit-diagram').onclick = () => setDiagramEditing(!DG.editing);
-  $('#btn-diagram-reset').onclick = resetDiagram;
-  $('#dgb-link').onclick = () => dgConnect(!DG.connect);
-  $('#dgb-flip').onclick = flipEdge;
-  $('#dgb-del').onclick = deleteEdge;
-  $('#dgb-cancel').onclick = cancelPick;
-  $('#dgb-undo').onclick = undoDiagram;
-  $('#dgb-redo').onclick = redoDiagram;
-  $('#dgb-copy').onclick = copyNodeSize;
-  $('#dgb-paste').onclick = pasteNodeSize;
-  $('#dgb-auto').onclick = autoConnectDiagram;
-  $('#dgb-template').onclick = applyDiagramTemplate;
+  });
+  safeBind('#btn-alarm', () => { S.alarmOpen = !S.alarmOpen; renderAlarmDock(); });
+  safeBind('#alarm-close', () => { S.alarmOpen = false; renderAlarmDock(); });
+  safeBind('#btn-edit-diagram', () => setDiagramEditing(!DG.editing));
+  safeBind('#btn-diagram-reset', resetDiagram);
+  safeBind('#dgb-link', () => dgConnect(!DG.connect));
+  safeBind('#dgb-flip', flipEdge);
+  safeBind('#dgb-del', deleteEdge);
+  safeBind('#dgb-cancel', cancelPick);
+  safeBind('#dgb-undo', undoDiagram);
+  safeBind('#dgb-redo', redoDiagram);
+  safeBind('#dgb-copy', copyNodeSize);
+  safeBind('#dgb-paste', pasteNodeSize);
+  safeBind('#dgb-autoconnect', autoConnectDiagram);
+  safeBind('#dgb-template-apply', applyDiagramTemplate);
   const snap = $('#dgb-snap');
-  if (snap) snap.onchange = () => { DG.snap = snap.checked; };
-  wirePaletteDrop();
-  $('#links').addEventListener('click', e => {
+  if (snap) safeBind(snap, () => { DG.snap = snap.checked; }, 'change');
+  safeRun('계통도 팔레트 연결', wirePaletteDrop);
+  safeBind('#links', e => {
     const hit = e.target.closest('[data-edge]');
     if (!hit || !DG.editing) return;
     DG.selEdge = Number(hit.dataset.edge);
@@ -4078,14 +4119,14 @@ async function boot() {
   document.addEventListener('pointermove', dgMove);
   document.addEventListener('pointerup', dgUp);
   document.addEventListener('pointercancel', dgUp);
-  $('#addsrc-close').onclick = closeAddSource;
-  $('#as-cancel').onclick = closeAddSource;
-  $('#as-go').onclick = submitAddSource;
-  $('#addsrc').onclick = e => { if (e.target.id === 'addsrc') closeAddSource(); };
-  $('#upd-download').onclick = downloadUpdate;
-  $('#upd-apply').onclick = applyUpdate;
-  $('#upd-open').onclick = openUpdFolder;
-  $('#upd-copy').onclick = async () => {
+  safeBind('#addsrc-close', closeAddSource);
+  safeBind('#as-cancel', closeAddSource);
+  safeBind('#as-go', submitAddSource);
+  safeBind('#addsrc', e => { if (e.target.id === 'addsrc') closeAddSource(); });
+  safeBind('#upd-download', downloadUpdate);
+  safeBind('#upd-apply', applyUpdate);
+  safeBind('#upd-open', openUpdFolder);
+  safeBind('#upd-copy', async () => {
     const btn = $('#upd-copy'), text = $('#upd-cmd').textContent;
     try {
       await navigator.clipboard.writeText(text);
@@ -4097,8 +4138,8 @@ async function boot() {
       btn.textContent = '선택됨 — Ctrl/⌘+C';
     }
     setTimeout(() => { btn.textContent = '명령 복사'; }, 1800);
-  };
-  $$('.dtab').forEach(b => b.onclick = () => safeRun('메뉴 화면 전환', () => switchPanel(b.dataset.panel)));
+  });
+  $$('.dtab').forEach(b => safeBind(b, () => safeRun('메뉴 화면 전환', () => switchPanel(b.dataset.panel))));
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && DG.editing && (DG.connect || DG.selNode || DG.selEdge >= 0)) {
       cancelPick(); return;
@@ -4123,4 +4164,13 @@ async function boot() {
   setView(qv === 'diagram' || qv === 'multiview' ? qv : (saved === 'diagram' ? 'diagram' : 'multiview'));
 }
 
-boot().catch(e => console.error('화면 시작 실패:', e));
+/* DOM이 다 만들어진 뒤 시작한다. 스크립트 뒤쪽 요소(종료 확인 창 등)의
+   버튼 연결이 요소가 아직 없다는 이유로 조용히 누락되지 않게 한다. */
+function startBoot() {
+  boot().catch(e => console.error('화면 시작 실패:', e));
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startBoot, { once: true });
+} else {
+  startBoot();
+}

@@ -45,8 +45,8 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_1110():
-    assert VERSION == "1.1.12"
-    assert ">v1.1.12</span>" in _html()
+    assert VERSION == "1.1.13"
+    assert ">v1.1.13</span>" in _html()
 
 
 def test_index_assets_get_current_version_query():
@@ -133,7 +133,7 @@ def test_update_button_shows_progress_immediately():
 
     checked = _function_body(js, "checkUpdate")
     assert checked.index("updMsg('최신 버전을 확인하는 중…');") < checked.index(
-        "if (U.checking) return;"
+        "if (U.checking) {"
     )
     assert checked.index("updMsg('최신 버전을 확인하는 중…');") < checked.index(
         "fetchJsonTimeout('/api/update/check', {}, 10000)"
