@@ -45,8 +45,8 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_1110():
-    assert VERSION == "1.1.10"
-    assert ">v1.1.10</span>" in _html()
+    assert VERSION == "1.1.11"
+    assert ">v1.1.11</span>" in _html()
 
 
 def test_index_assets_get_current_version_query():
@@ -269,7 +269,8 @@ def test_long_drawer_header_fixed_and_body_scrolls():
 _NODE_HARNESS = r'''
 const fs = require('fs');
 const assert = require('assert');
-const src = fs.readFileSync(process.argv[2], 'utf8');
+// 윈도우 체크아웃(CRLF)에서도 함수 추출이 깨지지 않게 줄바꿈을 통일한다.
+const src = fs.readFileSync(process.argv[2], 'utf8').replace(/\r\n?/g, '\n');
 function extract(name) {
   const re = new RegExp('(?:^|\\n)((?:async )?function ' + name + '\\()');
   const m = re.exec(src);
@@ -569,16 +570,27 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
 
 
 def test_frontend_history_modal_audio_fullscreen_update(tmp_path):
-    """실제 app.js 함수들을 Node에서 실행해 이력·모달·소리·전체화면을 검증한다."""
+    """실제 app.js 함수들을 Node에서 실행해 이력·모달·소리·전체화면을 검증한다.
+
+    윈도우 체크아웃에서는 app.js가 CRLF로 올 수 있어, LF 원본과 CRLF 사본
+    모두에서 하네스가 통과해야 한다(v1.1.10 윈도우 빌드 실패 재발 방지).
+    """
     node = shutil.which("node")
     if not node:
         import pytest
         pytest.skip("node가 없어 프론트 실행 검증을 건너뜀")
     harness = tmp_path / "harness.js"
-    harness.write_text(_NODE_HARNESS, encoding="utf-8")
-    result = subprocess.run(
-        [node, str(harness), str(STATIC / "app.js")],
-        capture_output=True, text=True, timeout=30,
+    harness.write_text(_NODE_HARNESS, encoding="utf-8", newline="\n")
+    crlf_app = tmp_path / "app-crlf.js"
+    crlf_app.write_bytes(
+        (STATIC / "app.js").read_bytes()
+        .replace(b"\r\n", b"\n")
+        .replace(b"\n", b"\r\n")
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "NODE_HARNESS_OK" in result.stdout
+    for app_js in (STATIC / "app.js", crlf_app):
+        result = subprocess.run(
+            [node, str(harness), str(app_js)],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "NODE_HARNESS_OK" in result.stdout
