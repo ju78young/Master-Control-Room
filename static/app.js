@@ -324,6 +324,8 @@ function buildCells(chs) {
   const strip = $('#multiview-extra');
   const plan = applyGridPlan(chs.length);
   const slots = slotMap(chs, plan);      // 채널 → 타일 번호(없으면 아래 보조 띠)
+  // v1.1.17 — 화면을 다시 만들기 전에 돌던 <video>·hls를 정리한다(메모리·연결 누수 방지)
+  Object.keys(HV.hls).forEach(k => { try { HV.hls[k].destroy(); } catch (e) { } delete HV.hls[k]; });
   grid.innerHTML = '';
   strip.innerHTML = '';
   for (let i = 0; i < chs.length; i++) {
@@ -345,12 +347,15 @@ function buildCells(chs) {
     el.innerHTML = `
       <div class="cv">
         <canvas width="640" height="360"></canvas>
+        <video class="hv" hidden playsinline muted preload="auto"></video>
+        <span class="video-tag" hidden>GPU 재생</span>
         <div class="cell-head">
           <span class="badge">CH${ch.ch}</span>
           <span class="title"></span>
           <span class="in-st"></span>
           <span class="role"></span>
           <button class="cell-demo" data-demo="${ch.ch}" title="이 채널 신호를 실제로 끊긴 것처럼 만듭니다(시험) — 계통도 장애·알람까지 그대로 흐릅니다" aria-label="${ch.badge} 신호 끊기(테스트)">끊기</button>
+          <button class="cell-alarm" data-alarm="${ch.ch}" aria-pressed="false" title="${ch.badge} 알람 끄기 — 이 채널만 텔레그램 알림을 멈춥니다(감시는 그대로)" aria-label="${ch.badge} 알림 켜기/끄기">🔔</button>
           ${extra ? '<button class="cell-del" data-del="' + ch.ch + '" title="이 보조 소스 지우기" aria-label="삭제">×</button>' : ''}
         </div>
         <div class="wm" hidden></div>
@@ -376,6 +381,12 @@ function buildCells(chs) {
     (toStrip ? strip : grid).appendChild(el);
     cells[ch.ch] = el;
     canvases[ch.ch] = [el.querySelector('canvas')];
+    // v1.1.17 — 타일의 <video>(GPU 직접 재생) 이벤트를 물려 둔다
+    const hvEl = el.querySelector('video.hv');
+    if (hvEl) hvWatchPlaying(ch.ch, hvEl);
+    delete HV.on[ch.ch];
+    delete HV.fail[ch.ch];
+    delete HV.el[ch.ch];
     const tl = $('.tl', el);
     timelines[ch.ch] = [];
     for (let i = 0; i < 60; i++) {
@@ -397,6 +408,12 @@ function buildCells(chs) {
     if (demo) demo.addEventListener('click', e => {
       e.stopPropagation();
       toggleDemo(ch.ch);
+    });
+    // 알림 켜기/끄기 — 이 채널만 텔레그램 알람을 멈춘다(v1.1.17)
+    const alb = $('.cell-alarm', el);
+    if (alb) alb.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleAlarmMute(ch.ch);
     });
   }
   // 남는 칸은 ‘빈 칸’으로 그려 둔다 — 레이아웃이 몇 채널까지 담는지 한눈에 보이게(v1.1.16).
@@ -491,7 +508,11 @@ function render() {
   for (const ch of d.channels) {
     renderCell(ch);
     renderNode(ch);
+    // v1.1.17 — 로컬 파일·HLS는 브라우저 <video>가 GPU로 직접 재생(립싱크 일치).
+    // 재생이 안 되는 입력은 이 함수가 조용히 물러나고 canvas(MJPEG)가 그대로 보인다.
+    safeRun('영상 직접 재생', () => { void hvSync(ch.ch); });
   }
+  safeRun('재생 상태 알림', hvHeartbeat);
   safeRun('장애 배너 표시', () => renderBanner(d.latest_incident));
   safeRun('알람 카드 표시', renderAlarmDock);
   renderDemoBar(d.channels);
@@ -590,8 +611,9 @@ function renderCell(ch) {
   role.className = 'role' + (ch.role === '예비' ? ' spare' : '');
   $('.tc', el).textContent = ch.timecode;
   const tp = !!ch.test_pattern && !p;      // 그레이+톤 = 정상 테스트 패턴
-  $('.st-text', el).textContent = p ? p.label
-    : (tp ? '테스트 패턴' : (ch.status === 'warn' ? '주의' : '정상'));
+  $('.st-text', el).textContent = (p ? p.label
+    : (tp ? '테스트 패턴' : (ch.status === 'warn' ? '주의' : '정상')))
+    + (ch.alarm_mute ? ' · 알림✕' : '');
 
   const wm = $('.wm', el);
   if (p) {
@@ -649,6 +671,17 @@ function renderCell(ch) {
       ? `${ch.badge} 신호 복구 — 끊어 둔 신호를 되돌립니다`
       : `${ch.badge} 신호 끊기(테스트) — 계통도 장애·알람까지 시험`;
   }
+  // v1.1.17 — 알림 켜기/끄기 상태(🔔 켜짐 · 🔕 꺼짐)
+  const alb = $('.cell-alarm', el);
+  if (alb) {
+    const muted = !!ch.alarm_mute;
+    alb.textContent = muted ? '🔕' : '🔔';
+    alb.classList.toggle('off', muted);
+    alb.setAttribute('aria-pressed', muted ? 'true' : 'false');
+    alb.title = muted
+      ? `${ch.badge} 알림 꺼짐 — 눌러서 이 채널 알림을 켭니다(감시·판정은 그대로)`
+      : `${ch.badge} 알림 켜짐 — 눌러서 이 채널만 알림을 끕니다`;
+  }
 }
 
 function renderNode(ch) {
@@ -704,7 +737,9 @@ function renderZoom() {
   if (zmr) zmr.style.height = (ch.audio_available ? pct(a.r_db) : 0) + '%';
   audioUI();
   if (!Z.on && !Z.err) {
-    setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
+    const hv = HV.plan[Z.ch] && HV.plan[Z.ch].mode === 'video';
+    setAudioState((hv || ch.audio_available) ? '소리 꺼짐 — [소리 켜기]'
+                                             : '이 채널은 소리가 없습니다');
   }
   const p = primaryIssue(ch);
   const aud = ch.audio_available
@@ -1415,6 +1450,8 @@ function dgUp() {
 
 /* ---------------- 영상 ---------------- */
 function drawFrame(ch, bmp) {
+  // v1.1.17 — <video>가 직접 그리고 있으면 canvas에는 그리지 않는다(CPU·GPU 이중 작업 방지).
+  if (HV.on[ch]) return;
   for (const cv of canvases[ch] || []) {
     const ctx = cv.getContext('2d');
     ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
@@ -1429,6 +1466,8 @@ async function paintLatest(ch) {
   while (q.next) {
     const blob = q.next;
     q.next = null;
+    // v1.1.17 — <video>가 직접 그리고 있으면 JPEG 디코딩도 하지 않는다(브라우저 CPU 절약).
+    if (HV.on[ch]) continue;
     try {
       const bmp = await createImageBitmap(blob);
       drawFrame(ch, bmp);
@@ -1446,6 +1485,272 @@ async function paintLatest(ch) {
   }
   q.busy = false;
 }
+/* ---------------- 저장 주소 목록(프리셋) (v1.1.17) ----------------
+   인터넷 주소를 매번 치지 않도록 이름+주소를 저장해 두고, 탭 한 번으로 넣는다.
+   기본값은 지역민영방송 온에어 8개이고, 이름·주소를 고치고 지우고 추가할 수 있다.
+   저장은 서버 settings.json에 남으므로 앱을 껄다 켜도 그대로다. */
+const PR = { list: [], target: 0, editId: '', loaded: false };
+
+async function loadPresets(force) {
+  if (PR.loaded && !force) return PR.list;
+  try {
+    const j = await (await fetch('/api/presets', { cache: 'no-store' })).json();
+    PR.list = Array.isArray(j.presets) ? j.presets : [];
+    PR.loaded = true;
+  } catch (e) { PR.list = PR.list || []; }
+  return PR.list;
+}
+
+function presetChipsHtml() {
+  if (!PR.list.length) return '<span class="in-hint">저장된 주소가 없습니다 — 아래에 주소를 넣고 [이 주소 저장]을 누르면 목록에 남습니다.</span>';
+  return PR.list.map(p =>
+    `<button class="preset-chip" data-preset="${escapeAttr(p.id)}" role="option" title="${escapeAttr(p.url)}">`
+    + (p.tag ? `<span class="tg">${escapeAttr(p.tag)}</span>` : '')
+    + `${escapeAttr(p.name)}</button>`).join('');
+}
+
+async function renderPresetChips() {
+  await loadPresets();
+  const box = $('#as-presets');
+  if (!box) return;
+  box.innerHTML = presetChipsHtml();
+  $$('#as-presets [data-preset]').forEach(b => b.onclick = () => {
+    const p = PR.list.find(x => x.id === b.dataset.preset);
+    if (!p) return;
+    const kind = $('#as-kind');
+    if (kind) { kind.value = 'url'; syncAddSourceKind(); }
+    const path = $('#as-path'), title = $('#as-title');
+    if (path) path.value = p.url;
+    if (title && !title.value.trim()) title.value = p.name;
+    const msg = $('#as-msg');
+    if (msg) { msg.className = 'msg ok'; msg.textContent = `${p.name} — 주소를 넣었습니다. [추가]를 누르세요`; }
+  });
+}
+
+async function saveCurrentAsPreset() {
+  const url = ($('#as-path')?.value || '').trim();
+  const name = ($('#as-title')?.value || '').trim();
+  const msg = $('#as-msg');
+  if (!url) { if (msg) { msg.className = 'msg err'; msg.textContent = '저장할 주소가 비었습니다'; } return; }
+  try {
+    const r = await fetch('/api/presets', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, url, tag: '' }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    PR.loaded = false;
+    await renderPresetChips();
+    if (msg) { msg.className = 'msg ok'; msg.textContent = `저장 목록에 넣었습니다 — ${j.preset?.name || name || url}`; }
+  } catch (e) {
+    if (msg) { msg.className = 'msg err'; msg.textContent = '저장하지 못했습니다 — ' + (e.message || e); }
+  }
+}
+
+function presetRowHtml(p) {
+  const editing = PR.editId === p.id;
+  return `
+    <div class="preset-row" data-row="${escapeAttr(p.id)}">
+      <span class="tg">${escapeAttr(p.tag || '—')}</span>
+      <span><span class="nm">${escapeAttr(p.name)}</span><br><span class="ur">${escapeAttr(p.url)}</span></span>
+      <span class="btns">
+        <button class="btn small primary" data-use="${escapeAttr(p.id)}" title="이 주소를 ${PR.target ? 'CH' + PR.target + '에' : '새 보조 소스로'} 바로 넣습니다">사용</button>
+        <button class="btn small" data-edit="${escapeAttr(p.id)}" title="이름·주소 고치기">✏️ 수정</button>
+        <button class="btn small" data-del="${escapeAttr(p.id)}" title="저장 목록에서 지우기">🗑 삭제</button>
+      </span>
+    </div>`;
+}
+function renderPresetList() {
+  const box = $('#preset-list');
+  if (!box) return;
+  box.innerHTML = PR.list.length ? PR.list.map(presetRowHtml).join('')
+    : '<div class="in-hint">저장된 주소가 없습니다. 아래에서 추가하세요.</div>';
+  $$('#preset-list [data-use]').forEach(b => b.onclick = () => usePreset(b.dataset.use));
+  $$('#preset-list [data-edit]').forEach(b => b.onclick = () => startPresetEdit(b.dataset.edit));
+  $$('#preset-list [data-del]').forEach(b => b.onclick = () => deletePreset(b.dataset.del));
+  const sub = $('#preset-sub');
+  if (sub) {
+    sub.textContent = PR.target
+      ? `CH${PR.target}에 넣을 주소를 고르세요 — [사용]을 누르면 바로 적용됩니다`
+      : '기본 지역민방 온에어 · 저장한 주소 — [수정]으로 이름·주소를 바로 고칩니다';
+  }
+}
+
+async function openPresetDlg(targetCh) {
+  PR.target = Number(targetCh) || 0;
+  PR.editId = '';
+  await loadPresets(true);
+  const dlg = $('#presetdlg');
+  if (!dlg) return;
+  dlg.hidden = false;
+  const msg = $('#preset-msg');
+  if (msg) { msg.className = 'msg'; msg.textContent = ''; }
+  const addBtn = $('#preset-add-go'), saveBtn = $('#preset-save-edit'), cancelBtn = $('#preset-cancel-edit');
+  if (addBtn) addBtn.hidden = false;
+  if (saveBtn) saveBtn.hidden = true;
+  if (cancelBtn) cancelBtn.hidden = true;
+  renderPresetList();
+  setTimeout(() => { try { $('#preset-name').focus(); } catch (e) { } }, 30);
+}
+function closePresetDlg() { setHidden('#presetdlg', true); }
+
+function presetMsg(text, ok) {
+  const m = $('#preset-msg');
+  if (!m) return;
+  m.className = 'msg' + (ok ? ' ok' : ' err');
+  m.textContent = text;
+}
+
+async function usePreset(pid) {
+  const p = PR.list.find(x => x.id === pid);
+  if (!p) return;
+  if (!PR.target) {
+    // 채널을 고르지 않고 열었으면 보조 소스 추가 창에 넣는다
+    closePresetDlg();
+    openAddSource();
+    const kind = $('#as-kind');
+    if (kind) { kind.value = 'url'; syncAddSourceKind(); }
+    if ($('#as-path')) $('#as-path').value = p.url;
+    if ($('#as-title') && !$('#as-title').value.trim()) $('#as-title').value = p.name;
+    return;
+  }
+  const ch = PR.target;
+  presetMsg(`${p.name} — CH${ch}에 적용 중…`, true);
+  try {
+    const r = await fetch(`/api/channels/${ch}/input`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'url', path: p.url }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    presetMsg(`${p.name} — CH${ch}에 적용했습니다`, true);
+    closePresetDlg();
+    await refreshState();
+    if (S.drawer === 'input') renderInputPanel();
+  } catch (e) {
+    presetMsg('적용하지 못했습니다 — ' + (e.message || e), false);
+  }
+}
+
+function startPresetEdit(pid) {
+  const p = PR.list.find(x => x.id === pid);
+  if (!p) return;
+  PR.editId = pid;
+  if ($('#preset-name')) $('#preset-name').value = p.name;
+  if ($('#preset-url')) $('#preset-url').value = p.url;
+  if ($('#preset-tag')) $('#preset-tag').value = p.tag || '';
+  const addBtn = $('#preset-add-go'), saveBtn = $('#preset-save-edit'), cancelBtn = $('#preset-cancel-edit');
+  if (addBtn) addBtn.hidden = true;
+  if (saveBtn) saveBtn.hidden = false;
+  if (cancelBtn) cancelBtn.hidden = false;
+  presetMsg(`${p.name} — 이름·주소를 고치고 [수정 저장]을 누르세요`, true);
+  try { $('#preset-url').focus(); } catch (e) { }
+}
+function cancelPresetEdit() {
+  PR.editId = '';
+  if ($('#preset-name')) $('#preset-name').value = '';
+  if ($('#preset-url')) $('#preset-url').value = '';
+  if ($('#preset-tag')) $('#preset-tag').value = '';
+  const addBtn = $('#preset-add-go'), saveBtn = $('#preset-save-edit'), cancelBtn = $('#preset-cancel-edit');
+  if (addBtn) addBtn.hidden = false;
+  if (saveBtn) saveBtn.hidden = true;
+  if (cancelBtn) cancelBtn.hidden = true;
+  presetMsg('', true);
+}
+
+async function savePresetEdit() {
+  if (!PR.editId) return;
+  const body = {
+    name: ($('#preset-name')?.value || '').trim(),
+    url: ($('#preset-url')?.value || '').trim(),
+    tag: ($('#preset-tag')?.value || '').trim(),
+  };
+  if (!body.url) { presetMsg('주소가 비었습니다', false); return; }
+  try {
+    const r = await fetch('/api/presets/' + encodeURIComponent(PR.editId), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    PR.list = j.presets || PR.list;
+    cancelPresetEdit();
+    renderPresetList();
+    renderPresetChips();
+    presetMsg('수정했습니다 — 앱을 다시 켜도 그대로 남습니다', true);
+  } catch (e) {
+    presetMsg('수정하지 못했습니다 — ' + (e.message || e), false);
+  }
+}
+
+async function addPresetFromDlg() {
+  const name = ($('#preset-name')?.value || '').trim();
+  const url = ($('#preset-url')?.value || '').trim();
+  const tag = ($('#preset-tag')?.value || '').trim();
+  if (!url) { presetMsg('주소를 입력하세요', false); return; }
+  try {
+    const r = await fetch('/api/presets', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, url, tag }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    PR.list = j.presets || PR.list;
+    if ($('#preset-name')) $('#preset-name').value = '';
+    if ($('#preset-url')) $('#preset-url').value = '';
+    if ($('#preset-tag')) $('#preset-tag').value = '';
+    renderPresetList();
+    renderPresetChips();
+    presetMsg('목록에 넣었습니다', true);
+  } catch (e) {
+    presetMsg('넣지 못했습니다 — ' + (e.message || e), false);
+  }
+}
+
+async function deletePreset(pid) {
+  const p = PR.list.find(x => x.id === pid);
+  if (!p) return;
+  if (!confirm(`‘${p.name}’ 주소를 저장 목록에서 지울까요?\n(나중에 [기본값 복원]으로 되살릴 수 있습니다)`)) return;
+  try {
+    const r = await fetch('/api/presets/' + encodeURIComponent(pid), { method: 'DELETE' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    PR.list = j.presets || [];
+    renderPresetList();
+    renderPresetChips();
+    presetMsg('지웠습니다', true);
+  } catch (e) {
+    presetMsg('지우지 못했습니다 — ' + (e.message || e), false);
+  }
+}
+
+async function resetPresets() {
+  if (!confirm('저장 목록을 기본값(지역민방 온에어 8개)으로 돌릴까요?\n직접 추가한 주소는 사라집니다.')) return;
+  try {
+    const r = await fetch('/api/presets/reset', { method: 'POST' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    PR.list = j.presets || [];
+    renderPresetList();
+    renderPresetChips();
+    presetMsg('기본값으로 돌렸습니다', true);
+  } catch (e) {
+    presetMsg('복원하지 못했습니다 — ' + (e.message || e), false);
+  }
+}
+
+/* ---------------- 채널 알림 켜기/끄기 (v1.1.17) ---------------- */
+async function toggleAlarmMute(ch) {
+  const cur = (S.data?.channels || []).find(c => c.ch === ch);
+  const mute = !(cur && cur.alarm_mute);
+  try {
+    const r = await fetch(`/api/channels/${ch}/alarm`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mute }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || ('HTTP ' + r.status));
+    await fetchState();
+  } catch (e) {
+    alert('알림 설정을 바꾸지 못했습니다 — ' + (e && e.message ? e.message : e));
+  }
+}
+
 function connectVideo() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/ws/video`);
@@ -1461,9 +1766,246 @@ function connectVideo() {
   ws.onclose = () => setTimeout(connectVideo, 1500);
   ws.onerror = () => ws.close();
 }
+/* ---------------- 브라우저 <video> 직접 재생 (v1.1.17) --------------
+   왜: 서버가 JPEG로 뿌리면 8채널에서 CPU가 꽉 차고, 소리는 다른 연결로 와서
+   립싱크가 1~3초 어긋난다. 로컬 파일·HLS는 브라우저 <video>가 영상+소리를
+   한 스트림으로 받아 **GPU로 디코딩·합성**한다 — CCTV 웹 뷰어와 같은 방식이다.
+   · 멀티뷰어 타일: 늘 음소거(muted) + autoplay로 부드럽게만 돈다
+   · 채널을 클릭해 확대하고 [소리 켜기]를 누르면 그 <video>의 음소거를 풀어
+     화면과 소리가 같은 시점에 나간다(립싱크 일치)
+   · 재생이 안 되는 형식·DeckLink는 조용히 기존 MJPEG(canvas)로 돌아간다 */
+const HV = {
+  plan: {},        // ch → 재생 정보(/api/ch/{ch}/play)
+  key: {},         // ch → 이 정보를 받아 온 소스 서명
+  at: {},          // ch → 받은 시각
+  el: {},          // ch → 타일의 <video>
+  hls: {},         // ch → hls.js 인스턴스
+  on: {},          // ch → 지금 <video>로 재생 중
+  fail: {},        // ch → {n, at, msg}
+  beat: 0,
+};
+
+function hvChannel(ch) {
+  return (S.data?.channels || []).find(c => c.ch === ch) || null;
+}
+function hvKeyOf(ch) {
+  const c = hvChannel(ch);
+  return c ? `${c.source_full || ''}|${c.mode || ''}|${c.kind || ''}` : '';
+}
+function hvAbsolute(src) {
+  try { return new URL(src, location.href).href; } catch (e) { return src; }
+}
+async function hvPlan(ch, force) {
+  const key = hvKeyOf(ch);
+  const fresh = HV.at[ch] && (Date.now() - HV.at[ch] < 60000);
+  if (!force && HV.plan[ch] && HV.key[ch] === key && fresh) return HV.plan[ch];
+  try {
+    const r = await fetch(`/api/ch/${ch}/play`, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    HV.plan[ch] = j;
+    HV.key[ch] = key;
+    HV.at[ch] = Date.now();
+    if (j.mode !== 'video') hvStopTile(ch);
+    return j;
+  } catch (e) {
+    HV.plan[ch] = { mode: 'mjpeg', reason: '재생 정보를 받지 못했습니다' };
+    HV.at[ch] = Date.now();
+    return HV.plan[ch];
+  }
+}
+function hvFailed(ch) {
+  const f = HV.fail[ch];
+  if (!f) return false;
+  return Date.now() - f.at < 90000;      // 90초 뒤에는 한 번 더 시도한다
+}
+function hvTile(ch) {
+  const cell = cells[ch] || document.getElementById('cell-' + ch);
+  return cell ? cell.querySelector('video.hv') : null;
+}
+function hvBadge(ch) {
+  const cell = cells[ch] || document.getElementById('cell-' + ch);
+  return cell ? cell.querySelector('.video-tag') : null;
+}
+
+/* 타일 하나의 <video>를 보장하고, 소스가 바뀌었으면 새로 물린다 */
+function hvEnsure(ch, info) {
+  const el = hvTile(ch);
+  const cell = cells[ch];
+  if (!el || !cell) return null;
+  const src = hvAbsolute(info.src);
+  const sig = `${info.kind}|${src}|${info.loop ? 1 : 0}`;
+  if (el.dataset.sig === sig) return el;
+  el.dataset.sig = sig;
+  hvDetach(ch, el);
+  el.loop = !!info.loop;
+  el.muted = true;                        // 격자에서는 늘 음소거(자동재생 허용)
+  if (info.kind === 'hls' && window.Hls && window.Hls.isSupported()) {
+    try {
+      const h = new window.Hls({ enableWorker: true, lowLatencyMode: false,
+                                 maxBufferLength: 8, backBufferLength: 6 });
+      h.on(window.Hls.Events.ERROR, (ev, data) => {
+        if (data && data.fatal) hvFail(ch, 'HLS 재생 실패');
+      });
+      h.loadSource(src);
+      h.attachMedia(el);
+      HV.hls[ch] = h;
+      return el;
+    } catch (e) { /* 아래 기본 src로 물러난다 */ }
+  }
+  el.src = src;
+  return el;
+}
+function hvDetach(ch, el) {
+  const h = HV.hls[ch];
+  if (h) { try { h.destroy(); } catch (e) { } delete HV.hls[ch]; }
+  if (!el) return;
+  try { el.pause(); } catch (e) { }
+  try { el.removeAttribute('src'); el.load(); } catch (e) { }
+}
+function hvMarkTile(ch, on, note) {
+  const cell = cells[ch];
+  const cv = cell ? cell.querySelector('.cv') : null;
+  if (cv) cv.classList.toggle('video-on', !!on);
+  const tag = hvBadge(ch);
+  if (tag) {
+    tag.hidden = !on && !note;
+    tag.textContent = on ? 'GPU 재생' : (note || '');
+  }
+  HV.on[ch] = !!on;
+}
+async function hvPost(ch, on) {
+  try {
+    await fetch(`/api/ch/${ch}/html5`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: !!on }),
+    });
+  } catch (e) { /* 서버가 없으면 그냥 MJPEG로 돈다 */ }
+}
+function hvFail(ch, msg) {
+  const n = (HV.fail[ch]?.n || 0) + 1;
+  HV.fail[ch] = { n, at: Date.now(), msg: msg || '재생 실패' };
+  hvStopTile(ch, msg || 'MJPEG 전환');
+  hvPost(ch, false);
+}
+function hvStopTile(ch, note) {
+  const el = hvTile(ch);
+  if (el) { hvDetach(ch, el); el.hidden = true; }
+  if (HV.on[ch]) hvPost(ch, false);
+  hvMarkTile(ch, false, note || '');
+  const z = $('#zoom-video');
+  if (z && Z.ch === ch && !z.hidden) stopZoomVideo();
+}
+
+/* render()가 1초마다 부른다 — 소스가 바뀌지 않았으면 하는 일이 없다 */
+async function hvSync(ch) {
+  const c = hvChannel(ch);
+  if (!c) return;
+  const info = await hvPlan(ch);
+  const el = hvTile(ch);
+  if (!el) return;
+  if (info.mode !== 'video' || hvFailed(ch)) {
+    if (HV.on[ch] || !el.hidden) hvStopTile(ch);
+    const tag = hvBadge(ch);
+    if (tag && info.mode !== 'video' && info.reason && !HV.on[ch]) {
+      tag.hidden = true;        // MJPEG로 이미 잘 나오면 굳이 표시하지 않는다
+    }
+    return;
+  }
+  if (!hvEnsure(ch, info)) return;
+  el.hidden = false;
+  if (!el.paused && HV.on[ch]) return;
+  try {
+    el.muted = true;
+    const p = el.play();
+    if (p && typeof p.catch === 'function') p.catch(() => {
+      // 자동재생이 막혔다(소리 있는 요소·정책) — 음소거로 한 번 더
+      el.muted = true;
+      const q = el.play();
+      if (q && typeof q.catch === 'function') q.catch(() => hvFail(ch, '자동재생 차단'));
+    });
+  } catch (e) { hvFail(ch, '재생 시작 실패'); }
+}
+
+function hvWatchPlaying(ch, el) {
+  const mark = () => {
+    if (HV.fail[ch] && Date.now() - HV.fail[ch].at < 90000) return;
+    hvMarkTile(ch, true);
+    hvPost(ch, true);
+  };
+  el.addEventListener('playing', mark);
+  el.addEventListener('loadeddata', () => { if (!el.paused) mark(); });
+  el.addEventListener('error', () => hvFail(ch, '영상 재생 실패'));
+  el.addEventListener('stalled', () => { if (!el.paused && el.readyState < 2) hvFail(ch, '영상 멈춤'); });
+}
+
+/* 20초마다 '아직 보고 있다'고 알린다 — 서버는 그동안 저부하로 감시한다 */
+function hvHeartbeat() {
+  const now = Date.now();
+  if (now - HV.beat < 20000) return;
+  HV.beat = now;
+  Object.keys(HV.on).forEach(ch => { if (HV.on[ch]) hvPost(+ch, true); });
+  // 확대 화면만 <video>로 재생 중인 채널도 알린다
+  if (Z.ch && Z.h5) hvPost(Z.ch, true);
+}
+
+/* ---------------- 확대 화면의 <video> (소리까지 이 요소에서) ---------------- */
+function zoomVideo() { const v = $('#zoom-video'); return v && !v.hidden ? v : null; }
+function stopZoomVideo() {
+  const v = $('#zoom-video');
+  if (!v) return;
+  try { v.muted = true; v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { }
+  v.hidden = true;
+  const st = $('#zoom-stage');
+  if (st) st.classList.remove('video-on');
+  if (Z.h5) { Z.h5 = false; Z.on = false; Z.gain = null; audioUI(); }
+}
+async function startZoomVideo(ch) {
+  const info = HV.plan[ch] || await hvPlan(ch);
+  const v = $('#zoom-video');
+  if (!v || !info || info.mode !== 'video' || hvFailed(ch)) { stopZoomVideo(); return false; }
+  const src = hvAbsolute(info.src);
+  if (v.dataset.sig !== `${info.kind}|${src}`) {
+    stopZoomVideo();
+    v.dataset.sig = `${info.kind}|${src}`;
+    v.loop = !!info.loop;
+    v.muted = !Z.on;
+    try { v.volume = Z.vol; } catch (e) { }
+    if (info.kind === 'hls' && window.Hls && window.Hls.isSupported()) {
+      try {
+        const h = new window.Hls({ enableWorker: true, lowLatencyMode: false,
+                                   maxBufferLength: 10, backBufferLength: 8 });
+        h.on(window.Hls.Events.ERROR, (ev, data) => {
+          if (data && data.fatal) { stopZoomVideo(); hvFail(ch, 'HLS 재생 실패'); }
+        });
+        h.loadSource(src);
+        h.attachMedia(v);
+        HV.hls['z' + ch] = h;
+      } catch (e) { v.src = src; }
+    } else {
+      v.src = src;
+    }
+    v.addEventListener('error', () => { if (Z.ch === ch) { stopZoomVideo(); hvFail(ch, '영상 재생 실패'); } },
+                       { once: true });
+  }
+  v.hidden = false;
+  const st = $('#zoom-stage');
+  if (st) st.classList.add('video-on');
+  // 확대하는 동안 타일의 <video>는 잠시 멈춰 GPU·디코더를 한 번만 쓴다(닫으면 1초 안에 다시 돈다)
+  const tile = hvTile(ch);
+  if (tile) { try { tile.pause(); } catch (e) { } }
+  v.muted = !Z.on;
+  try { v.volume = Z.vol; } catch (e) { }
+  try {
+    const p = v.play();
+    if (p && typeof p.catch === 'function') p.catch(() => { v.muted = true; const q = v.play(); if (q && q.catch) q.catch(() => { }); });
+  } catch (e) { }
+  hvPost(ch, true);
+  return true;
+}
+
 function connectState() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws/state`);
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';  const ws = new WebSocket(`${proto}://${location.host}/ws/state`);
   ws.onmessage = ev => { try { S.data = JSON.parse(ev.data); render(); } catch (e) { } };
   ws.onclose = () => setTimeout(async () => { await fetchState(); connectState(); }, 1500);
   ws.onerror = () => ws.close();
@@ -1471,6 +2013,25 @@ function connectState() {
 async function fetchState() {
   try { S.data = await (await fetch('/api/state', { cache: 'no-store' })).json(); render(); } catch (e) { }
 }
+
+/* 상단 GPU 표시 (v1.1.17) — 디코딩·화면 그리기가 그래픽카드로 가는지 한눈에 */
+async function loadGpuPill() {
+  const el = $('#gpu-pill');
+  if (!el) return;
+  try {
+    const j = await (await fetch('/api/system/gpu', { cache: 'no-store' })).json();
+    const name = j.backend ? String(j.label || '').replace('GPU 자동 ', '').replace(/[()]/g, '') : '';
+    el.textContent = j.backend ? `GPU ${name}` : 'CPU';
+    el.hidden = false;
+    el.classList.toggle('cpu', !j.backend);
+    el.title = j.backend
+      ? `GPU 가속: ${j.label}${j.verified ? ' (검증됨)' : ''} — 영상 디코딩을 그래픽카드로 넘겨 CPU·발열·팬 소음을 줄입니다`
+      : 'CPU로 동작 중 — 이 컴퓨터에서 쓸 수 있는 GPU 가속을 찾지 못했습니다';
+  } catch (e) { /* 표시만 생략 — 재생·감시는 그대로 */ }
+}
+window.__sdiGpu = async refresh => (await (await fetch('/api/system/gpu' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' })).json());
+window.__sdiVideoState = () => ({ on: Object.keys(HV.on).filter(k => HV.on[k]).map(Number),
+                                   plan: HV.plan, fail: HV.fail });
 
 /* ---------------- 보기 전환 ---------------- */
 function setView(v) {
@@ -2662,7 +3223,10 @@ function inputFields(ch) {
   }
   if (p.kind === 'url') {
     return `<div class="in-fields">
-      <input data-in-url="${ch.ch}" value="${escapeAttr(p.url)}" placeholder="https://www.youtube.com/watch?v=… · https://…/live.m3u8 · rtsp://…">
+      <div class="in-line">
+        <input data-in-url="${ch.ch}" value="${escapeAttr(p.url)}" placeholder="https://www.youtube.com/watch?v=… · https://…/live.m3u8 · rtsp://…">
+        <button class="btn small" data-preset-pick="${ch.ch}" title="저장해 둔 주소 목록에서 골라 바로 넣습니다">저장 목록</button>
+      </div>
       <span class="in-hint">유튜브·페이지 주소는 yt-dlp로 실제 스트림 주소를 뽑아 연결합니다. 주소가 만료되면 저장한 원래 주소로 자동 재해석합니다.</span></div>`;
   }
   const devOpts = ['<option value="">장치 선택</option>'].concat(
@@ -2821,8 +3385,9 @@ function renderInputPanel() {
       if (!el) return;
       if (f.path) {
         const ver = String(f.version || '').replace(/\s*Copyright.*$/, '');
+        const gpu = (f.gpu && f.gpu.label) ? ` · 가속: ${f.gpu.label}` : '';
         el.className = 'msg ok';
-        el.textContent = `지금 쓰는 FFmpeg: ${f.source}` + (ver ? ` · ${ver}` : '')
+        el.textContent = `지금 쓰는 FFmpeg: ${f.source}` + (ver ? ` · ${ver}` : '') + gpu
           + ' — 영상 파일·유튜브·RTMP는 이 FFmpeg로 바로 돌아갑니다.'
           + (f.bundled ? ' SDI 보드만 DeckLink 지원 FFmpeg 경로를 지정하세요.'
                        : ' SDI 보드는 DeckLink 지원 FFmpeg인지 위 경로·[장치 검색]으로 확인하세요.');
@@ -2843,6 +3408,8 @@ function renderInputPanel() {
   $$('#panel-input input[data-in-url]').forEach(inp => inp.oninput = () => {
     S.pending[+inp.dataset.inUrl] = Object.assign(pendingOf(+inp.dataset.inUrl), { url: inp.value });
   });
+  // v1.1.17 — 저장 주소 목록에서 골라 이 채널에 바로 넣는다
+  $$('#panel-input [data-preset-pick]').forEach(b => b.onclick = () => openPresetDlg(+b.dataset.presetPick));
   $$('#panel-input select[data-in-port]').forEach(sel => sel.onchange = () => {
     setPending(+sel.dataset.inPort, { port_no: Number(sel.value) });
   });
@@ -3186,6 +3753,7 @@ async function bulkApplyFiles() {
 const Z = {
   ch: null, on: false, ws: null, ctx: null, gain: null,
   next: 0, rate: 48000, vol: 0.8, bytes: 0, seq: 0, dataTimer: 0, err: '',
+  h5: false,          // v1.1.17 — 소리를 <video>에서 바로 듣고 있는가
 };
 
 function addCanvas(ch, cv) {
@@ -3215,7 +3783,9 @@ function audioUI() {
   b.classList.toggle('on', Z.on);
   b.setAttribute('aria-pressed', Z.on ? 'true' : 'false');
   // 켜진 상태에서는 소리가 없어도 끌 수 있게 버튼을 살려 둔다.
-  b.disabled = !Z.ch || (!Z.on && !!ch && !ch.audio_available);
+  // v1.1.17 — <video>로 직접 재생하는 채널은 서버 상태와 무관하게 소리를 켤 수 있다.
+  const hvReady = !!(Z.ch && HV.plan[Z.ch] && HV.plan[Z.ch].mode === 'video');
+  b.disabled = !Z.ch || (!Z.on && !!ch && !ch.audio_available && !hvReady);
 }
 function syncAudioVolume(fromInput) {
   const input = $('#audio-vol'), label = $('#audio-vol-tx');
@@ -3240,6 +3810,9 @@ function syncAudioVolume(fromInput) {
       } else Z.gain.gain.value = Z.vol;
     } catch (e) { try { Z.gain.gain.value = Z.vol; } catch (_) { } }
   }
+  // v1.1.17 — <video>로 듣는 중이면 그 요소의 볼륨을 바로 바꾼다.
+  const hv = zoomVideo();
+  if (hv) { try { hv.volume = Z.vol; } catch (e) { } }
   if (fromInput) {
     try { localStorage.setItem('sdi.vol', String(percent)); } catch (e) { }
   }
@@ -3258,6 +3831,9 @@ function audioFail(message, seq) {
 }
 async function audioStart() {
   if (!Z.ch) return;
+  // v1.1.17 — 확대 화면이 <video>로 직접 재생 중이면 그 요소의 음소거만 풀어 준다.
+  //   같은 스트림에서 나온 소리라 **립싱크가 정확히 맞고**, PCM 변환도 필요 없다.
+  if (startVideoAudio()) return;
   const ch = audioChannel();
   if (ch && !ch.audio_available) {
     audioFail('이 채널은 소리가 없습니다');
@@ -3352,6 +3928,24 @@ async function audioStart() {
   window.__sdiAudioState = () => ({ ch: Z.ch, on: Z.on, bytes: Z.bytes, rate: Z.rate,
                                     ctx: Z.ctx ? Z.ctx.state : '' });
 }
+function startVideoAudio() {
+  const v = zoomVideo();
+  const info = Z.ch ? HV.plan[Z.ch] : null;
+  if (!v || !info || info.mode !== 'video') return false;
+  audioStop(true);
+  try {
+    v.muted = false;
+    v.volume = Math.max(0, Math.min(1, Z.vol));
+  } catch (e) { return false; }
+  Z.on = true;
+  Z.h5 = true;
+  Z.seq += 1;
+  const p = v.play();
+  if (p && typeof p.catch === 'function') p.catch(() => { });
+  audioUI();
+  setAudioState('재생 중 · 영상 소리(립싱크 일치)');
+  return true;
+}
 function audioStop(silent) {
   Z.seq += 1;                    // 진행 중인 audioStart가 뒤늦게 다시 켜지 못하게
   clearTimeout(Z.dataTimer); Z.dataTimer = 0;
@@ -3361,6 +3955,11 @@ function audioStop(silent) {
   }
   if (Z.ctx) { const ctx = Z.ctx; Z.ctx = null; try { ctx.close(); } catch (e) { } }
   Z.gain = null; Z.next = 0; Z.on = false;
+  if (Z.h5) {
+    Z.h5 = false;
+    const v = $('#zoom-video');
+    if (v) { try { v.muted = true; } catch (e) { } }
+  }
   if (!silent) Z.err = '';
   audioUI();
   if (!silent && Z.ch) setAudioState('소리 꺼짐 — [소리 켜기]');
@@ -3413,6 +4012,7 @@ function openClip(rawInc) {
   const inc = incidentView(rawInc);
   safeRun('메뉴 닫기', () => closeDrawer());
   safeRun('확대 화면 소리 끄기', () => audioStop(true));
+  safeRun('확대 화면 영상 정리', stopZoomVideo);
   if (Z.ch) safeRun('확대 화면 정리', () => removeCanvas(Z.ch, $('#zoom-canvas')));
   Z.ch = null;
   const m = setHidden('#modal', false);
@@ -3457,6 +4057,8 @@ function openLive(chNo) {
   const img = $('#modal-img');
   if (img) { img.hidden = true; img.removeAttribute('src'); }
   addCanvas(chNo, $('#zoom-canvas'));
+  // v1.1.17 — 로컬 파일·HLS면 확대 화면도 <video>로 직접 재생(소리까지 여기서)
+  void startZoomVideo(chNo);
   audioUI();
   safeRun('확대 화면 표시', renderZoom);
   setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
@@ -3469,6 +4071,7 @@ function closeModal() {
   setHidden('#modal', true);
   setHidden('#zoom-stage', true);
   safeRun('확대 화면 소리 끄기', () => audioStop(true));
+  safeRun('확대 화면 영상 정리', stopZoomVideo);
   if (chNo) safeRun('확대 화면 정리', () => removeCanvas(chNo, $('#zoom-canvas')));
   const v = $('#modal-video');
   if (v) { try { v.pause(); } catch (e) { } v.removeAttribute('src'); }
@@ -3513,6 +4116,8 @@ function openAddSource() {
   $('#as-msg').className = 'msg';
   $('#as-msg').textContent = '';
   syncAddSourceKind();
+  // v1.1.17 — 저장 주소 목록을 먼저 보여 준다(탭 한 번으로 주소가 들어간다)
+  safeRun('저장 주소 목록', () => { void renderPresetChips(); });
   setTimeout(() => { try { $('#as-title').focus(); } catch (e) { } }, 30);
 }
 function closeAddSource() { setHidden('#addsrc', true); }
@@ -4267,6 +4872,8 @@ function bindCriticalControls() {
     // ESC는 맨 위 창 하나만 닫는다. 확대 화면과 메뉴가 겹쳐 있어도
     // 확대 화면부터 닫히고, 메뉴는 다음 ESC에서 닫힌다.
     const modal = $('#modal'), upd = $('#upd'), addsrc = $('#addsrc'), tgwin = $('#tgwin');
+    const pdlg = $('#presetdlg');
+    if (pdlg && !pdlg.hidden) { safeRun('저장 목록 닫기', closePresetDlg); return; }
     if (modal && !modal.hidden) { safeRun('확대 화면 닫기', closeModal); return; }
     if (upd && !upd.hidden) { safeRun('업데이트 창 닫기', closeUpdate); return; }
     if (addsrc && !addsrc.hidden) { safeRun('소스 추가 창 닫기', closeAddSource); return; }
@@ -4293,6 +4900,7 @@ async function boot() {
   await fetchState();
   connectState();
   connectVideo();
+  safeRun('GPU 표시', () => { void loadGpuPill(); });
 
   safeBind('#view-tabs', e => {
     const btn = e.target.closest('.tab');      // 아이콘·글자를 눌러도 전환되도록
@@ -4364,6 +4972,16 @@ async function boot() {
   safeBind('#as-cancel', closeAddSource);
   safeBind('#as-go', submitAddSource);
   safeBind('#addsrc', e => { if (e.target.id === 'addsrc') closeAddSource(); });
+  // v1.1.17 — 저장 주소 목록(프리셋)
+  safeBind('#as-save-preset', () => { void saveCurrentAsPreset(); });
+  safeBind('#as-manage-preset', () => { void openPresetDlg(0); });
+  safeBind('#preset-close', closePresetDlg);
+  safeBind('#presetdlg', e => { if (e.target.id === 'presetdlg') closePresetDlg(); });
+  safeBind('#preset-add-go', () => { void addPresetFromDlg(); });
+  safeBind('#preset-save-edit', () => { void savePresetEdit(); });
+  safeBind('#preset-cancel-edit', cancelPresetEdit);
+  safeBind('#preset-reset', () => { void resetPresets(); });
+  safeRun('저장 주소 목록 준비', () => { void loadPresets(); });
   safeBind('#upd-download', downloadUpdate);
   safeBind('#upd-apply', applyUpdate);
   safeBind('#upd-open', openUpdFolder);

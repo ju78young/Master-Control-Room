@@ -130,6 +130,26 @@ def _ffmpeg() -> str:
     return f"{ver.split(' Copyright')[0][:56]}{used}"
 
 
+def _gpu() -> str:
+    """GPU 가속 자동 감지 결과(v1.1.17) — 가속이 없어도 실패가 아니다(CPU로 돈다).
+
+    점검에서 이름이 보이면 그 컴퓨터에서는 디코딩이 그래픽카드로 간다는 뜻이다.
+    `--self-check`를 빌드 CI가 돌리므로, 묶은 빌드에서도 감지가 이뤄지는지 확인된다.
+    """
+    from .sysenv import ffmpeg_info
+
+    info = ffmpeg_info()
+    gpu = info.get("gpu") or {}
+    label = gpu.get("label") or "CPU"
+    if gpu.get("backend"):
+        more = " · 검증됨" if gpu.get("verified") else ""
+        if gpu.get("encoders"):
+            more += " · 인코더 " + ",".join(gpu["encoders"][:2])
+        return f"{label}{more}"
+    avail = ", ".join(gpu.get("hwaccels") or []) or "없음"
+    return f"{label} (이 빌드가 아는 가속: {avail})"
+
+
 def run_self_check(config: Config | None = None) -> int:
     checks = [
         ("python", lambda: sys.version.split()[0]),
@@ -146,6 +166,7 @@ def run_self_check(config: Config | None = None) -> int:
         ("SSL 인증서 환경", _ssl_env),
         ("yt-dlp(유튜브)", _ytdlp),
         ("FFmpeg(영상·SDI)", _ffmpeg),
+        ("GPU 가속", _gpu),
         ("앱 창(pywebview)", _webview),
         ("채널 정의", lambda: f"{len((config or Config()).channels())}채널"),
     ]

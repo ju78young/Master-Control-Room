@@ -19,7 +19,7 @@ import numpy as np
 
 from .analysis import (AudioAnalyzer, FrameAnalyzer, Rules, evaluate, gray_tone_state,
                        status_of)
-from . import sources
+from . import gpu, sources
 from .audio import AudioHub
 from .config import PREVIEW_PROFILES, PREVIEW_PROFILE_DEFAULT, STORAGE
 from .logo import LogoDetector, logo_mode_for
@@ -69,6 +69,12 @@ class ChannelWorker(threading.Thread):
         # v1.1.2 — 항목별 기준·등급과 채널별 제외는 설정에서 바로 읽는다(저장 즉시 apply_settings).
         self.issue_cfg = config.issue_items()
         self.ch_exclude = list(config.channel_rules(self.ch).get("exclude") or [])
+        # v1.1.17 — 화면이 <video>로 직접 보고 있는 동안의 낮은 감시 모드
+        # (이 값들은 _read_profile()보다 먼저 있어야 한다 — 그 함수가 이 값을 본다)
+        self._html5_seen = 0.0         # 마지막으로 '보고 있다'는 신호를 받은 시각
+        self._html5_checked = 0.0      # 마지막으로 만료를 확인한 시각
+        self._hw_off = False           # GPU 가속이 실제로 실패해 CPU로 내려갔는지
+        self.lip_note = ""             # 립싱크 상태 한 줄(화면·보고용)
         # v1.1.3 — 감시 화면 화질·부하 모드(프리뷰 최대 높이·목표 fps)
         self._profile = self._read_profile()
         self.test_pattern = False
@@ -144,11 +150,63 @@ class ChannelWorker(threading.Thread):
 
     # ---------- 감시 화질·부하 모드(v1.1.3) ----------
     def _read_profile(self) -> dict:
-        """설정의 화질 모드 → 워커가 쓰는 한 벌(최대 높이·fps·JPEG 품질)."""
+        """설정의 화질 모드 → 워커가 쓰는 한 벌(최대 높이·fps·JPEG 품질).
+
+        v1.1.17 — 화면이 <video>로 직접(GPU) 재생 중이면 장애 판정에 필요한 만큼만
+        낮춘다(360p·5fps). 그동안 서버는 사실상 CPU를 쓰지 않고, 화면 품질은
+        브라우저가 원본으로 그린다.
+        """
         try:
-            return dict(self.config.preview_profile_spec())
+            base = dict(self.config.preview_profile_spec())
         except Exception:                     # 설정 객체가 단순한 시험용일 때
-            return dict(PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT])
+            base = dict(PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT])
+        if self.html5_active():
+            return self.analysis_profile(base)
+        return base
+
+    @staticmethod
+    def analysis_profile(base: dict) -> dict:
+        """<video> 재생 중 서버가 쓰는 낮은 모드 — 장애 판정에 충분한 최소치."""
+        try:
+            h = int(base.get("height") or 480)
+            fps = float(base.get("fps") or 15)
+            q = int(base.get("quality") or 65)
+        except (TypeError, ValueError):
+            h, fps, q = 480, 15.0, 65
+        height = max(180, min(360, h))
+        return {"key": base.get("key", "low"),
+                "label": f"{base.get('label', '저부하')} · 영상 직접 재생",
+                "short": f"{height}p", "height": height,
+                "width": max(2, int(round(height * 16 / 9 / 2.0)) * 2),
+                "fps": min(5.0, fps), "quality": min(50, q), "html5": True,
+                "desc": "브라우저가 GPU로 원본을 재생하는 동안 서버는 장애 판정만 합니다"}
+
+    def html5_active(self, now: Optional[float] = None) -> bool:
+        """화면이 <video>로 이 채널을 보고 있는가 — 45초 신호가 없으면 저절로 꺼진다.
+
+        화면은 20초마다 살아 있다고 알린다. 탭을 닫거나 영상 재생이 실패해
+        신호가 끊기면 45초 뒤 원래 화질 모드로 돌아간다(감시는 그동안 계속).
+        """
+        now = time.time() if now is None else now
+        return bool(self._html5_seen) and (now - self._html5_seen) < 45.0
+
+    def set_html5(self, on: bool) -> dict:
+        """화면의 '지금 <video>로 보고 있다' 신호 — 감시 모드를 바로 바꾼다."""
+        self._html5_seen = time.time() if on else 0.0
+        self._html5_checked = time.time()
+        self.lip_note = ("브라우저 직접 재생 — 영상·소리가 함께 와서 립싱크가 맞습니다"
+                         if on else "")
+        self.apply_html5_profile()
+        prof = self._profile or {}
+        return {"html5": bool(on), "fps": prof.get("fps"), "height": prof.get("height"),
+                "quality": prof.get("quality"), "label": prof.get("label", "")}
+
+    def apply_html5_profile(self) -> dict:
+        """감시 모드 재계산 — 소스를 다시 열지 않고 건너뛰기 수·JPEG 크기만 바꾼다."""
+        self._profile = self._read_profile()
+        self._profile_gen += 1                # 파일 루프가 건너뛰기 수를 다시 계산한다
+        self._jpeg_due = 0.0                  # 새 모드로 곧바로 한 장 내보낸다
+        return dict(self._profile)
 
     def apply_preview_profile(self) -> dict:
         """화질 모드 변경 — 소스를 다시 열지 않고 바로 갈아 끼운다(480p↔1080p)."""
@@ -439,6 +497,7 @@ class ChannelWorker(threading.Thread):
             self.stats["unified_av"] = True
             self.stream_start = time.time()
             self.position = 0.0
+            self.lip_note = "한 파일에서 영상·소리를 함께 읽음(동기)"
             next_t = time.monotonic()
             vcount = 0
             gen = self._profile_gen
@@ -615,17 +674,44 @@ class ChannelWorker(threading.Thread):
             self._sleep_or_stop(self._reconnect_delay)
 
     # ---------- 원격 스트림을 FFmpeg 파이프로 받기 (v1.1.16) ----------
+    def hwaccel(self) -> str:
+        """이 컴퓨터에서 검증된 GPU 가속 이름(없으면 "") — v1.1.17.
+
+        `gpu.detect()`는 한 번만 프로브하고 디스크에 기억하므로 호출은 싸다.
+        실제 디코딩이 실패해 CPU로 내려갔으면(_hw_off) 더 쓰지 않는다.
+        """
+        if getattr(self, "_hw_off", False):
+            return ""
+        try:
+            ffmpeg = (self.config.settings.get("decklink") or {}).get("ffmpeg_path", "")
+        except Exception:                                    # noqa: BLE001 — 시험용 설정 객체
+            ffmpeg = ""
+        try:
+            got = gpu.detect(ffmpeg)
+        except Exception:                                    # noqa: BLE001
+            return ""
+        return str(got.get("backend") or "")
+
+    def gpu_label(self) -> str:
+        """화면·상태에 보여 줄 한 줄 — `GPU 자동 (VideoToolbox)` / `CPU`."""
+        backend = self.hwaccel()
+        if not backend and getattr(self, "_hw_off", False):
+            return "CPU (GPU 디코딩 실패로 내려감)"
+        return gpu.label_for(backend)
+
     def build_pipe_cmd(self, path: str, ffmpeg: str, width: int, height: int,
                        fps: float) -> list[str]:
         """원격 스트림 → rawvideo(bgr24) 파이프 명령.
 
         화면비는 살리고 남는 부분은 검은 여백으로 채운다(pad) — 늘리지 않는다.
         `-rw_timeout`은 연결이 멈춰도 영원히 매달리지 않게 한다(마이크로초).
+        v1.1.17 — 검증된 GPU 가속이 있으면 디코딩을 그래픽카드로 넘긴다.
         """
         vf = (f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=decrease,"
               f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
         return [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                 "-rw_timeout", "15000000",
+                *gpu.input_args(self.hwaccel()),
                 "-i", path, "-map", "0:v:0", "-an", "-vf", vf,
                 "-pix_fmt", "bgr24", "-c:v", "rawvideo", "-f", "rawvideo", "pipe:1"]
 
@@ -765,6 +851,11 @@ class ChannelWorker(threading.Thread):
                 else:
                     self._prefer_pipe = False          # 다음에는 cv2부터 다시 시도
                     self.error = ("스트림을 열지 못했습니다" + (f" — {reason}" if reason else ""))[:300]
+                    if self.hwaccel():
+                        # GPU 디코딩으로 첫 프레임도 못 받았다 — CPU로 한 번 더 시도한다.
+                        self._hw_off = True
+                        self.stats["hw_fallback"] = int(self.stats.get("hw_fallback", 0)) + 1
+                        self.error = "GPU 디코딩 실패 — CPU로 다시 시도합니다"
                     self._retry_remote_source()
                 self._sleep_or_stop(self._reconnect_delay)
 
@@ -789,14 +880,19 @@ class ChannelWorker(threading.Thread):
         """v1.1.4 — 하드웨어 가속을 먼저 시도하고 안 되면 일반 열기로 폴백한다(P6).
 
         플랫폼·OpenCV 빌드에 따라 가속이 안 될 수 있어, 실패해도 감시는
-        그대로 돈다. 가속 성공 여부는 stats["hw_accel"]에 남긴다.
+        그대로 돈다. v1.1.17 — 어느 가속으로 열렸는지 `stats["hw_accel"]`에 남긴다.
         """
         try:
             cap = cv2.VideoCapture(path, cv2.CAP_FFMPEG,
                                    [cv2.CAP_PROP_HW_ACCELERATION,
                                     cv2.VIDEO_ACCELERATION_ANY])
             if cap.isOpened():
-                self.stats["hw_accel"] = True
+                label = "any"
+                try:
+                    label = int(cap.get(cv2.CAP_PROP_HW_ACCELERATION)) or "any"
+                except Exception:                            # noqa: BLE001
+                    pass
+                self.stats["hw_accel"] = label
                 return cap
             cap.release()
         except Exception:
@@ -1015,6 +1111,13 @@ class ChannelWorker(threading.Thread):
                 self.stats["jpeg"] = int(self.stats.get("jpeg", 0)) + 1
 
         if ts - self._last_analysis >= 1.0 / self.rules.analyze_fps:
+            # v1.1.17 — 화면이 <video>로 보고 있다는 신호가 끊기면(탭을 닫음·재생 실패)
+            # 1초 안에 원래 화질 모드로 돌아간다. 감시는 그동안에도 계속된다.
+            if ts - self._html5_checked >= 1.0:
+                self._html5_checked = ts
+                if self._html5_seen and not self.html5_active(ts):
+                    self._html5_seen = 0.0
+                    self.apply_html5_profile()
             # 강제 무신호 중에는 화면만 유지하고 화면 분석은 하지 않는다.
             if not forced_nosignal:
                 # 축소된 프리뷰로 판정하되, 블록 깨짐(8×8 경계)은 원본 해상도에서 잰다.
@@ -1242,6 +1345,15 @@ class ChannelWorker(threading.Thread):
             stream = container.streams.audio[0]
             resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48000)
             self.audio_available = True
+            if sources.is_remote(path):
+                # v1.1.17 — 영상·소리가 서로 다른 연결로 오는 무넘은 시작 시각부터 어긏난다.
+                # 영상이 실제로 흐르기 시작한 뒤에 소리를 내보내면 그 차이만큼 줄어든다.
+                waited = 0.0
+                while (not self._stop_evt.is_set() and not self._reload_audio.is_set()
+                       and not self.last_frame_at and waited < 4.0):
+                    time.sleep(0.05)
+                    waited += 0.05
+                self.lip_note = "영상 시작에 맞춰 소리 시작(근사 동기)"
             t0 = time.monotonic()
             consumed = 0
             try:

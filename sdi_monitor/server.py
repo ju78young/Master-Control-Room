@@ -21,16 +21,18 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, Response,
+                              StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 
 from .config import (APP_TITLE, EXCLUSION_FIELDS, INPUT_KINDS, ISSUE_ORDER, MAX_CHANNELS,
                      SAMPLES_DIR, STATIC_DIR, STORAGE, VERSION, Config, open_folder,
                      pointer_path, set_data_dir)
-from . import diagram, filepick
+from . import diagram, filepick, streamproxy
 from .engine import MonitorEngine
 from .netutil import all_ips, lan_ip, qr_png
 from .updater import PAGE_LATEST, UpdateManager
+from urllib.parse import urljoin
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -207,6 +209,22 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
         return ffmpeg_info(config.settings.get("decklink", {}).get("ffmpeg_path", ""))
 
+    @app.get("/api/system/gpu")
+    def gpu_state(refresh: int = 0) -> dict:
+        """GPU 하드웨어 가속 상태(v1.1.17) — 있으면 이름, 없으면 CPU.
+
+        `?refresh=1`은 캐시를 지우고 다시 프로브한다(드라이버를 새로 깐 뒤 확인용).
+        화면 상단의 GPU 표시와 설정의 안내가 이 값을 읽는다.
+        """
+        from . import gpu as gpu_mod
+
+        ffmpeg = config.settings.get("decklink", {}).get("ffmpeg_path", "")
+        if refresh:
+            gpu_mod.clear_cache()
+        info = gpu_mod.summary(ffmpeg)
+        info["ok"] = True
+        return info
+
     @app.post("/api/system/probe-url")
     def probe_url(request: Request, body: dict) -> dict:
         """인터넷 주소가 실제로 재생되는지 짧게 확인한다(v1.1.16).
@@ -375,6 +393,68 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         require_control(request)
         ensure_channel(ch)
         return {"ok": True, "channel": config.reset_meta(ch)}
+
+    @app.post("/api/channels/{ch}/alarm")
+    def channel_alarm(ch: int, request: Request, body: dict | None = None) -> dict:
+        """멀티뷰어 토글 — 이 채널의 알람만 끄거나 켜다(v1.1.17).
+
+        판정·클립·화면 표시는 그대로 두고 텔레그램 알람만 막는다.
+        저장은 바로 settings.json에 된다(앱을 다시 켜도 유지).
+        """
+        require_control(request)
+        ensure_channel(ch)
+        mute = bool((body or {}).get("mute", True))
+        try:
+            out = config.set_channel_alarm_mute(ch, mute)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        try:
+            engine.apply_issue_settings()
+        except Exception:                                      # noqa: BLE001 — 저장은 됐다
+            pass
+        return {"ok": True, **out}
+
+    # ---------- 인터넷 주소 저장 목록(프리셋, v1.1.17) ----------
+    @app.get("/api/presets")
+    def presets_list() -> dict:
+        """자주 쓰는 주소 목록 — 기본 지역민방 온에어 + 사용자가 저장한 것."""
+        return {"ok": True, "presets": config.stream_presets()}
+
+    @app.post("/api/presets")
+    def presets_add(request: Request, body: dict) -> dict:
+        require_control(request)
+        try:
+            item = config.add_preset(str((body or {}).get("name") or ""),
+                                     str((body or {}).get("url") or ""),
+                                     str((body or {}).get("tag") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"ok": True, "preset": item, "presets": config.stream_presets()}
+
+    @app.put("/api/presets/{pid}")
+    def presets_edit(pid: str, request: Request, body: dict) -> dict:
+        """이름·주소 고치기 — 주소가 바뀌어도 [수정]으로 바로 고쳐 쓴다."""
+        require_control(request)
+        try:
+            item = config.update_preset(pid, str((body or {}).get("name") or ""),
+                                        str((body or {}).get("url") or ""),
+                                        str((body or {}).get("tag") or ""))
+        except KeyError as exc:
+            raise HTTPException(404, str(exc).strip("'")) from None
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"ok": True, "preset": item, "presets": config.stream_presets()}
+
+    @app.delete("/api/presets/{pid}")
+    def presets_delete(pid: str, request: Request) -> dict:
+        require_control(request)
+        return {"ok": True, "presets": config.remove_preset(pid)}
+
+    @app.post("/api/presets/reset")
+    def presets_reset(request: Request) -> dict:
+        """기본 목록으로 복원(지운 기본 주소도 돌아온다)."""
+        require_control(request)
+        return {"ok": True, "presets": config.reset_presets()}
 
     @app.post("/api/channels/{ch}/source")
     def set_source(ch: int, request: Request, body: dict) -> dict:
@@ -1068,6 +1148,171 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "qr_png": "/api/telegram/qr"}
 
     # ---------- 영상 ----------
+    # v1.1.17 — 브라우저 <video> 직접 재생(GPU 가속)으로 넘기기 위한 판단·프록시.
+    #   원칙: 브라우저가 직접 읽을 수 있으면 그 길로(립싱크 100%·CPU 거의 0),
+    #   안 되는 입력(DeckLink·RTSP·페이지 주소 등)은 기존 MJPEG로 그대로 폴백한다.
+    _allow = streamproxy.AllowList()
+
+    def _worker_or_404(ch: int):
+        ensure_channel(ch)
+        w = engine.workers.get(ch)
+        if w is None:
+            raise HTTPException(404, "없는 채널")
+        return w
+
+    def _source_url(ch: int) -> str:
+        w = engine.workers.get(ch)
+        return str(getattr(w, "path", "") or "")
+
+    @app.get("/api/ch/{ch}/play")
+    def play_info(ch: int) -> dict:
+        """이 채널을 브라우저 <video>로 재생할 수 있는지 알려 준다(v1.1.17).
+
+        화면은 mode=video면 타일의 canvas 대신 <video>를 켜고, mjpeg면 지금처럼
+        JPEG 경로를 쓴다. reason은 화면에 그대로 보여 주는 안내문이다.
+        """
+        w = _worker_or_404(ch)
+        cfg = config.channel(ch)
+        source = str(getattr(w, "path", "") or "")
+        info = streamproxy.plan(ch, {**cfg, "source": source}, w)
+        info["ch"] = ch
+        info["source"] = source
+        info["gpu"] = (gpu_label())
+        info["ok"] = True
+        if info.get("kind") in ("hls", "http"):
+            _allow.allow_source(ch, source)
+        return info
+
+    def gpu_label() -> str:
+        try:
+            from . import gpu as gpu_mod
+
+            return gpu_mod.detect(config.settings.get("decklink", {}).get("ffmpeg_path", "")).get(
+                "label") or "CPU"
+        except Exception:                                      # noqa: BLE001
+            return "CPU"
+
+    @app.get("/api/ch/{ch}/media")
+    def media_stream(ch: int, request: Request):
+        """로컬 영상 파일을 브라우저 <video>에 그대로 넘긴다 — Range(부분 요청) 지원.
+
+        <video>는 재생 위치를 옮길 때 `Range: bytes=a-b`로 요청한다. 이걸 200으로
+        돌려주면 브라우저가 끝까지 받을 때까지 기다리거나 아예 재생하지 않는다.
+        지원 형식이 아니면 416을 돌려주고, 화면은 MJPEG 폴백으로 넘어간다.
+        """
+        w = _worker_or_404(ch)
+        path = str(getattr(w, "path", "") or "")
+        if not streamproxy.safe_local(path):
+            raise HTTPException(404, "파일을 찾지 못했습니다")
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            raise HTTPException(404, "파일을 읽지 못했습니다") from None
+        ctype = streamproxy.content_type_for(path)
+        rng = streamproxy.parse_range(request.headers.get("range", ""), size)
+        headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store"}
+        if request.headers.get("range") and rng is None:
+            return Response(status_code=416,
+                            headers={**headers, "Content-Range": f"bytes */{size}"})
+        if rng is None:
+            start, end = 0, size - 1
+            headers["Content-Length"] = str(size)
+            return StreamingResponse(streamproxy.iter_file(path, start, end),
+                                     media_type=ctype, headers=headers)
+        start, end = rng
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        headers["Content-Length"] = str(end - start + 1)
+        return StreamingResponse(streamproxy.iter_file(path, start, end),
+                                 status_code=206, media_type=ctype, headers=headers)
+
+    @app.get("/api/ch/{ch}/stream")
+    def hls_stream(ch: int, u: str = ""):
+        """HLS 플레이리스트를 받아 주소를 프록시 주소로 바꿔 준다(v1.1.17).
+
+        브라우저의 hls.js는 다른 사이트의 m3u8을 CORS 때문에 못 읽는다. 서버가
+        한 번 받아 주소만 바꿔 주면, 세그먼트는 아래 /seg가 그대로 흘려 준다.
+        `u`가 있으면 하위 플레이리스트(화질별) 요청이다.
+        """
+        _worker_or_404(ch)
+        source = _source_url(ch)
+        target = streamproxy.unquote_url(u) if u else source
+        if not target:
+            raise HTTPException(400, "재생할 주소가 없습니다")
+        if u and not _allow.allow(ch, target):
+            raise HTTPException(403, "허용되지 않은 주소입니다")
+        prefix = f"/api/ch/{ch}/seg?u="
+        try:
+            code, text, headers = streamproxy.fetch_text(target)
+        except Exception as exc:                               # noqa: BLE001
+            raise HTTPException(502, f"플레이리스트를 받지 못했습니다: {exc}"[:200]) from None
+        if code >= 400 or "#EXTM3U" not in (text or ""):
+            raise HTTPException(502, f"HLS 플레이리스트가 아닙니다(HTTP {code})")
+        # 이 플레이리스트가 가리키는 호스트를 기억 → /seg가 그 호스트만 통과시킨다.
+        for raw in (text or "").splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#"):
+                _allow.remember(ch, urljoin(target, line))
+        body = streamproxy.rewrite_playlist(text, target, prefix)
+        return Response(content=body, media_type="application/vnd.apple.mpegurl",
+                        headers={"Cache-Control": "no-store",
+                                 "Access-Control-Allow-Origin": "*"})
+
+    @app.get("/api/ch/{ch}/seg")
+    def hls_segment(ch: int, u: str, request: Request):
+        """HLS 세그먼트(.ts·.m4s·키)를 그대로 흘려 준다 — Range도 넘겨준다."""
+        _worker_or_404(ch)
+        target = streamproxy.unquote_url(u)
+        if not target:
+            raise HTTPException(400, "주소가 비었습니다")
+        if not _allow.allow(ch, target):
+            raise HTTPException(403, "허용되지 않은 주소입니다")
+        try:
+            r = streamproxy.open_stream(target, request.headers.get("range", ""))
+        except Exception as exc:                               # noqa: BLE001
+            raise HTTPException(502, f"세그먼트를 받지 못했습니다: {exc}"[:200]) from None
+        status = int(getattr(r, "status_code", 200))
+        if status >= 400:
+            try:
+                r.close()
+            except Exception:                                  # noqa: BLE001
+                pass
+            raise HTTPException(502, f"세그먼트 응답 {status}")
+        out_headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store",
+                       "Access-Control-Allow-Origin": "*"}
+        src_headers = dict(getattr(r, "headers", {}) or {})
+        for key in ("Content-Type", "Content-Length", "Content-Range", "Last-Modified"):
+            val = src_headers.get(key)
+            if val:
+                out_headers[key] = val
+        out_headers.setdefault("Content-Type", streamproxy.content_type_for(target))
+
+        def body():
+            try:
+                for chunk in r.iter_content(chunk_size=64 * 1024):
+                    if chunk:
+                        yield chunk
+            finally:
+                try:
+                    r.close()
+                except Exception:                              # noqa: BLE001
+                    pass
+
+        return StreamingResponse(body(), status_code=status, headers=out_headers)
+
+    @app.post("/api/ch/{ch}/html5")
+    def html5_view(ch: int, body: dict | None = None) -> dict:
+        """화면이 이 채널을 <video>로 보고 있다고 알린다(v1.1.17) — 서버 부하를 낮춘다.
+
+        브라우저가 영상·소리를 직접 받아 GPU로 그리는 동안, 서버는 장애 판정에
+        필요한 만큼만(낮은 fps·작은 크기) 디코딩한다. 화면이 사라지거나 실패하면
+        `on:false`로 알리거나 45초 뒤저절로 돌아간다.
+        """
+        w = _worker_or_404(ch)
+        on = bool((body or {}).get("on", True))
+        info = w.set_html5(on)
+        info.update({"ok": True, "ch": ch})
+        return info
+
     @app.get("/stream/{ch}.mjpg")
     def mjpeg(ch: int) -> StreamingResponse:
         ensure_channel(ch)

@@ -185,12 +185,31 @@ def find_ffmpeg(configured: str | None = None) -> str | None:
 
 
 def ffmpeg_info(configured: str | None = None) -> dict:
-    """화면·점검용 요약 — 경로·출처·버전·묶음 여부."""
+    """화면·점검용 요약 — 경로·출처·버전·묶음 여부 + GPU 가속(v1.1.17)."""
     path, source = find_ffmpeg_source(configured)
-    return {"path": path or "", "source": source, "version": ffmpeg_version(path) if path else "",
+    info = {"path": path or "", "source": source,
+            "version": ffmpeg_version(path) if path else "",
             "bundled": source == SOURCE_BUNDLED,
             "decklink_hint": ("앱에 묶인 FFmpeg에는 DeckLink 입력이 없습니다 — SDI 보드는 설정에서 "
                               "DeckLink 지원 FFmpeg 경로를 지정하세요") if source == SOURCE_BUNDLED else ""}
+    info["gpu"] = gpu_info(path)
+    return info
+
+
+def gpu_info(ffmpeg: str | None = None) -> dict:
+    """지금 쓰는 FFmpeg로 가능한 GPU 가속 — 있으면 이름, 없으면 CPU(v1.1.17).
+
+    감지는 `gpu.py`가 한다(실제 한 번 디코딩해 보고 검증). 여기서는 예외를
+    모두 삼켜 화면·점검이 감지 실패로 멈추지 않게 한다.
+    """
+    try:
+        from . import gpu
+
+        return gpu.summary(ffmpeg)
+    except Exception:                                        # noqa: BLE001
+        return {"backend": "", "label": "CPU", "verified": False, "hwaccels": [],
+                "encoders": [], "platform": "", "nvidia": False, "detail": "",
+                "ffmpeg": ffmpeg or ""}
 
 
 def spawn_kwargs() -> dict:

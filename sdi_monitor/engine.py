@@ -798,6 +798,8 @@ class MonitorEngine:
                 "test_pattern": bool(getattr(w, "test_pattern", False)),
                 "gray_tone": getattr(w, "gray_tone", {}) or {},
                 "excluded": list(getattr(w, "ch_exclude", []) or []),
+                # v1.1.17 — 멀티뷰어 타일의 알림 켜기/끄기 표시
+                "alarm_mute": bool(self.config.channel_rules(ch).get("alarm_mute")),
                 # v1.1.6 — 로고 검출: 지금 검사 방식(off·check·warn)과 EPG 판단 결과
                 "logo_mode": getattr(w, "logo_mode", "off"),
                 "logo_epg": getattr(w, "logo_epg", {}) or {},
@@ -810,6 +812,9 @@ class MonitorEngine:
                 },
                 "timecode": self._timecode(w) if w.frame is not None else "--:--:--:--",
                 "fps": round(w.fps, 2),
+                # v1.1.17 — 화면이 <video>로 직접 보고 있는지(그동안 서버는 저부하)
+                "html5": bool(getattr(w, "html5_active", lambda: False)()),
+                "lip_note": getattr(w, "lip_note", ""),
                 "video_age_ms": int(max(0.0, now - w.jpeg_ts) * 1000) if w.jpeg_ts else -1,
                 "error": w.error,
                 "position": round(w.position, 2),

@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -24,7 +26,7 @@ from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManag
 from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.16"
+VERSION = "1.1.17"
 
 # 멀티뷰어 레이아웃 템플릿(v1.1.16) — 정의는 sdi_monitor/layouts.py 한 곳에 있다.
 #   균등 2×2·3×2·4×2·3×3·4×3·4×4 · 대형 강조(듀얼·1+3·1+4·1+5·1+7·2+8) · PGM 3종
@@ -309,6 +311,34 @@ CHANNEL_BY_NO = {c["ch"]: c for c in CHANNELS}
 EXTRA_START = 9
 MAX_CHANNELS = 16
 
+# v1.1.17 — 자주 쓰는 인터넷 주소 저장 목록의 기본값.
+# 전국 지역민영방송 실시간 온에어(집에서도 사내 채널을 바로 띄워 보려고).
+# 화면에서 이름·주소를 고치고 지우고 추가할 수 있고, 고친 내용은 settings.json에 남는다.
+DEFAULT_PRESETS = [
+    {"id": "ubc-tv", "name": "UBC 울산방송", "tag": "TV",
+     "url": "https://stream.ubc.co.kr/hls/ubctvstream/index.m3u8", "builtin": True},
+    {"id": "kbc-tv", "name": "KBC 광주방송", "tag": "TV",
+     "url": "https://vod.ikbc.co.kr/KBCTV/tv/playlist.m3u8", "builtin": True},
+    {"id": "g1-tv", "name": "G1 강원민방", "tag": "TV",
+     "url": "https://media.g1tv.co.kr/live/_definst_/tv.stream/playlist.m3u8", "builtin": True},
+    {"id": "jibs-tv", "name": "JIBS 제주방송", "tag": "TV",
+     "url": "https://media.jibs.co.kr/stream/1/play.m3u8", "builtin": True},
+    {"id": "kbc-myfm", "name": "KBC MyFM", "tag": "라디오",
+     "url": "https://vod.ikbc.co.kr/KBCFM/myfm/playlist.m3u8", "builtin": True},
+    {"id": "cjb-joyfm", "name": "CJB JoyFM", "tag": "라디오",
+     "url": "https://stream.cjb.co.kr/live/joyfm.stream/playlist.m3u8", "builtin": True},
+    {"id": "jibs-fm", "name": "JIBS NewPowerFM", "tag": "라디오",
+     "url": "https://media.jibs.co.kr/stream/2/play.m3u8", "builtin": True},
+    {"id": "webradio", "name": "웹라디오 포털", "tag": "통합",
+     "url": "https://radio.bsod.kr", "builtin": True},
+]
+
+
+def _preset_id(url: str) -> str:
+    """주소 → 짧은 고유 id(같은 주소는 늘 같은 id)."""
+    return hashlib.sha1(str(url).strip().encode("utf-8")).hexdigest()[:10]
+
+
 
 def extra_channel_template(ch: int, title: str, kind: str, source: str,
                            node: str = "", sub: str = "", desc: str = "") -> dict:
@@ -489,6 +519,10 @@ DEFAULT_SETTINGS = {
     "issues": copy.deepcopy(ISSUE_DEFAULTS),
     "exclusions": dict(EXCLUSION_DEFAULTS),
     "channel_rules": {},         # { "5": {"exclude": ["silence"], "alarm_mute": true} }
+    # v1.1.17 — 자주 쓰는 인터넷 주소 저장 목록(프리셋). 설정 파일에 남는다.
+    # None = 아직 한 번도 저장한 적 없음 → 기본 목록(DEFAULT_PRESETS)을 보여 준다.
+    # [] = 사용자가 전부 지움 → 빈 목록 그대로(기본값은 [복원]으로 되살린다).
+    "presets": None,
     "retention_days": 30,
     "view": "multiview",        # multiview | diagram
     "decklink": {"ffmpeg_path": "", "width": 640, "height": 360, "fps": 15,
@@ -1340,6 +1374,125 @@ class Config:
         cur = (self.settings.get("channel_rules") or {}).get(key) or {}
         excl = [t for t in (cur.get("exclude") or []) if t in ISSUE_ORDER]
         return {"exclude": excl, "alarm_mute": bool(cur.get("alarm_mute"))}
+
+    def set_channel_alarm_mute(self, ch: int, mute: bool) -> dict:
+        """멀티뷰어 토글 — 그 채널의 알림만 끄거나 켜다(v1.1.17).
+
+        감시·판정·클립은 그대로 두고 텔레그램 알람만 막는다(설정 화면의 '알림 끄기'와 같음).
+        """
+        try:
+            n = int(ch)
+        except (TypeError, ValueError):
+            raise ValueError("알 수 없는 채널입니다") from None
+        if not (1 <= n <= MAX_CHANNELS):
+            raise ValueError("알 수 없는 채널입니다")
+        cur = self.channel_rules(n)
+        rules = {k: dict(v) for k, v in (self.settings.get("channel_rules") or {}).items()
+                 if isinstance(v, dict)}
+        entry = {"exclude": list(cur["exclude"]), "alarm_mute": bool(mute)}
+        if entry["exclude"] or entry["alarm_mute"]:
+            rules[str(n)] = entry
+        else:
+            rules.pop(str(n), None)
+        self.settings["channel_rules"] = rules
+        self._sync_rules()
+        save_json(self.settings_file, self.settings)
+        return {"ch": n, **self.channel_rules(n)}
+
+    # ---------- 인터넷 주소 저장 목록(프리셋) ----------
+    def stream_presets(self) -> list[dict]:
+        """저장된 주소 목록 — 저장값이 없으면 기본 목록(지역민영방송 온에어 등).
+
+        항목: {"id", "name", "url", "tag", "builtin"} — `tag`는 TV/라디오 같은 표시용.
+        """
+        cur = self.settings.get("presets")
+        if cur is None:
+            return copy.deepcopy(DEFAULT_PRESETS)
+        if not isinstance(cur, list):
+            return copy.deepcopy(DEFAULT_PRESETS)
+        out = []
+        for item in cur:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            if not url:
+                continue
+            out.append({"id": str(item.get("id") or _preset_id(url)),
+                        "name": str(item.get("name") or url)[:80],
+                        "url": url[:1000],
+                        "tag": str(item.get("tag") or "")[:12],
+                        "builtin": bool(item.get("builtin"))})
+        return out
+
+    def add_preset(self, name: str, url: str, tag: str = "") -> dict:
+        """주소 하나 저장 — 같은 주소가 있으면 이름만 고친다.
+
+        http(s)·rtsp·rtmp 같은 재생 주소만 받는다(파일 경로는 채널 입력이 이미 처리).
+        """
+        url = str(url or "").strip()
+        if not url:
+            raise ValueError("주소가 비었습니다")
+        if not re.match(r"^(https?|rtsp|rtmps?|udp|srt|rtp)://", url, re.I):
+            raise ValueError("http(s)://·rtsp://·rtmp:// 같은 재생 주소만 저장할 수 있습니다")
+        if len(url) > 1000:
+            raise ValueError("주소가 너무 깁니다")
+        name = str(name or "").strip()[:80] or url.rsplit("/", 1)[-1][:60] or url[:60]
+        items = [dict(p) for p in self.stream_presets()]
+        for p in items:
+            if p["url"] == url:
+                p["name"] = name
+                if tag:
+                    p["tag"] = str(tag)[:12]
+                self.settings["presets"] = items
+                save_json(self.settings_file, self.settings)
+                return p
+        entry = {"id": _preset_id(url), "name": name, "url": url,
+                 "tag": str(tag or "")[:12], "builtin": False}
+        items.append(entry)
+        self.settings["presets"] = items
+        save_json(self.settings_file, self.settings)
+        return entry
+
+    def update_preset(self, pid: str, name: str = "", url: str = "",
+                      tag: str = "") -> dict:
+        """저장 주소 고치기 — 주소가 바뀌어도 [수정]으로 바로 고쳐 쓴다(v1.1.17).
+
+        빈 값은 그대로 둔다. 주소 형식이 틀리면 ValueError(화면 400)로 돌려준다.
+        """
+        pid = str(pid or "")
+        items = [dict(p) for p in self.stream_presets()]
+        target = next((p for p in items if p.get("id") == pid), None)
+        if target is None:
+            raise KeyError("그 주소를 찾지 못했습니다")
+        if url:
+            url = str(url).strip()
+            if not re.match(r"^(https?|rtsp|rtmps?|udp|srt|rtp)://", url, re.I):
+                raise ValueError("http(s)://·rtsp://·rtmp:// 같은 재생 주소만 저장할 수 있습니다")
+            if len(url) > 1000:
+                raise ValueError("주소가 너무 깁니다")
+            target["url"] = url
+        if name:
+            target["name"] = str(name).strip()[:80]
+        if tag:
+            target["tag"] = str(tag).strip()[:12]
+        target["builtin"] = bool(target.get("builtin"))
+        self.settings["presets"] = items
+        save_json(self.settings_file, self.settings)
+        return target
+
+    def remove_preset(self, pid: str) -> list[dict]:
+        """저장 주소 지우기 — 기본 목록도 지을 수 있다(복원 버튼이 있다)."""
+        pid = str(pid or "")
+        items = [dict(p) for p in self.stream_presets() if p.get("id") != pid]
+        self.settings["presets"] = items
+        save_json(self.settings_file, self.settings)
+        return self.stream_presets()
+
+    def reset_presets(self) -> list[dict]:
+        """저장 주소를 기본 목록으로 돌리기(사용자가 지운 것도 함께 복원)."""
+        self.settings["presets"] = copy.deepcopy(DEFAULT_PRESETS)
+        save_json(self.settings_file, self.settings)
+        return self.stream_presets()
 
     @staticmethod
     def _clamp(value, f: dict):

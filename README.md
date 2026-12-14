@@ -34,8 +34,23 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **쉬운 텔레그램 연결(v1.1.0)**: Bot Token만 넣고 **[🔍 토큰으로 자동 연결]** — 봇 확인·대화방(chat_id) 찾기·저장까지 한 번에, 앱 안 **[💬 텔레그램 창]** 에서 보낸 알람 기록과 봇 대화를 함께 봄
 - **로컬 파일 찾기(v1.1.0)**: 경로를 외우지 않고 **[📁 파일 찾기]** 로 고르고, 고른 파일을 **여러 채널에 한 번에**(같은 파일 또는 순서대로)
 - **데모 신호 끊기(v1.1.0)**: **[⚡ 신호 끊기]** 로 케이블을 뽑은 것과 같은 상태를 만들어 무신호 → 계통도 장애 → 텔레그램 알람까지 그대로 시험
+- **GPU 자동 가속(v1.1.17)**: 그래픽카드가 있으면 **디코딩을 GPU로** 넘깁니다(맥 VideoToolbox / 윈도우 CUDA·D3D11VA·QSV). 실제 디코딩으로 검증하고 실패하면 조용히 CPU로 — 상단 바에 `GPU …` / `CPU` 표시
+- **부드러운 직접 재생·립싱크(v1.1.17)**: 로컬 파일·HLS는 브라우저 `<video>`가 GPU로 재생 — 인터넷 소스도 끊기지 않고 **영상과 소리가 같은 스트림**이라 립싱크가 맞습니다. 격자는 음소거, 확대 후 [소리 켜기]
+- **채널별 알림 끄기(v1.1.17)**: 멀티뷰어 타일 오른쪽 위 **🔔/🔕** — 그 채널만 텔레그램 알람을 멈춥니다(감시·판정·클립은 그대로, 설정 저장)
+- **주소 저장 목록(v1.1.17)**: 자주 쓰는 인터넷 주소를 이름+주소로 저장해 **탭 한 번**으로 넣습니다. 기본값은 **전국 지역민영방송 온에어 8개**(UBC·KBC·G1·JIBS·MyFM·JoyFM·NewPowerFM·웹라디오 포털)이고, **[✏️ 수정]으로 이름·주소를 고치면 `settings.json`에 저장**되어 다시 켜도 유지됩니다
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
+> **v1.1.17** — **그래픽카드가 있으면 알아서 GPU로 돌리고, 인터넷 영상을 CCTV처럼 부드럽게 재생합니다.**
+> ① **GPU 자동 감지** — 앱이 시작할 때 FFmpeg로 쓸 수 있는 가속을 확인해 **실제로 한 번
+> 디코딩해 보고** 성공하면 씁니다(맥 **VideoToolbox**, 윈도우 **CUDA → D3D11VA → Intel QSV**).
+> 실패하거나 없으면 **조용히 CPU**로 돕니다. 상단 바에 `GPU VideoToolbox` / `CPU` 표시.
+> ② **브라우저 `<video>` 직접 재생** — 로컬 파일·HLS를 브라우저가 **영상과 소리를 한 스트림**으로
+> 받아 GPU로 재생합니다. 인터넷 소스 2개만 넣어도 버벅이던 것이 **CPU를 거의 쓰지 않고** 돌고,
+> **립싱크가 정확히 맞습니다**. 격자에서는 음소거로 부드럽게, 확대 후 **[소리 켜기]**로 소리.
+> HLS는 hls.js를 앱에 넣어 오프라인에서도 되고, CORS·인증서 문제는 서버의 가벼운 프록시로
+> 피해 갑니다. DeckLink·RTSP·유튜브 페이지 주소는 기존 MJPEG로 자동 폴백.
+> 자세한 내용은 `RELEASE_NOTES_v1.1.17.md`.
+>
 > **v1.1.16** — **레이아웃이 5종에서 15종으로, 그리고 맥의 "무신호"를 고쳤습니다.**
 > ① **레이아웃 15종** — 균등 6(2×2·3×2·4×2·3×3·**4×3(12채널)**·4×4) + 대형 강조 6
 > (듀얼·메인1+우3·1+우4·1+우·하5·1+우·하7·대형2+하단8) + PGM 3. 상단 **레이아웃** 상자와
@@ -237,9 +252,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.1.16.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.1.16-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.1.16-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.1.17.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.1.17-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.1.17-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.
@@ -277,9 +292,9 @@ Apple 개발자 서명·공증 없이 배포하므로, 브라우저로 받은 `.
 > `SDI_Monitor-Setup-v1.0.9.exe`를 직접 실행해 설치한 뒤부터는 아래 자동 업데이트가
 > 정상 동작합니다(v1.0.9에서 UAC·진행 창·실패 안내를 고쳤습니다).
 >
-> **v1.0.9 → v1.1.0 → v1.1.1 → v1.1.2 → v1.1.3 → v1.1.4 → v1.1.5 → v1.1.6 → v1.1.7 → v1.1.8 → v1.1.9 → v1.1.10 → v1.1.11 → v1.1.12 → v1.1.13 → v1.1.14 → v1.1.15 → v1.1.16 은 자동 업데이트로 됩니다** — v1.0.9의 업데이터가 그대로 동작합니다.
+> **v1.0.9 → v1.1.0 → v1.1.1 → v1.1.2 → v1.1.3 → v1.1.4 → v1.1.5 → v1.1.6 → v1.1.7 → v1.1.8 → v1.1.9 → v1.1.10 → v1.1.11 → v1.1.12 → v1.1.13 → v1.1.14 → v1.1.15 → v1.1.16 → v1.1.17 은 자동 업데이트로 됩니다** — v1.0.9의 업데이터가 그대로 동작합니다.
 
-화면 오른쪽 위 **v1.1.16** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
+화면 오른쪽 위 **v1.1.17** 표시 옆의 **[업데이트 확인]** 을 누릅니다.
 
 - 내려받은 파일은 데이터 폴더의 `updates`(예: `SDI_Monitor_Data\updates`)에 보관합니다.
   `%TEMP%`를 쓰지 않아 정리 프로그램에 중간에 지워지지 않습니다.
@@ -724,12 +739,14 @@ python3 -m pytest tests/test_v110.py -q            # v1.1.0 파일 선택·일�
 python3 -m pytest tests/test_v111.py -q            # v1.1.1 FFmpeg 내장·찾는 순서·macOS 파일 창 필터·릴리즈 안내
 python3 -m pytest tests/test_v112.py -q            # v1.1.2 항목별 초·등급·알림, 화면깨짐 감지, 그레이+톤 제외, 채널별 제외
 python3 -m pytest tests/test_v1116.py -q           # v1.1.16 레이아웃 15종(4×3)·맥 인증서·FFmpeg 파이프 폴백·연결 확인
+python3 -m pytest tests/test_v1117.py -q           # v1.1.17 GPU 자동 감지·파이프 -hwaccel·<video> 재생 판단·Range·HLS 프록시·저부하 전환
 python3 tools/verify_v107_ui.py                    # 화면 시험(Chromium) — 격자·연결·글자 크기·상단 배치
 python3 tools/verify_v108_ui.py                    # 화면 시험(Chromium) — [프로그램 종료]·안내 화면
 python3 tools/verify_v109_ui.py                    # 화면 시험(Chromium) — 내려받은 파일 경로·[폴더 열기]
 python3 tools/verify_v110_ui.py                    # 화면 시험(Chromium) — 파일 찾기·일괄 넣기·데모 끊김·텔레그램 창
 python3 tools/verify_v111_ui.py                    # 화면 시험(Chromium) — FFmpeg 출처 표시·영상 아닌 파일 경고
 python3 tools/verify_v1116_ui.py                   # 화면 시험(Chromium) — 레이아웃 15종 배치·4×3·미리보기
+python3 tools/verify_v1117_ui.py                   # 화면 시험(Chromium) — <video> GPU 재생·MJPEG 폴백·15종 레이아웃·JS 오류 0
 python3 -m sdi_monitor --self-check                # 번들·설치 점검
 ```
 

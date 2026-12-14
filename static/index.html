@@ -8,6 +8,9 @@
 <meta http-equiv="Expires" content="0">
 <title>SDI 주조정실 출력 감시</title>
 <link rel="stylesheet" href="/static/style.css">
+<!-- v1.1.17 — HLS(.m3u8)를 브라우저가 직접 재생하게 하는 번들(오프라인·앱 안에서도 동작).
+     파일이 없으면 app.js가 내장 재생 / MJPEG로 알아서 물러난다. -->
+<script src="/static/vendor/hls.min.js"></script>
 </head>
 <body>
 <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -59,7 +62,9 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.16</span>
+      <!-- v1.1.17 — GPU 가속 표시: 디코딩·화면 그리기가 그래픽카드로 가는지 한눈에 -->
+      <span class="gpu-pill" id="gpu-pill" hidden title="GPU 하드웨어 가속 상태">GPU</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.17</span>
       <button class="btn alarm-toggle on" id="btn-alarm-toggle" type="button" aria-pressed="true" title="알람 켜기/끄기 — 끄면 텔레그램 알림과 알람 팝업이 나가지 않습니다. 장애 판정과 클립 저장은 그대로 계속됩니다">알람 켜짐</button>
       <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 카드 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
@@ -306,6 +311,13 @@
           <option value="url">유튜브·스트림 URL (RTMP · RTSP · HLS)</option>
           <option value="file">로컬 파일</option>
         </select></div>
+      <div class="field"><label>저장 주소에서 고르기 <span class="in-hint">— 탭하면 주소가 바로 들어갑니다</span></label>
+        <div class="preset-chips" id="as-presets" role="listbox" aria-label="저장 주소 목록"></div>
+        <div class="inline preset-tools">
+          <button class="btn small" id="as-save-preset" title="지금 위에 쓴 이름·주소를 저장 목록에 넣습니다">이 주소 저장</button>
+          <button class="btn small" id="as-manage-preset" title="저장 목록에서 이름·주소를 고치거나 지웁니다">목록 관리·수정</button>
+        </div>
+      </div>
       <div class="field"><label>주소 또는 파일 경로</label>
         <div class="inline">
           <input id="as-path" class="grow" placeholder="https://www.youtube.com/watch?v=… · rtmp://… · D:\영상.mp4">
@@ -316,6 +328,35 @@
       <div class="inline">
         <button class="btn primary" id="as-go">추가</button>
         <button class="btn" id="as-cancel">취소</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 저장 주소 목록 (v1.1.17) — 자주 쓰는 인터넷 주소를 골라 바로 적용하고, 이름·주소를 고친다 -->
+<div id="presetdlg" hidden role="dialog" aria-modal="true" aria-labelledby="preset-title">
+  <div class="preset-box">
+    <div class="modal-head">
+      <b id="preset-title">저장 주소 목록</b>
+      <span class="upd-sub" id="preset-sub">기본 지역민방 온에어 · 저장한 주소</span>
+      <button class="x" id="preset-close" aria-label="닫기">닫기</button>
+    </div>
+    <div class="preset-body">
+      <div class="preset-list" id="preset-list"></div>
+      <div class="preset-add">
+        <b>주소 추가·수정</b>
+        <div class="inline">
+          <input id="preset-name" maxlength="80" placeholder="이름 (예: UBC 온에어)">
+          <input id="preset-tag" maxlength="12" placeholder="구분 (TV·라디오)">
+        </div>
+        <input id="preset-url" maxlength="1000" placeholder="https://…/index.m3u8 · rtsp://…">
+        <div class="inline">
+          <button class="btn primary" id="preset-add-go">추가</button>
+          <button class="btn" id="preset-save-edit" hidden>수정 저장</button>
+          <button class="btn" id="preset-cancel-edit" hidden>수정 취소</button>
+          <button class="btn" id="preset-reset" title="지운 기본 주소까지 다시 넣습니다">기본값 복원</button>
+        </div>
+        <div class="msg" id="preset-msg"></div>
       </div>
     </div>
   </div>
@@ -335,6 +376,9 @@
           <div class="zm"><span>R</span><div class="zm-track"><i id="zmr"></i></div></div>
         </div>
         <canvas id="zoom-canvas" width="1280" height="720"></canvas>
+        <!-- v1.1.17 — 로컬 파일·HLS는 브라우저가 GPU로 직접 재생(립싱크 일치).
+             MJPEG 채널이면 숨겨지고 canvas가 그대로 쓰인다. -->
+        <video id="zoom-video" class="zoom-video" playsinline muted preload="auto" hidden></video>
       </div>
       <div class="zaudio">
         <button class="btn primary az" id="audio-toggle" aria-pressed="false">소리 켜기</button>
