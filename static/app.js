@@ -347,7 +347,7 @@ function buildCells(chs) {
     el.innerHTML = `
       <div class="cv">
         <canvas width="640" height="360"></canvas>
-        <video class="hv" hidden playsinline muted preload="auto"></video>
+        <video class="hv" hidden playsinline muted preload="auto" disablepictureinpicture></video>
         <span class="video-tag" hidden>GPU 재생</span>
         <div class="cell-head">
           <span class="badge">CH${ch.ch}</span>
@@ -466,9 +466,11 @@ function ensureBoards(chs) {
   if (Z.ch) closeModal();          // 채널 구성이 바뀌면 확대 화면은 닫는다
   chanSig = sig;
   for (const k of Object.keys(canvases)) delete canvases[k];
+  for (const k of Object.keys(DGV.cv)) delete DGV.cv[k];
   buildCells(chs);
   buildNodes(chs);
   drawLinks._sig = '';
+  if (S.view === 'diagram') dgVideoKick();
 }
 
 /* ---------------- 렌더 ---------------- */
@@ -1450,9 +1452,56 @@ function dgUp() {
 }
 
 /* ---------------- 영상 ---------------- */
+/* 계통도 노드 캔버스에 <video> 프레임을 그대로 복사한다 (v1.1.18).
+
+   왜: v1.1.17에서 <video> 직접 재생을 넣으며 `HV.on[ch]`이면 canvas 그리기를
+   건너뛰게 햄는데, 멀티뷰어 타일에는 <video>가 있지만 **계통도 노드 안에는
+   <canvas>밖에 없다**. 그래서 계통도 화면에서 영상 채널은 직전 JPEG에서 멈춘
+   스틸 사진처럼 보였다.
+
+   브라우저가 GPU에 올려 둔 영상 프레임을 캔버스로 복사하는 것이라 CPU 부하는
+   사실상 0에 가깝고, 60fps로 매끄럽게 움직인다. 계통도 화면일 때만 돈다. */
+const DGV = { raf: 0, drew: 0, cv: {} };
+function dgNodeCanvas(ch) {
+  const el = nodes[ch];
+  const cv = el ? el.querySelector('canvas.node-canvas') : null;
+  if (cv) DGV.cv[ch] = cv;
+  return cv || null;
+}
+function dgVideoDraw() {
+  DGV.raf = 0;
+  if (S.view !== 'diagram') { DGV.drew = 0; return; }   // 계통도를 보고 있지 않으면 그리지 않는다
+  let drew = 0;
+  for (const key of Object.keys(nodes)) {
+    const ch = Number(key);
+    if (!hvDrawing(ch)) continue;
+    const v = HV.el[ch];
+    const cv = DGV.cv[ch] || dgNodeCanvas(ch);
+    if (!v || !cv) continue;
+    try {
+      const ctx = cv.getContext('2d');
+      ctx.drawImage(v, 0, 0, cv.width, cv.height);
+      drew++;
+    } catch (e) { /* 한 프레임을 놓쳐도 다음 프레임에 다시 그린다 */ }
+  }
+  DGV.drew = drew;
+  DGV.raf = requestAnimationFrame(dgVideoDraw);
+}
+function dgVideoKick() {
+  if (S.view !== 'diagram' || DGV.raf) return;
+  DGV.raf = requestAnimationFrame(dgVideoDraw);
+}
+function dgVideoStop() {
+  if (!DGV.raf) return;
+  cancelAnimationFrame(DGV.raf);
+  DGV.raf = 0;
+  DGV.drew = 0;
+}
+
 function drawFrame(ch, bmp) {
-  // v1.1.17 — <video>가 직접 그리고 있으면 canvas에는 그리지 않는다(CPU·GPU 이중 작업 방지).
-  if (typeof HV !== 'undefined' && HV.on[ch]) return;
+  // <video>가 **실제로 그리고 있는** 채널만 건너뛴다(CPU·GPU 이중 작업 방지).
+  // 재생이 멈췄거나 실패한 채널은 그대로 그려서 화면이 스틸로 굳지 않게 한다.
+  if (hvDrawing(ch)) return;
   for (const cv of canvases[ch] || []) {
     const ctx = cv.getContext('2d');
     ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
@@ -1467,8 +1516,8 @@ async function paintLatest(ch) {
   while (q.next) {
     const blob = q.next;
     q.next = null;
-    // v1.1.17 — <video>가 직접 그리고 있으면 JPEG 디코딩도 하지 않는다(브라우저 CPU 절약).
-    if (typeof HV !== 'undefined' && HV.on[ch]) continue;
+    // <video>가 실제로 그리고 있는 채널만 JPEG 디코딩도 건너뛴다(브라우저 CPU 절약).
+    if (hvDrawing(ch)) continue;
     try {
       const bmp = await createImageBitmap(blob);
       drawFrame(ch, bmp);
@@ -1784,6 +1833,7 @@ const HV = {
   hls: {},         // ch → hls.js 인스턴스
   on: {},          // ch → 지금 <video>로 재생 중
   fail: {},        // ch → {n, at, msg}
+  blocked: {},     // ch → {n, at} 자동재생이 막힌 채널 (v1.1.18)
   beat: 0,
 };
 
@@ -1825,6 +1875,14 @@ function hvTile(ch) {
   const cell = cells[ch] || document.getElementById('cell-' + ch);
   return cell ? cell.querySelector('video.hv') : null;
 }
+/* 이 채널을 <video>가 지금 실제로 그리고 있는가 (v1.1.18)
+   `HV.on`은 '재생을 시작했다'는 표시일 뿐이라, 잠깐 멈췄거나(확대 화면 때문에 pause)
+   프레임이 아직 없으면 캔버스가 그려져야 한다. 그 판단을 한 곳에 모은다. */
+function hvDrawing(ch) {
+  if (typeof HV === 'undefined' || !HV.on[ch]) return false;
+  const v = HV.el[ch] || hvTile(ch);
+  return !!(v && !v.paused && v.readyState >= 2 && v.videoWidth > 0);
+}
 function hvBadge(ch) {
   const cell = cells[ch] || document.getElementById('cell-' + ch);
   return cell ? cell.querySelector('.video-tag') : null;
@@ -1835,13 +1893,14 @@ function hvEnsure(ch, info) {
   const el = hvTile(ch);
   const cell = cells[ch];
   if (!el || !cell) return null;
+  HV.el[ch] = el;
   const src = hvAbsolute(info.src);
   const sig = `${info.kind}|${src}|${info.loop ? 1 : 0}`;
   if (el.dataset.sig === sig) return el;
-  el.dataset.sig = sig;
   hvDetach(ch, el);
+  el.dataset.sig = sig;
   el.loop = !!info.loop;
-  el.muted = true;                        // 격자에서는 늘 음소거(자동재생 허용)
+  hvHardenVideo(el);                      // muted·playsinline을 DOM 속성으로도 박아 둔다
   if (info.kind === 'hls' && window.Hls && window.Hls.isSupported()) {
     try {
       const h = new window.Hls({ enableWorker: true, lowLatencyMode: false,
@@ -1864,7 +1923,27 @@ function hvDetach(ch, el) {
   if (!el) return;
   try { el.pause(); } catch (e) { }
   try { el.removeAttribute('src'); el.load(); } catch (e) { }
+  // v1.1.18 — 주소를 떼었으니 '이미 물려 있다'는 표식도 지운다.
+  //   남겨 두면 자동재생이 막혔다가 다시 시도할 때 hvEnsure가 주소를 안 붙여
+  //   readyState 0(검은 화면)에 머무는 일이 생긴다.
+  try { delete el.dataset.sig; } catch (e) { }
 }
+/* 자동재생이 브라우저에 막히지 않게 하는 최소 조건 (v1.1.18)
+   pywebview(WebKit)·Safari는 `el.muted = true`(속성)만으로는 부족하고,
+   DOM에 `muted`·`playsinline` 속성이 있어야 소리 없는 자동재생을 허용한다. */
+function hvHardenVideo(el) {
+  if (!el) return;
+  try {
+    el.muted = true;
+    el.defaultMuted = true;
+    el.setAttribute('muted', '');
+    el.setAttribute('playsinline', '');
+    el.setAttribute('webkit-playsinline', '');
+    el.setAttribute('preload', 'auto');
+    el.playsInline = true;
+  } catch (e) { }
+}
+
 function hvMarkTile(ch, on, note) {
   const cell = cells[ch];
   const cv = cell ? cell.querySelector('.cv') : null;
@@ -1917,28 +1996,126 @@ async function hvSync(ch) {
   if (!hvEnsure(ch, info)) return;
   el.hidden = false;
   if (!el.paused && HV.on[ch]) return;
+  hvSchedulePlay(ch);
+}
+
+/* ---------------- 재생 시작은 한 채널씩, 70ms 간격으로 (v1.1.18) ----------------
+   pywebview(WebKit)·Safari는 12개 <video>.play()를 한꺼번에 부르면 미디어 파이프라인이
+   감당하지 못해 뒤쪽이 거절(reject)된다. 그래서 대기줄에 넣고 한 번에 하나씩 띄운다. */
+const hvPlayQ = { q: [], timer: 0, gap: 70 };
+function hvSchedulePlay(ch) {
+  if (hvPlayQ.q.includes(ch)) return;
+  hvPlayQ.q.push(ch);
+  hvDrainPlay();
+}
+function hvDrainPlay() {
+  if (hvPlayQ.timer || !hvPlayQ.q.length) return;
+  hvPlayQ.timer = setTimeout(() => {
+    hvPlayQ.timer = 0;
+    const ch = hvPlayQ.q.shift();
+    if (ch != null) hvAttemptPlay(ch);
+    hvDrainPlay();
+  }, hvPlayQ.gap);
+}
+function hvAttemptPlay(ch) {
+  const el = HV.el[ch] || hvTile(ch);
+  if (!el || HV.on[ch]) return;
+  HV.el[ch] = el;
+  hvHardenVideo(el);
+  const fail = msg => hvBlocked(ch, msg);
   try {
-    el.muted = true;
     const p = el.play();
-    if (p && typeof p.catch === 'function') p.catch(() => {
-      // 자동재생이 막혔다(소리 있는 요소·정책) — 음소거로 한 번 더
-      el.muted = true;
-      const q = el.play();
-      if (q && typeof q.catch === 'function') q.catch(() => hvFail(ch, '자동재생 차단'));
-    });
-  } catch (e) { hvFail(ch, '재생 시작 실패'); }
+    if (p && typeof p.catch === 'function') {
+      p.catch(err => {
+        const why = (err && (err.name === 'NotAllowedError'
+                             || /gesture|allowed|activation/i.test(err.message || '')))
+          ? '자동재생 차단' : '재생 시작 실패';
+        fail(why);
+      });
+    }
+  } catch (e) { fail('재생 시작 실패'); }
+}
+
+/* 자동재생이 막혔을 때 (v1.1.18)
+   검은 화면으로 두지 않는다 — 곧바로 <video>를 숨겨 캔버스(MJPEG)로 보여 주고,
+   화면을 한 번 누르면(사용자 제스처) 다시 재생을 시도한다. */
+function hvBlocked(ch, msg) {
+  const b = HV.blocked[ch] || { n: 0, at: 0 };
+  b.n += 1;
+  b.at = Date.now();
+  HV.blocked[ch] = b;
+  hvStopTile(ch, b.n === 1 ? 'MJPEG로 보는 중 — 누르면 영상 재생' : 'MJPEG 재생');
+  hvPost(ch, false);
+  // 두 번까지는 저절로 한 번 더 해 보고, 그 뒤에는 사용자가 누를 때까지 기다린다.
+  if (b.n < 2) setTimeout(() => { if (hvChannel(ch)) hvSync(ch); }, 6000);
+  else HV.fail[ch] = { n: 1, at: Date.now(), msg: msg || '자동재생 차단' };
+}
+
+/* 사용자가 화면을 누르면 막혔던 영상을 다시 시작한다 — 진짜 클릭이 있은 뒤에는
+   WebKit도 <video> 재생을 허용한다. */
+let hvRetryAt = 0;
+function hvRetryFromGesture() {
+  if (!Object.keys(HV.blocked).length && !Object.keys(HV.fail).length) return;
+  const now = Date.now();
+  if (now - hvRetryAt < 2500) return;
+  hvRetryAt = now;
+  Object.keys(HV.fail).forEach(k => { delete HV.fail[k]; });
+  Object.keys(HV.blocked).forEach(k => { delete HV.blocked[k]; });
+  (S.data?.channels || []).forEach(c => hvRetryChannel(c.ch));
+}
+/* 한 채널을 처음부터 다시 물려 재생한다 — 주소가 떨어졌으면 다시 붙인다. */
+function hvRetryChannel(ch) {
+  const info = HV.plan[ch];
+  if (!info || info.mode !== 'video') return;
+  const el = hvEnsure(ch, info);
+  if (!el) return;
+  el.hidden = false;
+  hvSchedulePlay(ch);
+}
+
+/* render()가 1초마다 부른다 — 소스가 바뀌지 않았으면 하는 일이 없다 */
+async function hvSync(ch) {
+  const c = hvChannel(ch);
+  if (!c) return;
+  const info = await hvPlan(ch);
+  const el = hvTile(ch);
+  if (!el) return;
+  if (info.mode !== 'video' || hvFailed(ch)) {
+    if (HV.on[ch] || !el.hidden) hvStopTile(ch);
+    const tag = hvBadge(ch);
+    if (tag && info.mode !== 'video' && info.reason && !HV.on[ch]) {
+      tag.hidden = true;        // MJPEG로 이미 잘 나오면 굳이 표시하지 않는다
+    }
+    return;
+  }
+  if (!hvEnsure(ch, info)) return;
+  el.hidden = false;
+  if (!el.paused && HV.on[ch]) return;
+  hvSchedulePlay(ch);
 }
 
 function hvWatchPlaying(ch, el) {
+  HV.el[ch] = el;
   const mark = () => {
     if (HV.fail[ch] && Date.now() - HV.fail[ch].at < 90000) return;
+    delete HV.blocked[ch];
     hvMarkTile(ch, true);
     hvPost(ch, true);
+    dgVideoKick();                 // 계통도 노드 캔버스도 곧바로 영상으로 그린다
+    hvHeartbeatSoon();
   };
   el.addEventListener('playing', mark);
   el.addEventListener('loadeddata', () => { if (!el.paused) mark(); });
   el.addEventListener('error', () => hvFail(ch, '영상 재생 실패'));
   el.addEventListener('stalled', () => { if (!el.paused && el.readyState < 2) hvFail(ch, '영상 멈춤'); });
+}
+/* 재생이 시작되면 서버에 바로 알린다 — 20초 하트비트를 기다리지 않는다 */
+function hvHeartbeatSoon() {
+  if (hvHeartbeatSoon.t) return;
+  hvHeartbeatSoon.t = setTimeout(() => {
+    hvHeartbeatSoon.t = 0;
+    Object.keys(HV.on).forEach(k => { if (HV.on[k]) hvPost(+k, true); });
+  }, 800);
 }
 
 /* 20초마다 '아직 보고 있다'고 알린다 — 서버는 그동안 저부하로 감시한다 */
@@ -1972,6 +2149,8 @@ async function startZoomVideo(ch) {
     v.dataset.sig = `${info.kind}|${src}`;
     v.loop = !!info.loop;
     v.muted = !Z.on;
+    hvHardenVideo(v);
+    if (Z.on) { v.muted = false; v.defaultMuted = false; v.removeAttribute('muted'); }
     try { v.volume = Z.vol; } catch (e) { }
     if (info.kind === 'hls' && window.Hls && window.Hls.isSupported()) {
       try {
@@ -2033,7 +2212,11 @@ async function loadGpuPill() {
 }
 window.__sdiGpu = async refresh => (await (await fetch('/api/system/gpu' + (refresh ? '?refresh=1' : ''), { cache: 'no-store' })).json());
 window.__sdiVideoState = () => ({ on: Object.keys(HV.on).filter(k => HV.on[k]).map(Number),
-                                   plan: HV.plan, fail: HV.fail });
+                                   plan: HV.plan, fail: HV.fail,
+                                   blocked: Object.keys(HV.blocked).map(Number) });
+/* 계통도 노드 캔버스가 <video>를 그리고 있는지 (v1.1.18 화면 시험용) */
+window.__sdiDiagramVideo = () => ({ raf: DGV.raf, drew: DGV.drew,
+                                    nodes: Object.keys(nodes).map(Number) });
 
 /* ---------------- 보기 전환 ---------------- */
 function setView(v) {
@@ -2057,6 +2240,8 @@ function setView(v) {
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
   if (v === 'diagram') requestAnimationFrame(() => setTimeout(() => { layoutNodes(); drawLinks(true); }, 30));
+  // 계통도 화면에서는 <video> 프레임을 노드 캔버스로 계속 복사한다(v1.1.18).
+  if (v === 'diagram') dgVideoKick(); else dgVideoStop();
   // 보기 선택은 이 기기에서만 유지한다(새로고침해도 그대로, 다른 PC 화면은 그대로).
   // 단, 듀얼 모니터 두 번째 창(계통도 전용)은 메인 창의 보기 선택을 덮지 않는다.
   if (!document.body.classList.contains('dual-diagram')) {
@@ -5021,6 +5206,9 @@ async function boot() {
     if (e.key === '2') setView('diagram');
   });
   window.addEventListener('resize', () => { if (DGDRAG) dgUp(); layoutNodes(); drawLinks(true); });
+  // 사용자가 화면을 한 번 누르면(제스처) 자동재생이 막혔던 <video>를 다시 시작한다(v1.1.18).
+  ['pointerdown', 'keydown'].forEach(ev =>
+    document.addEventListener(ev, () => hvRetryFromGesture(), true));
   const qp = new URLSearchParams(location.search);
   if (qp.get('dual') === '1') document.body.classList.add('dual-diagram');   // 두 번째 창(계통도 전용)
   let saved = 'multiview';

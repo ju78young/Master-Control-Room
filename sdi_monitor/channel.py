@@ -25,6 +25,11 @@ from .config import PREVIEW_PROFILES, PREVIEW_PROFILE_DEFAULT, STORAGE
 from .logo import LogoDetector, logo_mode_for
 from .recorder import FrameRing
 
+# v1.1.18 — 화면이 <video>로 직접 보고 있을 때 서버가 유지하는 최소 작업량.
+#   화면 품질은 브라우저가 원본으로 그리므로, 서버는 장애 판정에 필요한 만큼만 돈다.
+HSV_LIGHT_JPEG_FPS = 2.0       # JPEG는 1초에 2장(폴백·클립·상태 확인용)
+HSV_LIGHT_ANALYZE_FPS = 4.0    # 장애 판정은 1초에 4번까지만
+
 FAULT_KINDS = {
     "black": "블랙",
     "freeze": "프리즈",
@@ -1090,6 +1095,15 @@ class ChannelWorker(threading.Thread):
             preview_fps = float(prof.get("fps") or 15)
         except (TypeError, ValueError):
             preview_fps = 15.0
+        # v1.1.18 — 화면이 <video>로 이 채널을 보고 있으면 서버가 만드는 JPEG는
+        #   1초에 한두 장이면 충분하다(화면은 브라우저가 원본으로 그리고, 이 JPEG는
+        #   폴백·클립·상태 확인용이다). 색변환·압축·전송에서 CPU가 줄어든다.
+        light = self.html5_active(ts)
+        if light:
+            preview_fps = min(preview_fps, HSV_LIGHT_JPEG_FPS)
+            self.stats["html5_light"] = 1
+        else:
+            self.stats.pop("html5_light", None)
         # 간격을 딱 맞춰 비교하면 도착 시각이 몇 ms만 일러도 한 장을 통째로 거른다
         # (15fps 입력이 9~10fps가 됐다). 예정 시각 기준 + 1/4 간격 여유로 잰다.
         interval = 1.0 / max(preview_fps, 1.0)
@@ -1110,7 +1124,14 @@ class ChannelWorker(threading.Thread):
                     self._last_ring = ts
                 self.stats["jpeg"] = int(self.stats.get("jpeg", 0)) + 1
 
-        if ts - self._last_analysis >= 1.0 / self.rules.analyze_fps:
+        # v1.1.18 — 화면이 <video>로 보고 있는 동안에는 판정 주기도 조금 낮춘다(색변환·분석 부하 감소).
+        try:
+            analyze_fps = float(getattr(self.rules, "analyze_fps", 5.0) or 5.0)
+        except (TypeError, ValueError):
+            analyze_fps = 5.0
+        if light:
+            analyze_fps = min(analyze_fps, HSV_LIGHT_ANALYZE_FPS)
+        if ts - self._last_analysis >= 1.0 / analyze_fps:
             # v1.1.17 — 화면이 <video>로 보고 있다는 신호가 끊기면(탭을 닫음·재생 실패)
             # 1초 안에 원래 화질 모드로 돌아간다. 감시는 그동안에도 계속된다.
             if ts - self._html5_checked >= 1.0:

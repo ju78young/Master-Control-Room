@@ -48,6 +48,9 @@ _STATIC_ASSET_RE = re.compile(r"(/static/[^\"'\s<>]+\.(?:js|css))(?:\?[^\"'\s<>]
 _VERSION_PILL_RE = re.compile(
     r"(<span class=\"ver-pill\" id=\"app-ver\"[^>]*>)v[^<]+(</span>)"
 )
+# v1.1.18 — <video>로 직접 재생 중인 채널은 이 간격(초)으로만 JPEG 한 장을 보낸다.
+# 화면은 브라우저가 GPU로 그리므로 JPEG를 계속 푸시할 이유가 없다.
+HV_STILL_INTERVAL = 1.0
 
 
 class _NoCacheStaticFiles(StaticFiles):
@@ -1241,18 +1244,20 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         if u and not _allow.allow(ch, target):
             raise HTTPException(403, "허용되지 않은 주소입니다")
         prefix = f"/api/ch/{ch}/seg?u="
+        sub_prefix = f"/api/ch/{ch}/stream?u="
         try:
             code, text, headers = streamproxy.fetch_text(target)
         except Exception as exc:                               # noqa: BLE001
             raise HTTPException(502, f"플레이리스트를 받지 못했습니다: {exc}"[:200]) from None
         if code >= 400 or "#EXTM3U" not in (text or ""):
             raise HTTPException(502, f"HLS 플레이리스트가 아닙니다(HTTP {code})")
-        # 이 플레이리스트가 가리키는 호스트를 기억 → /seg가 그 호스트만 통과시킨다.
+        # 이 플레이리스트가 가리키는 호스트를 기억 → /seg·/stream이 그 호스트만 통과시킨다.
         for raw in (text or "").splitlines():
             line = raw.strip()
             if line and not line.startswith("#"):
                 _allow.remember(ch, urljoin(target, line))
-        body = streamproxy.rewrite_playlist(text, target, prefix)
+        # 하위 플레이리스트(.m3u8/.m3u)는 /stream으로, 세그먼트는 /seg로 (v1.1.18)
+        body = streamproxy.rewrite_playlist(text, target, prefix, sub_prefix)
         return Response(content=body, media_type="application/vnd.apple.mpegurl",
                         headers={"Cache-Control": "no-store",
                                  "Access-Control-Allow-Origin": "*"})
@@ -1378,6 +1383,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         await ws.accept()
         engine.client_connected()
         last = {ch: 0.0 for ch in list(engine.workers)}
+        sent_at: dict[int, float] = {}   # ch → 마지막으로 실제 보낸 시각(v1.1.18)
         start = 0      # 이번 틱에 먼저 보낼 채널 — 밀려도 뒤 채널이 굶지 않게 돌린다
         try:
             while True:
@@ -1392,12 +1398,25 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                     ch, w = workers[i]
                     ts, jpg = w.jpeg_snapshot()
                     # 화면이 붙은 뒤 추가한 채널은 last에 없다 — get으로 읽는다.
-                    if jpg and ts > last.get(ch, 0.0):
-                        last[ch] = ts
-                        await ws.send_bytes(bytes([ch]) + struct.pack(">f", ts) + jpg)
-                        if time.monotonic() - tick_start > 0.05:
-                            start = (i + 1) % n   # 못 보낸 다음 채널부터 이어서
-                            break
+                    if not jpg or ts <= last.get(ch, 0.0):
+                        continue
+                    last[ch] = ts
+                    # v1.1.18 — <video>가 직접 재생 중인 채널은 1초에 한 장만 보낸다.
+                    #   화면은 브라우저가 GPU로 그리므로 JPEG를 계속 보낼 이유가 없고,
+                    #   8~12채널이 초당 15~30장씩 밀어 넣으면 수신 큐가 밀려 멀티뷰어가
+                    #   버벅인다. 이 한 장은 '가장 최근 상태'(폴백·기록용)만 확인한다.
+                    try:
+                        hv_on = bool(w.html5_active())
+                    except Exception:                          # noqa: BLE001
+                        hv_on = False
+                    now = time.monotonic()
+                    if hv_on and now - sent_at.get(ch, 0.0) < HV_STILL_INTERVAL:
+                        continue
+                    await ws.send_bytes(bytes([ch]) + struct.pack(">f", ts) + jpg)
+                    sent_at[ch] = now
+                    if now - tick_start > 0.05:
+                        start = (i + 1) % n   # 못 보낸 다음 채널부터 이어서
+                        break
                 # 0.09초 대기는 화면을 11fps 아래로 묶었다(목표 15~30fps).
                 await asyncio.sleep(0.03)
         except (WebSocketDisconnect, RuntimeError):

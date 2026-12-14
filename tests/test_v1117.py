@@ -87,7 +87,7 @@ def http_media():
 
 # ------------------------------------------------------------------ 1) 버전·릴리즈 노트
 def test_version_bumped():
-    assert VERSION == "1.1.17"
+    assert VERSION == "1.1.18"
 
 
 def test_release_notes_exist():
@@ -438,18 +438,18 @@ def test_self_check_reports_gpu():
 # ------------------------------------------------------------------ 8) 저장 주소 목록(프리셋)
 def test_default_presets_are_regional_broadcasters(config):
     items = config.stream_presets()
-    assert len(items) == 8
+    assert len(items) == 11
     names = {p["name"]: p for p in items}
     assert names["UBC 울산방송"]["url"].endswith("ubctvstream/index.m3u8")
     assert names["KBC 광주방송"]["tag"] == "TV"
-    assert names["KBC MyFM"]["tag"] == "라디오"
+    assert names["울산MBC 표준FM"]["tag"] == "라디오"
     assert names["웹라디오 포털"]["url"] == "https://radio.bsod.kr"
     assert all(p["id"] and p["url"] for p in items)
 
 
 def test_presets_api_crud(client):
     first = client.get("/api/presets").json()
-    assert first["ok"] and len(first["presets"]) == 8
+    assert first["ok"] and len(first["presets"]) == 11
 
     added = client.post("/api/presets", json={
         "name": "사내 시험 스트림", "url": "https://example.com/test/live.m3u8", "tag": "시험"}).json()
@@ -468,7 +468,7 @@ def test_presets_api_crud(client):
     assert gone["ok"] and not any(p["id"] == pid for p in gone["presets"])
 
     reset = client.post("/api/presets/reset").json()
-    assert reset["ok"] and len(reset["presets"]) == 8
+    assert reset["ok"] and len(reset["presets"]) == 11
 
 
 def test_presets_reject_bad_url(client):
@@ -492,7 +492,7 @@ def test_preset_delete_all_stays_empty(config):
     for p in list(config.stream_presets()):
         config.remove_preset(p["id"])
     assert config.stream_presets() == []          # 기본값이 되살아나지 않는다
-    assert len(config.reset_presets()) == 8
+    assert len(config.reset_presets()) == 11
 
 
 # ------------------------------------------------------------------ 9) 채널별 알림 끄기(멀티뷰어 토글)

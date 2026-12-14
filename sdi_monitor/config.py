@@ -26,7 +26,7 @@ from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManag
 from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.17"
+VERSION = "1.1.18"
 
 # 멀티뷰어 레이아웃 템플릿(v1.1.16) — 정의는 sdi_monitor/layouts.py 한 곳에 있다.
 #   균등 2×2·3×2·4×2·3×3·4×3·4×4 · 대형 강조(듀얼·1+3·1+4·1+5·1+7·2+8) · PGM 3종
@@ -317,18 +317,24 @@ MAX_CHANNELS = 16
 DEFAULT_PRESETS = [
     {"id": "ubc-tv", "name": "UBC 울산방송", "tag": "TV",
      "url": "https://stream.ubc.co.kr/hls/ubctvstream/index.m3u8", "builtin": True},
+    {"id": "tbc-tv", "name": "대구방송 TBC", "tag": "TV",
+     "url": "http://tbcstream.tbc.co.kr:1935/live/tv_500.stream/playlist.m3u8", "builtin": True},
+    {"id": "knn-tv", "name": "KNN 부산경남", "tag": "TV",
+     "url": "https://vod.knn.co.kr/knntv/tv/playlist.m3u8", "builtin": True},
+    {"id": "kbs-news24", "name": "KBS 뉴스 24", "tag": "TV",
+     "url": "https://www.youtube.com/watch?v=1bXy_2v4y9w", "builtin": True},
+    {"id": "jcn-ulsan", "name": "JCN 울산중앙방송", "tag": "TV",
+     "url": "https://jcntv.co.kr/onair.html", "builtin": True},
     {"id": "kbc-tv", "name": "KBC 광주방송", "tag": "TV",
      "url": "https://vod.ikbc.co.kr/KBCTV/tv/playlist.m3u8", "builtin": True},
     {"id": "g1-tv", "name": "G1 강원민방", "tag": "TV",
      "url": "https://media.g1tv.co.kr/live/_definst_/tv.stream/playlist.m3u8", "builtin": True},
-    {"id": "jibs-tv", "name": "JIBS 제주방송", "tag": "TV",
-     "url": "https://media.jibs.co.kr/stream/1/play.m3u8", "builtin": True},
-    {"id": "kbc-myfm", "name": "KBC MyFM", "tag": "라디오",
-     "url": "https://vod.ikbc.co.kr/KBCFM/myfm/playlist.m3u8", "builtin": True},
-    {"id": "cjb-joyfm", "name": "CJB JoyFM", "tag": "라디오",
-     "url": "https://stream.cjb.co.kr/live/joyfm.stream/playlist.m3u8", "builtin": True},
-    {"id": "jibs-fm", "name": "JIBS NewPowerFM", "tag": "라디오",
-     "url": "https://media.jibs.co.kr/stream/2/play.m3u8", "builtin": True},
+    {"id": "ulsanmbc-stdfm", "name": "울산MBC 표준FM", "tag": "라디오",
+     "url": "https://5ddfd163bd00d.streamlock.net/STDFM/STDFM/playlist.m3u8", "builtin": True},
+    {"id": "ulsanmbc-fm4u", "name": "울산MBC FM4U", "tag": "라디오",
+     "url": "https://5ddfd163bd00d.streamlock.net/FM4U/FM4U/playlist.m3u8", "builtin": True},
+    {"id": "ubc-greenfm", "name": "UBC GreenFM", "tag": "라디오",
+     "url": "http://stream.ubc.co.kr:1935/live/greenfmstream/playlist.m3u8", "builtin": True},
     {"id": "webradio", "name": "웹라디오 포털", "tag": "통합",
      "url": "https://radio.bsod.kr", "builtin": True},
 ]

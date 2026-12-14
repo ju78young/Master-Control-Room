@@ -126,13 +126,28 @@ _PLAYLIST_EXT = (".m3u8", ".m3u")
 _URI_ATTR = re.compile(r'URI="([^"]+)"')
 
 
-def rewrite_playlist(text: str, base_url: str, prefix: str) -> str:
+def rewrite_playlist(text: str, base_url: str, prefix: str,
+                    sub_prefix: Optional[str] = None) -> str:
     """HLS 플레이리스트의 주소를 우리 프록시 주소로 바꾼다(순수 함수).
 
-    · 줄 하나가 주소인 경우(세그먼트·하위 플레이리스트) → `prefix + 절대주소`
+    · 줄 하나가 주소인 경우 → `prefix + 절대주소`
     · `#EXT-X-KEY:URI="..."`, `#EXT-X-MEDIA:URI="..."` 같은 속성도 함께 바꾼다
     · 상대 주소는 base_url 기준으로 절대 주소로 만든 뒤 바꾼다
+
+    v1.1.18 — **하위 플레이리스트는 `sub_prefix`로 보낸다.**
+      대부분의 방송사 주소는 마스터 플레이리스트(`index.m3u8`)가 화질별 하위
+      플레이리스트(`1_2/index.m3u8?tkn=…`)를 가리키는 2단 구조다. 하위
+      플레이리스트까지 세그먼트 주소(`/seg`)로 보내면 hls.js가 그것을 그냥
+      미디어 파일로 읽어 버려 안쪽 `.ts` 주소를 풀지 못한다(→ 'HLS 재생 실패').
+      하위 플레이리스트는 다시 `/stream`으로 보내 내부 주소를 한 번 더 바꿔 준다.
     """
+    sub = sub_prefix or prefix
+
+    def _url(line: str) -> str:
+        absolute = urljoin(base_url, line)
+        head = sub if ext_of(absolute) in _PLAYLIST_EXT else prefix
+        return head + quote(absolute, safe="")
+
     out_lines: list[str] = []
     for raw in (text or "").splitlines():
         line = raw.strip()
@@ -141,11 +156,11 @@ def rewrite_playlist(text: str, base_url: str, prefix: str) -> str:
             continue
         if line.startswith("#"):
             def _sub(m: re.Match) -> str:
-                return 'URI="' + prefix + quote(urljoin(base_url, m.group(1)), safe="") + '"'
+                return 'URI="' + _url(m.group(1)) + '"'
 
             out_lines.append(_URI_ATTR.sub(_sub, raw))
             continue
-        out_lines.append(prefix + quote(urljoin(base_url, line), safe=""))
+        out_lines.append(_url(line))
     text_out = "\n".join(out_lines)
     if (text or "").endswith("\n") and not text_out.endswith("\n"):
         text_out += "\n"
