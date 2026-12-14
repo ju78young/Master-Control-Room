@@ -68,19 +68,21 @@ def test_set_display_settings_rejects_bad_values(store):
         cfg.set_display_settings({"unknown_key": True})
 
 
-def test_layout_meta_covers_five_templates():
+def test_layout_meta_covers_all_templates():
+    """v1.1.16 — 5종에서 15종으로 늘었다(균등 6 · 대형 강조 6 · PGM 3)."""
     metas = Config.layout_meta()
     assert [m["key"] for m in metas] == cfgmod.LAYOUT_ORDER
-    assert len(metas) == 5
-    assert metas[2]["key"] == "pgm-center"
-    assert "PGM" in metas[2]["label"]
+    assert len(metas) == 15
+    pgm = [m for m in metas if m["group"] == "pgm"][0]
+    assert pgm["key"] == "pgm-left"
+    assert "PGM" in pgm["label"]
 
 
 def test_api_settings_returns_display_and_templates(store):
     client = _client()
     j = client.get("/api/settings").json()
     assert j["display"]["layout"] == "even-2x4"
-    assert len(j["layout_templates"]) == 5
+    assert len(j["layout_templates"]) == 15
     r = client.post("/api/settings", json={"display": {"layout": "pgm-left", "alarm_position": "top"}})
     assert r.status_code == 200
     assert r.json()["display"]["layout"] == "pgm-left"
@@ -181,7 +183,7 @@ def test_ip_sources_still_supported():
 
 
 def test_version_is_1_1_6():
-    assert cfgmod.VERSION == "1.1.15"
+    assert cfgmod.VERSION == "1.1.16"
 
 
 def test_config_default_settings_include_display():

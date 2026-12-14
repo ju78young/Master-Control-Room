@@ -186,6 +186,11 @@ def test_one_reload_switches_video_and_audio_threads(keep_runtime):
         assert str(getattr(w, "_audio_path", "")).endswith("ch2.mp4"), \
             "오디오 스레드가 새 소스로 바뀌지 않았습니다"
         assert w._video_gen == w._gen, "영상 스레드가 새 세대를 받지 않았습니다"
+        # 오디오는 디코딩 블록(최대 0.2초)을 마친 뒤 세대를 갱신한다 — 잠깐 기다려 확인한다
+        # (맥처럼 느린 환경에서 바로 단정하면 경합으로 간헐 실패한다, v1.1.16).
+        deadline = time.time() + 3
+        while time.time() < deadline and w._audio_gen != w._gen:
+            time.sleep(0.1)
         assert w._audio_gen == w._gen, "오디오 스레드가 새 세대를 받지 않았습니다"
     finally:
         w.stop()

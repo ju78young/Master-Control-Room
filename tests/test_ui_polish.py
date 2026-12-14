@@ -28,7 +28,7 @@ def _html() -> str:
 
 
 def test_version_unchanged():
-    assert VERSION == "1.1.15"
+    assert VERSION == "1.1.16"
 
 
 # ---------------------------------------------------------------- §4 이모지 금지
@@ -110,7 +110,7 @@ def test_reduced_motion_stops_blinking():
 def test_structure_unchanged():
     html = _html()
     for needle in ('id="menubar"', 'id="alarm-dock"', 'id="layout-select"',
-                   'id="grid-main"', 'class="banner ok"', 'PGM 대형 중앙'):
+                   'id="grid-main"', 'id="layout-mini"', 'class="banner ok"'):
         assert needle in html, needle
     css = _css()
     assert ".cell.fault" in css and "faultPulse" in css  # 장애 강조 유지

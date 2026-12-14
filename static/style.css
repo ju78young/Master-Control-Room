@@ -186,6 +186,10 @@ main{flex:1 1 auto;min-height:0;padding:8px;display:flex}
 .tl{flex:1;display:flex;gap:1px;height:8px}
 .tl i{flex:1;background:#1d5c3f;border-radius:1px}
 
+/* 빈 칸 — 레이아웃이 담는 타일 수를 그대로 보여 준다(영상 아님) */
+.cell.empty{align-items:center;justify-content:center;border:1px dashed #1d2a34;
+  background:repeating-linear-gradient(45deg,#070c11,#070c11 8px,#080e14 8px,#080e14 16px)}
+.cell.empty span{font-size:11px;color:#3d505f;letter-spacing:.5px}
 .cell.warn{border-color:#4a3a10}
 .cell.fault{border-color:#6a1f22;box-shadow:0 0 0 1px #6a1f2299,0 0 18px #ff4d4f22 inset}
 .cell.fault .badge{animation:blink 1s steps(2,start) infinite}
@@ -983,16 +987,37 @@ body.alarm-top #alarm-dock{order:-1;flex:0 0 208px}
 body.alarm-bottom #alarm-dock{flex:0 0 208px}
 @media (max-width:768px){ .alarm-dock{flex-basis:260px} }
 
-/* ---------- 레이아웃 템플릿: PGM·Preview 대형 타일 ---------- */
+/* ---------- 레이아웃 템플릿 (v1.1.16) ----------
+   타일 위치는 화면이 grid-column/grid-row로 직접 준다(레이아웃 표는 layouts.py). */
 #layout-select{background:#070b0f;border:1px solid #23303c;border-radius:4px;color:#e6eef6;
   padding:5px 8px;font-size:12.5px;font-family:inherit}
-.cell.pgm-big,.cell.pvw-big{grid-column:span 2;grid-row:span 2}
+#layout-select optgroup{background:#0b1219;color:#8fa4b6;font-weight:700}
+#layout-select option{background:#182430;color:#eafaff;font-weight:600}
+/* 상단 선택 옆 "지금 레이아웃" 미니 그림 */
+#layout-mini{display:inline-flex;align-items:center;padding:0 2px}
+.lv-cur .lv-mini{width:30px;height:23px}
+/* 대형 타일(PGM·Preview·메인)은 글자를 조금 크게 — 영상이 큰 만큼 정보도 보이게 */
 .cell.pgm-big .i-chips,.cell.pvw-big .i-chips,.cell.pgm-big .i-tl,.cell.pvw-big .i-tl{display:flex}
 .cell.pgm-big .i-node,.cell.pvw-big .i-node{font-size:14px}
-.layout-pgm-center .cell.pgm-big{grid-column:2/span 2;grid-row:2/span 2}
-.layout-pgm-left .cell.pgm-big{grid-column:1/span 2;grid-row:1/span 2}
-.layout-pgm-preview .cell.pgm-big{grid-column:1/span 2;grid-row:1/span 2}
-.layout-pgm-preview .cell.pvw-big{grid-column:3/span 2;grid-row:1/span 2}
+
+/* 미니 미리보기 — 타일 사각형을 그대로 축소한 격자 그림 */
+.lv-mini{display:grid;gap:1px;width:42px;height:32px;padding:2px;flex:0 0 auto;
+  background:#060b10;border:1px solid #2a3a47;border-radius:3px}
+.lv-mini i{display:block;min-width:0;min-height:0;background:#24485c;border-radius:1px}
+.lv-mini i.big{background:#3f88ad}
+
+/* 설정 — 레이아웃 15종을 묶음별 카드로 */
+.layout-wrap{display:flex;flex-direction:column;gap:10px;margin:2px 0 4px}
+.lv-group{display:flex;flex-direction:column;gap:5px}
+.lv-group-t{font-size:10.5px;font-weight:800;letter-spacing:.4px;color:#7f95a6}
+.lv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:6px}
+.lv-card{grid-template-columns:16px 46px 1fr;grid-template-rows:auto auto;align-items:center}
+.lv-card input{grid-row:1 / span 2}
+.lv-card .lv-mini{grid-row:1 / span 2;grid-column:2}
+.lv-card .pv-t{grid-column:3}
+.lv-card .pv-d{grid-column:1 / -1}
+.lv-note{font-style:normal;font-weight:600;font-size:10.5px;color:#7f95a6;margin-left:6px}
+@media (max-width:700px){ .lv-grid{grid-template-columns:1fr} }
 
 /* ---------- 장애 타일 강조 (심플하게 — 굵은 테두리 + 은은한 깜빡임) ---------- */
 .cell.fault{border:2px solid #ff4d4f;

@@ -207,6 +207,29 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
         return ffmpeg_info(config.settings.get("decklink", {}).get("ffmpeg_path", ""))
 
+    @app.post("/api/system/probe-url")
+    def probe_url(request: Request, body: dict) -> dict:
+        """인터넷 주소가 실제로 재생되는지 짧게 확인한다(v1.1.16).
+
+        소스를 넣은 직후 화면에 "왜 무신호인지"를 바로 보여 주기 위한 점검이다.
+        점검이 실패해도 채널 상태는 그대로 두고 결과만 돌려준다.
+        """
+        require_control(request)
+        from .sources import probe_stream, resolve as resolve_source
+
+        raw = str((body or {}).get("url") or (body or {}).get("path") or "").strip()
+        if not raw:
+            raise HTTPException(400, "확인할 주소가 비었습니다")
+        try:
+            resolved, note = resolve_source(raw)
+        except ValueError as exc:
+            return {"ok": False, "url": raw, "detail": str(exc),
+                    "hint": str(exc), "resolved": ""}
+        out = probe_stream(resolved)
+        return {"ok": bool(out.get("ok")), "url": raw, "resolved": resolved,
+                "note": note, "detail": out.get("detail", ""),
+                "hint": out.get("hint", "")}
+
     @app.get("/api/state")
     def state() -> dict:
         return engine.snapshot()

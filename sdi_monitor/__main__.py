@@ -134,6 +134,16 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
+    # v1.1.16 — HTTPS 인증서(certifi)를 가장 먼저 물린다. yt-dlp·OpenCV·PyAV·FFmpeg가
+    # 모두 이 환경변수를 보고 인증서를 찾으므로, 맥(.app)에서 https 주소가 '무신호'로
+    # 떨어지던 문제가 여기서 막힌다. (자세한 사정은 sdi_monitor/certs.py)
+    try:
+        from .certs import configure as _configure_certs
+
+        _configure_certs()
+    except Exception:                                          # noqa: BLE001 — 시작을 막지는 않는다
+        pass
+
     ap = argparse.ArgumentParser(description=f"{APP_TITLE} v{VERSION}")
     ap.add_argument("--host", default="", help="바인딩 주소 (기본 0.0.0.0)")
     ap.add_argument("--port", type=int, default=0, help="포트 (기본 8080)")

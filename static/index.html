@@ -59,7 +59,7 @@
 
     <div class="tools">
       <span class="ro-pill" id="ro-pill" hidden>읽기 전용</span>
-      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.15</span>
+      <span class="ver-pill" id="app-ver" title="현재 버전 — 새 버전을 확인하려면 옆의 업데이트 확인">v1.1.16</span>
       <button class="btn alarm-toggle on" id="btn-alarm-toggle" type="button" aria-pressed="true" title="알람 켜기/끄기 — 끄면 텔레그램 알림과 알람 팝업이 나가지 않습니다. 장애 판정과 클립 저장은 그대로 계속됩니다">알람 켜짐</button>
       <button class="btn alarm-btn" id="btn-alarm" title="장애 알람 카드 — 진행 중 장애를 카드로 모아 봅니다">알람 카드 <b id="alarm-count" hidden>0</b></button>
       <button class="btn add-src" id="btn-add-source" title="유튜브·RTMP·RTSP·HLS·로컬 파일을 추가 채널(CH9~)로 붙입니다 — 어느 화면에서든 바로 추가">+ 소스 추가</button>
@@ -101,15 +101,13 @@
   <main id="main" tabindex="-1">
     <section id="multiview" class="mv" aria-label="채널 멀티뷰어">
       <div class="mv-bar">
-        <span class="mv-lab"><b>채널 격자</b><em id="mv-count">8채널 · 4×2</em></span>
+        <span class="mv-lab"><b>채널 격자</b><em id="mv-count">8채널 · 4×2 균등</em></span>
         <span class="grid-pick" id="layout-pick" role="group" aria-label="멀티뷰어 레이아웃 템플릿 선택">
           <span class="gp-lab">레이아웃</span>
+          <span class="lv-cur" id="layout-mini" aria-hidden="true"></span>
+          <!-- 선택지는 app.js가 /api/settings의 layout_templates로 채운다(15종·묶음별) -->
           <select id="layout-select" aria-label="레이아웃 템플릿">
-            <option value="even-2x4">2×4 균등</option>
-            <option value="even-4x4">4×4 균등</option>
-            <option value="pgm-center">PGM 대형 중앙</option>
-            <option value="pgm-left">PGM 대형 좌측</option>
-            <option value="pgm-preview">PGM + Preview 대형</option>
+            <option value="even-2x4">4×2 균등 · 8채널</option>
           </select>
         </span>
       </div>

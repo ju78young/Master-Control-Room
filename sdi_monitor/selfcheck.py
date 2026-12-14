@@ -63,13 +63,41 @@ def _qr() -> str:
 
 
 def _certifi() -> str:
-    """GitHub HTTPS 인증서 묶음 — 없으면 맥 .app에서 업데이트 확인이 SSL로 실패한다."""
+    """GitHub HTTPS 인증서 묶음 — 없으면 맥 .app에서 업데이트 확인·인터넷 주소가 SSL로 실패한다."""
     import certifi
 
     path = Path(certifi.where())
     if not path.exists():
         raise FileNotFoundError(f"certifi 인증서가 없습니다: {path}")
     return str(path)
+
+
+def _ssl_env() -> str:
+    """인증서가 실제로 FFmpeg·yt-dlp에 물려 있는지(v1.1.16).
+
+    맥 `.app`에서 인터넷 주소가 '무신호'로 나온 원인이 이 환경변수 누락이었다.
+    `SSL_CERT_FILE`이 certifi 경로를 가리키지 않으면 실패로 본다 — OpenCV·PyAV·
+    앱 내장 FFmpeg가 모두 이 값을 보고 인증서를 찾는다.
+    """
+    import os
+
+    from .certs import configure
+
+    configure()                     # 시작점에서 이미 했어도 한 번 더(멱등) — 점검은 스스로 확인한다
+    ca = _certifi()
+    cur = os.environ.get("SSL_CERT_FILE", "").strip()
+    if not cur:
+        raise RuntimeError("SSL_CERT_FILE이 설정되지 않았습니다 — certs.configure() 누락")
+    if Path(cur) != Path(ca) and not Path(cur).is_file():
+        raise FileNotFoundError(f"SSL_CERT_FILE 경로가 없습니다: {cur}")
+    return cur
+
+
+def _ytdlp() -> str:
+    """유튜브·페이지 주소 해석기 — 없으면 그 종류의 주소만 열 수 없다."""
+    import yt_dlp
+
+    return str(getattr(yt_dlp.version, "__version__", "ok"))
 
 
 def _webview() -> str:
@@ -115,6 +143,8 @@ def run_self_check(config: Config | None = None) -> int:
         ("matplotlib", _plot),
         ("qrcode", _qr),
         ("certifi(HTTPS)", _certifi),
+        ("SSL 인증서 환경", _ssl_env),
+        ("yt-dlp(유튜브)", _ytdlp),
         ("FFmpeg(영상·SDI)", _ffmpeg),
         ("앱 창(pywebview)", _webview),
         ("채널 정의", lambda: f"{len((config or Config()).channels())}채널"),

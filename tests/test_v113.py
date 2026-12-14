@@ -148,7 +148,7 @@ def _worker(config, path: Path | str | None = None) -> ChannelWorker:
 
 # ------------------------------------------------------------------ 1) 버전·기본값
 def test_version_bumped_to_1_1_3():
-    assert VERSION == "1.1.15"
+    assert VERSION == "1.1.16"
 
 
 def test_release_notes_v113_exists():

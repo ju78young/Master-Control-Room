@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import os
+import queue
+import subprocess
 import threading
 import time
 from collections import deque
@@ -128,6 +130,11 @@ class ChannelWorker(threading.Thread):
         self._audio_thread: Optional[threading.Thread] = None
         self._audio_gain = 1.0
         self._unified_failed = False   # v1.1.4 — 통합 디코딩 실패 시 기존 이중 디코딩으로 폴백(P1)
+        # v1.1.16 — 원격 스트림: cv2가 못 열면 앱 내장 FFmpeg 파이프로 받는다(맥에서 https 무신호).
+        self._prefer_pipe = False      # 한 번 파이프로 성공하면 이 소스는 계속 파이프로 돈다
+        self._pipe_proc: Optional[subprocess.Popen] = None
+        self._pipe_err = ""            # FFmpeg가 남긴 마지막 오류 줄(화면 표시용)
+        self._open_timeout = 8.0       # 원격 주소 열기 제한 시간(초) — 매달리면 FFmpeg 파이프로 넘어간다
         self._jpeg_due = 0.0           # 다음 프리뷰 JPEG 예정 시각
         self._last_analysis = 0.0
         self._last_history = 0.0
@@ -148,8 +155,8 @@ class ChannelWorker(threading.Thread):
         self._profile = self._read_profile()
         self._profile_gen += 1                # 파일 루프가 건너뛰기 수를 다시 계산한다
         self._jpeg_due = 0.0                  # 새 모드로 곧바로 한 장 내보낸다
-        if self.mode == "decklink":
-            # DeckLink는 FFmpeg 출력 크기를 열 때 정한다 — 새 모드 규격으로 다시 연다.
+        if self.mode == "decklink" or self._prefer_pipe:
+            # DeckLink·FFmpeg 파이프는 출력 크기를 열 때 정한다 — 새 모드 규격으로 다시 연다.
             self._reload_video.set()
         return dict(self._profile)
 
@@ -161,6 +168,11 @@ class ChannelWorker(threading.Thread):
                device: Optional[str] = None, format_code: Optional[str] = None,
                origin: Optional[str] = None, kind: Optional[str] = None) -> None:
         """소스·입력 변경 — 영상·오디오 스레드 모두에게 알린다."""
+        if path is not None and path != self.path:
+            # 주소가 바뀌면 받는 방법도 다시 고른다(cv2 먼저 → 실패하면 FFmpeg 파이프).
+            self._prefer_pipe = False
+            self._pipe_err = ""
+            self.stats.pop("cv2_reopens", None)
         if path is not None:
             self.path = path
         if mode is not None:
@@ -508,13 +520,22 @@ class ChannelWorker(threading.Thread):
             self._sleep_or_stop(0.5)
             return
         remote = sources.is_remote(path)
-        cap = self._open_capture(path)
-        if not cap.isOpened():
-            self.error = "스트림에 연결할 수 없습니다" if remote else "영상 파일을 열 수 없습니다"
+        if remote and self._prefer_pipe:
+            # 지난번에 cv2가 이 주소를 못 열어 FFmpeg 파이프로 성공했다 — 바로 그 길로 간다.
+            self._remote_pipe_loop(path)
+            return
+        cap = self._open_capture_bounded(path) if remote else self._open_capture(path)
+        if cap is None or not cap.isOpened():
             self._frames_ok = False
             if remote:
-                self._retry_remote_source()
-            self._sleep_or_stop(self._reconnect_delay if remote else 2.0)
+                # v1.1.16 — 맥(.app)에서 https·HLS를 OpenCV가 못 여는 경우가 있어
+                # 앱 내장 FFmpeg로 한 번 더 받아 본다(인증서·프로토콜을 그대로 씀).
+                self.error = "스트림에 연결할 수 없습니다 — FFmpeg로 다시 시도합니다"
+                self._prefer_pipe = True
+                self._remote_pipe_loop(path)
+                return
+            self.error = "영상 파일을 열 수 없습니다"
+            self._sleep_or_stop(2.0)
             return
         self.error = ""
         fps = cap.get(cv2.CAP_PROP_FPS) or 15.0
@@ -548,7 +569,19 @@ class ChannelWorker(threading.Thread):
                         # 끊긴 연결을 그대로 다시 읽지 않는다 — 닫고 새로 연다.
                         self._frames_ok = False
                         if fails >= 3:
-                            self.error = "스트림 끊김 — 다시 연결합니다"
+                            # 열렸는데 첫 프레임도 못 받았다면 OpenCV의 네트워크 디코딩이
+                            # 이 주소를 감당하지 못하는 경우다. 한 번은 다시 연결해 보고
+                            # (기존 동작), 그래도 안 되면 FFmpeg 파이프로 넘긴다(v1.1.16).
+                            if not self.last_frame_at:
+                                reopens = int(self.stats.get("cv2_reopens", 0))
+                                if reopens >= 1:
+                                    self._prefer_pipe = True
+                                    self.error = "스트림에서 첫 프레임을 받지 못했습니다 — FFmpeg로 다시 시도합니다"
+                                else:
+                                    self.stats["cv2_reopens"] = reopens + 1
+                                    self.error = "스트림 끊김 — 다시 연결합니다"
+                            else:
+                                self.error = "스트림 끊김 — 다시 연결합니다"
                             break
                         self._sleep_or_stop(0.2)
                         continue
@@ -580,6 +613,160 @@ class ChannelWorker(threading.Thread):
         if remote and not self._stop_evt.is_set() and not self._reload_video.is_set():
             self._retry_remote_source()
             self._sleep_or_stop(self._reconnect_delay)
+
+    # ---------- 원격 스트림을 FFmpeg 파이프로 받기 (v1.1.16) ----------
+    def build_pipe_cmd(self, path: str, ffmpeg: str, width: int, height: int,
+                       fps: float) -> list[str]:
+        """원격 스트림 → rawvideo(bgr24) 파이프 명령.
+
+        화면비는 살리고 남는 부분은 검은 여백으로 채운다(pad) — 늘리지 않는다.
+        `-rw_timeout`은 연결이 멈춰도 영원히 매달리지 않게 한다(마이크로초).
+        """
+        vf = (f"fps={fps:g},scale={width}:{height}:force_original_aspect_ratio=decrease,"
+              f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2")
+        return [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-rw_timeout", "15000000",
+                "-i", path, "-map", "0:v:0", "-an", "-vf", vf,
+                "-pix_fmt", "bgr24", "-c:v", "rawvideo", "-f", "rawvideo", "pipe:1"]
+
+    def _remote_pipe_loop(self, path: str) -> None:
+        """OpenCV가 열지 못한 원격 주소를 앱 내장 FFmpeg 파이프로 받는다(v1.1.16).
+
+        맥(macOS) `.app`에서는 OpenCV가 들고 있는 FFmpeg의 HTTPS 인증서 경로가 없어
+        https·HLS 주소가 그대로 실패했다(윈도우는 윈도우 인증서 저장소를 써서 됐다).
+        앱에 묶인 FFmpeg는 `SSL_CERT_FILE`(certifi)을 그대로 읽으므로, 여기서 한 번
+        더 받으면 같은 주소가 그대로 나온다. 실패하면 이유를 `self.error`에 남긴다 —
+        화면에서 "왜 무신호인지"를 볼 수 있게.
+        """
+        from .sysenv import find_ffmpeg, spawn_kwargs
+
+        try:
+            from .certs import configure as _configure_certs
+
+            _configure_certs()
+        except Exception:                                    # noqa: BLE001 — 인증서 없이도 시도는 한다
+            pass
+        try:
+            ffmpeg = find_ffmpeg((self.config.settings.get("decklink") or {}).get("ffmpeg_path", ""))
+        except Exception:                                    # noqa: BLE001
+            ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            self.error = "FFmpeg를 찾지 못해 스트림을 열 수 없습니다"
+            self._frames_ok = False
+            self._sleep_or_stop(self._reconnect_delay)
+            return
+        prof = self._profile or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT]
+        try:
+            height = int(prof.get("height") or 480)
+            fps = float(prof.get("fps") or 15.0)
+        except (TypeError, ValueError):
+            height, fps = 480, 15.0
+        height = max(2, height - height % 2)
+        width = max(2, int(round(height * 16 / 9 / 2.0)) * 2)
+        cmd = self.build_pipe_cmd(path, ffmpeg, width, height, fps)
+        self._pipe_err = ""
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    bufsize=0, **spawn_kwargs())
+        except Exception as exc:                             # noqa: BLE001
+            self.error = f"FFmpeg를 실행하지 못했습니다: {exc}"[:160]
+            self._frames_ok = False
+            self._sleep_or_stop(self._reconnect_delay)
+            return
+        self._pipe_proc = proc
+        frame_bytes = width * height * 3
+        box: "queue.Queue" = queue.Queue(maxsize=2)
+
+        def _drain_err() -> None:
+            if not proc.stderr:
+                return
+            try:
+                for raw in iter(proc.stderr.readline, b""):
+                    line = raw.decode("utf-8", "ignore").strip()
+                    if line:
+                        self._pipe_err = line[:300]
+            except Exception:                                # noqa: BLE001
+                pass
+
+        def _read_frames() -> None:
+            """파이프에서 정확히 한 프레임씩(고정 크기) 읽어 최신 것만 남긴다."""
+            if not proc.stdout:
+                return
+            try:
+                while not self._stop_evt.is_set() and not self._reload_video.is_set():
+                    buf = bytearray()
+                    while len(buf) < frame_bytes:
+                        chunk = proc.stdout.read(frame_bytes - len(buf))
+                        if not chunk:
+                            return
+                        buf += chunk
+                    img = np.frombuffer(bytes(buf), np.uint8).reshape(height, width, 3)
+                    try:
+                        box.put_nowait(img)
+                    except queue.Full:
+                        try:
+                            box.get_nowait()          # 느린 화면이면 오래된 것 버리고 최신만
+                        except queue.Empty:
+                            pass
+                        try:
+                            box.put_nowait(img)
+                        except queue.Full:
+                            pass
+            except Exception:                                # noqa: BLE001
+                return
+
+        err_thread = threading.Thread(target=_drain_err, name=f"CH{self.ch}-pipe-stderr", daemon=True)
+        err_thread.start()
+        reader = threading.Thread(target=_read_frames, name=f"CH{self.ch}-pipe-video", daemon=True)
+        reader.start()
+        self.fps = float(fps)
+        self.stats["ffmpeg_pipe"] = 1
+        self.stats["pipe_size"] = f"{width}x{height}"
+        got = 0
+        try:
+            while not self._stop_evt.is_set() and not self._reload_video.is_set():
+                try:
+                    frame = box.get(timeout=0.25)
+                except queue.Empty:
+                    if proc.poll() is not None and not reader.is_alive():
+                        break
+                    continue
+                got += 1
+                if got == 1:
+                    # 첫 프레임이 왔다 — 연결 단계에서 남은 안내문(‘다시 시도합니다’)을 지운다.
+                    self.error = ""
+                    self._watchdog_dead = False
+                self.stats["pipe_frames"] = got
+                self._process(frame, time.time())
+        finally:
+            rc = proc.poll()                     # 0이면 파일 끝(깨끗한 종료)
+            try:
+                proc.kill()
+            except Exception:                                # noqa: BLE001
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:                                # noqa: BLE001
+                pass
+            self._pipe_proc = None
+            if not self._stop_evt.is_set() and not self._reload_video.is_set():
+                # 끊겼거나 열지 못했다 — 이유를 남기고 조금 뒤 다시 시도한다.
+                # (FFmpeg가 남긴 마지막 줄이 도착할 시간을 잠깐 준다 — 원인 표시용)
+                for th in (reader, err_thread):
+                    if th.is_alive():
+                        th.join(0.3)
+                reason = sources.explain_error(self._pipe_err) if self._pipe_err else ""
+                if got:
+                    # 파일 끝처럼 깨끗하게 끝났으면 이유를 붙이지 않는다(되돌려 재생만).
+                    if rc == 0 and not self._pipe_err:
+                        self.error = ""
+                    else:
+                        self.error = "스트림 끊김 — 다시 연결합니다" + (f" ({reason})" if reason else "")
+                else:
+                    self._prefer_pipe = False          # 다음에는 cv2부터 다시 시도
+                    self.error = ("스트림을 열지 못했습니다" + (f" — {reason}" if reason else ""))[:300]
+                    self._retry_remote_source()
+                self._sleep_or_stop(self._reconnect_delay)
 
     # ---------- 프레임 건너뛰기· 프리뷰 축소 (v1.1.3) ----------
     def _skip_frames(self) -> int:
@@ -616,6 +803,40 @@ class ChannelWorker(threading.Thread):
             pass
         self.stats["hw_accel"] = False
         return cv2.VideoCapture(path)
+
+    def _open_capture_bounded(self, path: str):
+        """원격 주소 열기에 시간 제한을 둔다(v1.1.16).
+
+        맥에서 OpenCV가 네트워크 주소에서 응답 없이 오래 매달리는 경우가 있다.
+        그대로 기다리면 화면에는 이유 없이 ‘무신호’만 남는다. 정해진 시간 안에
+        열리지 않으면 포기하고 FFmpeg 파이프로 넘긴다.
+        """
+        box: dict = {}
+        abandoned = threading.Event()
+
+        def run() -> None:
+            try:
+                cap = self._open_capture(path)
+            except Exception as exc:                             # noqa: BLE001
+                box["err"] = exc
+                return
+            if abandoned.is_set():
+                try:
+                    cap.release()
+                except Exception:                                # noqa: BLE001
+                    pass
+                return
+            box["cap"] = cap
+
+        th = threading.Thread(target=run, name=f"CH{self.ch}-open", daemon=True)
+        th.start()
+        th.join(max(0.5, float(self._open_timeout)))
+        if th.is_alive():
+            abandoned.set()
+            self.stats["open_timeout"] = 1
+            self.error = "주소 연결이 지연되어 FFmpeg로 다시 시도합니다"
+            return None
+        return box.get("cap")
 
     def _read_frame(self, cap, skip: int) -> tuple[bool, Optional[np.ndarray]]:
         """필요한 프레임만 꺼낸다 — 사이 프레임은 grab()으로 버린다(디코딩만, 색변환·복사 없음)."""

@@ -24,21 +24,17 @@ from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManag
 from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.15"
+VERSION = "1.1.16"
 
-# 멀티뷰어 레이아웃 템플릿(v1.1.5) — 16채널(4×4)까지만 고려한다.
-#   even-2x4: 4×2 균등(기본) · even-4x4: 4×4 균등
-#   pgm-center: PGM 대형 중앙 2×2 + 나머지 작게
-#   pgm-left: PGM 대형 좌측 2×2 + 나머지 우측
-#   pgm-preview: PGM + Preview 대형 상단 + 나머지 작게
-LAYOUT_TEMPLATES = {
-    "even-2x4": {"label": "2×4 균등", "desc": "4열×2행 — 8채널 기본, 보조 소스는 아래 띠"},
-    "even-4x4": {"label": "4×4 균등", "desc": "4열×4행 — 16채널까지 같은 크기"},
-    "pgm-center": {"label": "PGM 대형 중앙", "desc": "PGM을 가운데 크게, 나머지는 작게"},
-    "pgm-left": {"label": "PGM 대형 좌측", "desc": "PGM을 왼쪽 크게, 나머지는 오른쪽"},
-    "pgm-preview": {"label": "PGM + Preview 대형", "desc": "PGM·Preview를 위에 크게, 나머지는 아래 작게"},
-}
-LAYOUT_ORDER = ["even-2x4", "even-4x4", "pgm-center", "pgm-left", "pgm-preview"]
+# 멀티뷰어 레이아웃 템플릿(v1.1.16) — 정의는 sdi_monitor/layouts.py 한 곳에 있다.
+#   균등 2×2·3×2·4×2·3×3·4×3·4×4 · 대형 강조(듀얼·1+3·1+4·1+5·1+7·2+8) · PGM 3종
+# 화면(app.js)도 이 표를 /api/settings로 받아 쓰므로 목록이 어긋나지 않는다.
+from . import layouts as _layouts
+
+LAYOUT_TEMPLATES = {k: {"label": v["label"], "desc": v["desc"]}
+                    for k, v in _layouts.LAYOUTS.items()}
+LAYOUT_ORDER = list(_layouts.LAYOUT_ORDER)
+DEFAULT_LAYOUT = _layouts.DEFAULT_LAYOUT
 DISPLAY_MENU_SIDES = ("top", "right")            # 메뉴(설정창) 위치 — 상단(기본) · 오른쪽
 DISPLAY_ALARM_POSITIONS = ("right", "left", "top", "bottom")   # 상태창(알람 카드) 위치
 APP_TITLE = "SDI 주조정실 출력 감시"
@@ -816,8 +812,8 @@ class Config:
         cur = self.settings.get("display") or {}
         base = copy.deepcopy(DEFAULT_SETTINGS["display"])
         out = _deep_merge(base, cur if isinstance(cur, dict) else {})
-        if out.get("layout") not in LAYOUT_TEMPLATES:
-            out["layout"] = "even-2x4"
+        # 옛 키·흔한 표기(even-4x2, 4x4 …)는 지금 키로 옮겨 준다 — 저장값을 잃지 않게.
+        out["layout"] = _layouts.normalize_key(out.get("layout"))
         if out.get("menu") not in DISPLAY_MENU_SIDES:
             out["menu"] = "top"
         if out.get("alarm_position") not in DISPLAY_ALARM_POSITIONS:
@@ -839,9 +835,9 @@ class Config:
         for key, val in patch.items():
             if key == "layout":
                 v = str(val or "").strip()
-                if v not in LAYOUT_TEMPLATES:
+                if not _layouts.is_valid_key(v) and v not in _layouts.LAYOUT_ALIASES:
                     raise ValueError(f"알 수 없는 레이아웃: {val!r} ({'·'.join(LAYOUT_ORDER)})")
-                cur["layout"] = v
+                cur["layout"] = _layouts.normalize_key(v)
             elif key == "menu":
                 v = str(val or "").strip()
                 if v not in DISPLAY_MENU_SIDES:
@@ -870,9 +866,8 @@ class Config:
 
     @staticmethod
     def layout_meta() -> list[dict]:
-        """설정 화면이 그릴 레이아웃 템플릿 목록."""
-        return [{"key": k, "label": LAYOUT_TEMPLATES[k]["label"],
-                 "desc": LAYOUT_TEMPLATES[k]["desc"]} for k in LAYOUT_ORDER]
+        """설정 화면·상단 선택이 그릴 레이아웃 템플릿 목록(격자·타일 사각형 포함)."""
+        return _layouts.meta()
 
     # --- channels ---
     def channel(self, ch: int) -> dict:

@@ -1,4 +1,4 @@
-"""v1.1.15 — 속도 개선(화면 전송·JPEG 타이밍·SDI 디인터레이스).
+"""v1.1.16 — 속도 개선(화면 전송·JPEG 타이밍·SDI 디인터레이스).
 
 - 화면 전송 루프: 0.09초 대기를 0.03초로 줄이고, 전송이 밀리면 다음 틱에
   못 보낸 채널부터 이어서 보낸다(항상 CH1부터 보내 뒤 채널이 굶던 문제).
@@ -23,8 +23,8 @@ def _read(path) -> str:
 
 
 def test_version_1115():
-    assert VERSION == "1.1.15"
-    assert ">v1.1.15</span>" in _read(STATIC / "index.html")
+    assert VERSION == "1.1.16"
+    assert ">v1.1.16</span>" in _read(STATIC / "index.html")
 
 
 def test_decklink_field_extract_and_fps_first():

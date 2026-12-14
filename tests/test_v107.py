@@ -50,9 +50,13 @@ def test_screen_has_connect_button_and_grid_picker():
         assert needle in html, needle
     assert "+ 화살표 연결" in html
     assert "+ 소스 추가" in html
-    # v1.1.5 — 격자 버튼 대신 레이아웃 템플릿 선택 상자
-    for mode in ("even-2x4", "even-4x4", "pgm-center", "pgm-left", "pgm-preview"):
-        assert f'value="{mode}"' in html, mode
+    # v1.1.5 — 격자 버튼 대신 레이아웃 템플릿 선택 상자.
+    # v1.1.16 — 선택지는 HTML에 박지 않고 서버 목록(/api/settings)으로 채운다(15종).
+    assert 'id="layout-select"' in html
+    assert 'value="even-2x4"' in html          # 자바스크립트가 없을 때의 기본 한 줄
+    js = _js()
+    assert "fillLayoutSelect" in js
+    assert '<option value="pgm-center">' not in html      # 선택지는 서버 목록으로 채운다
     # 헷갈리던 방송 용어 버튼은 하단 바에서 빠졌다
     assert 'id="dgb-kind"' not in html
     assert "주 MAIN" not in html and "예비 SUB" not in html
@@ -73,15 +77,15 @@ def test_js_connect_defaults_to_solid_and_can_cancel():
     assert "DG.kind" not in js
 
 
-def test_js_grid_plan_has_four_modes_and_persists():
-    # v1.1.5 — 4×2/4×3/4×4/auto 격자 대신 레이아웃 템플릿 5종
+def test_js_grid_plan_has_templates_and_persists():
+    # v1.1.5 — 격자 대신 레이아웃 템플릿. v1.1.16 — 15종(서버 목록)으로 확장.
     js = _js()
     assert "'even-2x4'" in js and "'pgm-center'" in js and "'pgm-preview'" in js
     assert "LAYOUT_DEFS" in js
     assert "localStorage.setItem('sdi.layout'" in js
     assert "localStorage.getItem('sdi.layout')" in js
-    # 격자에 안 들어간 채널은 아래 띠로 (인덱스 기준)
-    assert "i >= plan.slots" in js
+    # 격자에 안 들어간 채널은 아래 보조 소스 띠로 (v1.1.16 — 타일 사각형 배치)
+    assert "slotMap(chs, plan)" in js and "plan.tiles[slot]" in js
 
 
 def test_grid_supports_up_to_sixteen_channels():

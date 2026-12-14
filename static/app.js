@@ -128,40 +128,99 @@ const timelines = {};  // ch -> [60 segments]
 const BASE_COUNT = 8;
 let chanSig = '';
 
-/* ---------------- 멀티뷰어 레이아웃 템플릿 (v1.1.5) --------------
-   even-2x4(기본, 보조 소스는 아래 띠) · even-4x4(16채널 균등)
-   pgm-center(PGM 대형 중앙) · pgm-left(PGM 대형 좌측)
-   pgm-preview(PGM + Preview 대형 상단).
-   16채널(4×4)까지만 고려한다. 대형 타일은 2×2를 차지한다. */
-const LAYOUT_DEFS = {
-  'even-2x4': { cols: 4, rows: 2, label: '2×4 균등' },
-  'even-4x4': { cols: 4, rows: 4, label: '4×4 균등' },
-  'pgm-center': { cols: 4, rows: 4, label: 'PGM 대형 중앙' },
-  'pgm-left': { cols: 4, rows: 3, label: 'PGM 대형 좌측' },
-  'pgm-preview': { cols: 4, rows: 4, label: 'PGM + Preview 대형' },
+/* ---------------- 멀티뷰어 레이아웃 템플릿 (v1.1.16) --------------
+   방송 주조정실 멀티뷰어 프리셋 15종. 정의는 서버(sdi_monitor/layouts.py) 한 곳에 있고,
+   화면은 /api/settings의 `layout_templates`로 받아 그대로 그린다 — 목록이 어긋나지 않는다.
+     균등   2×2 · 3×2 · 4×2(기본) · 3×3 · 4×3 · 4×4
+     대형   듀얼(1×2) · 메인1+우3 · 1+우4 · 1+우·하5 · 1+우·하7 · 대형2+하단8
+     PGM    PGM 대형 좌측 · PGM 대형 중앙 · PGM + Preview 대형
+   타일 하나 = [c1, r1, c2, r2] — 1부터 세는 격자 칸의 포함 범위(칸 단위).
+   대형 타일은 여러 칸을 차지하므로, 배치는 CSS grid에 그대로 옮겨 그린다. */
+const LAYOUT_KEYS = ['even-2x2', 'even-3x2', 'even-2x4', 'even-3x3', 'even-4x3', 'even-4x4',
+  'mv-dual', 'mv-1plus3', 'mv-1plus4', 'mv-1plus5', 'mv-1plus7', 'mv-2plus8',
+  'pgm-left', 'pgm-center', 'pgm-preview'];
+const LAYOUT_ALIASES = {
+  'even-4x2': 'even-2x4', '4x2': 'even-2x4', '4x4': 'even-4x4', '4x3': 'even-4x3',
+  '3x2': 'even-3x2', '2x2': 'even-2x2', '3x3': 'even-3x3', 'auto': 'even-2x4',
 };
-const LAYOUT_KEYS = Object.keys(LAYOUT_DEFS);
+const LAYOUT_DEFAULT = 'even-2x4';
 const GRID_MODES = LAYOUT_KEYS;   // 예전 이름 — 호환용
+let LAYOUT_DEFS = {};             // 서버 목록으로 채운다(indexLayoutDefs)
 
+function evenTiles(cols, rows) {
+  const out = [];
+  for (let r = 1; r <= rows; r++) for (let c = 1; c <= cols; c++) out.push([c, r, c, r]);
+  return out;
+}
+function gridFromKey(key) {           // 'even-4x3' → {cols:4, rows:3}
+  const m = /^even-(\d)x(\d)$/.exec(key || '');
+  return m ? { cols: +m[1], rows: +m[2] } : null;
+}
+function indexLayoutDefs(list) {
+  // 서버가 준 목록으로 화면용 표를 채운다(타일이 없으면 even 격자로 계산).
+  const out = {};
+  (list || []).forEach(t => {
+    if (!t || !t.key) return;
+    const cols = +t.cols || 4, rows = +t.rows || 2;
+    const tiles = (Array.isArray(t.tiles) && t.tiles.length)
+      ? t.tiles.map(r => r.slice(0, 4)) : evenTiles(cols, rows);
+    out[t.key] = { key: t.key, label: t.label || t.key, desc: t.desc || '',
+      group: t.group || '', group_label: t.group_label || '', cols, rows, tiles,
+      big_slots: t.big_slots || [], pvw_slot: (t.pvw_slot == null ? -1 : +t.pvw_slot) };
+  });
+  LAYOUT_DEFS = out;
+  return out;
+}
+function layoutDef(key) {
+  if (LAYOUT_DEFS[key]) return LAYOUT_DEFS[key];
+  const g = gridFromKey(key);
+  if (g) return { key, label: `${g.cols}×${g.rows} 균등`, desc: '', cols: g.cols, rows: g.rows,
+                  tiles: evenTiles(g.cols, g.rows), big_slots: [], pvw_slot: -1 };
+  return LAYOUT_DEFS[LAYOUT_DEFAULT]
+    || { key: LAYOUT_DEFAULT, label: '4×2 균등', cols: 4, rows: 2,
+         tiles: evenTiles(4, 2), big_slots: [], pvw_slot: -1 };
+}
 function layoutKey() {
-  const k = (S.display && S.display.layout) || S.layout || 'even-2x4';
-  return LAYOUT_KEYS.includes(k) ? k : 'even-2x4';
+  const raw = (S.display && S.display.layout) || S.layout || LAYOUT_DEFAULT;
+  const k = LAYOUT_ALIASES[raw] || raw;
+  return (LAYOUT_DEFS[k] || gridFromKey(k) || LAYOUT_KEYS.includes(k)) ? k : LAYOUT_DEFAULT;
 }
 function pgmChannel() { return (S.display && +S.display.pgm_channel) || 1; }
 function pvwChannel() { return (S.display && +S.display.pvw_channel) || 2; }
 
 function layoutPlan(count) {
   const key = layoutKey();
-  const def = LAYOUT_DEFS[key];
-  let rows = def.rows;
-  if (key === 'pgm-left' && count > 8) rows = 4;
-  const big = (key === 'pgm-center' || key === 'pgm-left') ? 1
-    : key === 'pgm-preview' ? 2 : 0;
-  const slots = def.cols * rows - big * 3;   // 대형 타일 하나가 4칸 중 3칸을 더 쓴다
-  return { mode: key, cols: def.cols, rows, strip: count > slots, slots, big,
-           pgm: pgmChannel(), pvw: pvwChannel() };
+  const def = layoutDef(key);
+  const tiles = def.tiles && def.tiles.length ? def.tiles : evenTiles(def.cols, def.rows);
+  const slots = tiles.length;
+  return { mode: key, label: def.label, cols: def.cols, rows: def.rows, tiles, slots,
+           big_slots: def.big_slots || [], pvw_slot: (def.pvw_slot == null ? -1 : def.pvw_slot),
+           strip: count > slots, pgm: pgmChannel(), pvw: pvwChannel() };
 }
 const gridPlan = layoutPlan;   // 예전 이름 — 호환용
+
+function slotMap(chs, plan) {
+  // 채널 번호 → 타일 번호. PGM 레이아웃은 PGM/Preview를 대형 타일에 먼저 앉힌다.
+  const map = new Map();
+  const pinned = new Map();                 // 타일 번호 → 채널
+  if (plan.mode.startsWith('pgm') && plan.big_slots.length) {
+    const pgm = chs.find(c => c.ch === plan.pgm);
+    if (pgm) pinned.set(plan.big_slots[0], pgm.ch);
+    if (plan.pvw_slot >= 0) {
+      const pv = chs.find(c => c.ch === plan.pvw && !Array.from(pinned.values()).includes(c.ch));
+      if (pv) pinned.set(plan.pvw_slot, pv.ch);
+    }
+  }
+  const used = new Set(pinned.values());
+  const rest = chs.map(c => c.ch).filter(ch => !used.has(ch));
+  let i = 0;
+  for (let s = 0; s < plan.tiles.length; s++) {
+    if (pinned.has(s)) { map.set(pinned.get(s), s); continue; }
+    if (i >= rest.length) break;
+    map.set(rest[i++], s);
+  }
+  return map;
+}
 
 function applyGridPlan(count) {
   const plan = layoutPlan(count);
@@ -170,28 +229,32 @@ function applyGridPlan(count) {
     g.style.setProperty('--cols', plan.cols);
     g.style.setProperty('--rows', plan.rows);
     g.dataset.rows = plan.rows;
+    g.dataset.cols = plan.cols;
     g.className = 'grid layout-' + plan.mode;
   }
   const em = $('#mv-count');
   if (em) {
     const stripTx = (plan.strip && count > plan.slots) ? ' + 보조 띠' : '';
-    em.textContent = `${count}채널 · ${LAYOUT_DEFS[plan.mode].label}${stripTx}`;
+    em.textContent = `${count}채널 · ${plan.label}${stripTx}`;
   }
   const tab = $('#tab-mv-name');
-  if (tab) tab.textContent = `${LAYOUT_DEFS[plan.mode].label} 멀티뷰어`;
+  if (tab) tab.textContent = `${plan.label} 멀티뷰어`;
   const sel = $('#layout-select');
   if (sel) sel.value = plan.mode;
   return plan;
 }
 
 async function setLayout(mode) {
-  if (!LAYOUT_KEYS.includes(mode) || mode === layoutKey()) return;
+  const key = LAYOUT_ALIASES[mode] || mode;
+  if (!(LAYOUT_DEFS[key] || LAYOUT_KEYS.includes(key)) || key === layoutKey()) return;
+  mode = key;
   S.layout = mode;
   if (!S.display) S.display = {};
   S.display.layout = mode;
   try { localStorage.setItem('sdi.layout', mode); } catch (e) { }
   chanSig = '';                    // 다음 render에서 타일을 다시 만든다
   render();
+  updateLayoutMini();
   try {
     await fetch('/api/settings', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -200,6 +263,44 @@ async function setLayout(mode) {
   } catch (e) { /* 저장은 다음에 — 화면은 이미 바뀐다 */ }
 }
 const setGridMode = setLayout;   // 예전 이름 — 호환용
+
+/* ---------------- 레이아웃 미니 미리보기 (v1.1.16) ----------------
+   타일 사각형을 작은 격자 그림으로 그린다 — 상단 선택과 설정 카드가 같이 쓰는
+   같은 그림이라, 이름만 보지 않고도 모양으로 고를 수 있다. */
+function layoutMini(def, extraClass) {
+  const cols = +def.cols || 4, rows = +def.rows || 2;
+  const tiles = (def.tiles && def.tiles.length) ? def.tiles : evenTiles(cols, rows);
+  const parts = tiles.slice(0, 24).map(([c1, r1, c2, r2]) =>
+    `<i class="${(c2 > c1 || r2 > r1) ? 'big' : ''}"` +
+    ` style="grid-column:${c1} / ${c2 + 1};grid-row:${r1} / ${r2 + 1}"></i>`).join('');
+  return `<span class="lv-mini${extraClass ? ' ' + extraClass : ''}" aria-hidden="true"` +
+    ` style="grid-template-columns:repeat(${cols},minmax(0,1fr));` +
+    `grid-template-rows:repeat(${rows},minmax(0,1fr))">${parts}</span>`;
+}
+function updateLayoutMini() {
+  const box = $('#layout-mini');
+  if (box) box.innerHTML = layoutMini(layoutDef(layoutKey()));
+}
+function fillLayoutSelect() {
+  // 상단 레이아웃 선택 — 서버 목록을 묶음(균등·대형·PGM)으로 나눠 채운다.
+  const sel = $('#layout-select');
+  const list = (S.layoutMeta && S.layoutMeta.length) ? S.layoutMeta : null;
+  if (sel && list) {
+    const groups = [];
+    list.forEach(t => {
+      const name = t.group_label || '레이아웃';
+      let g = groups.find(x => x.name === name);
+      if (!g) { g = { name, items: [] }; groups.push(g); }
+      g.items.push(t);
+    });
+    sel.innerHTML = groups.map(g =>
+      `<optgroup label="${escapeAttr(g.name)}">` + g.items.map(t =>
+        `<option value="${escapeAttr(t.key)}">${escapeAttr(t.label)}` +
+        `${t.slots ? ` · ${t.slots}채널` : ''}</option>`).join('') + '</optgroup>').join('');
+    sel.value = layoutKey();
+  }
+  updateLayoutMini();
+}
 
 function nodeInner() {
   return `
@@ -222,16 +323,24 @@ function buildCells(chs) {
   const grid = $('#grid-main');
   const strip = $('#multiview-extra');
   const plan = applyGridPlan(chs.length);
+  const slots = slotMap(chs, plan);      // 채널 → 타일 번호(없으면 아래 보조 띠)
   grid.innerHTML = '';
   strip.innerHTML = '';
   for (let i = 0; i < chs.length; i++) {
     const ch = chs[i];
     const extra = ch.ch > BASE_COUNT;
-    const toStrip = plan.strip && i >= plan.slots;   // 격자에 안 들어가면 아래 띠로
+    const slot = slots.has(ch.ch) ? slots.get(ch.ch) : -1;
+    const toStrip = slot < 0;            // 격자에 안 들어가면 아래 띠로
     const el = document.createElement('div');
     el.className = 'cell' + (extra ? ' extra' : '')
-      + (plan.big && ch.ch === plan.pgm ? ' pgm-big' : '')
-      + (plan.mode === 'pgm-preview' && ch.ch === plan.pvw ? ' pvw-big' : '');
+      + (slot >= 0 && (plan.big_slots || []).includes(slot) ? ' pgm-big' : '')
+      + (slot >= 0 && plan.pvw_slot === slot ? ' pvw-big' : '');
+    if (slot >= 0 && plan.tiles[slot]) {
+      // 타일 사각형 → CSS grid 위치(칸 단위). 대형 타일은 여러 칸을 차지한다.
+      const [c1, r1, c2, r2] = plan.tiles[slot];
+      el.style.gridColumn = `${c1} / ${c2 + 1}`;
+      el.style.gridRow = `${r1} / ${r2 + 1}`;
+    }
     el.id = 'cell-' + ch.ch;
     el.innerHTML = `
       <div class="cv">
@@ -290,7 +399,21 @@ function buildCells(chs) {
       toggleDemo(ch.ch);
     });
   }
-  strip.hidden = !plan.strip;   // 격자에 안 들어간 채널이 있을 때만 아래 띠를 보인다
+  // 남는 칸은 ‘빈 칸’으로 그려 둔다 — 레이아웃이 몇 채널까지 담는지 한눈에 보이게(v1.1.16).
+  const filled = new Set(slots.values());
+  plan.tiles.forEach((t, idx) => {
+    if (filled.has(idx)) return;
+    const ph = document.createElement('div');
+    ph.className = 'cell empty';
+    ph.dataset.slot = idx;
+    ph.setAttribute('aria-hidden', 'true');
+    const [c1, r1, c2, r2] = t;
+    ph.style.gridColumn = `${c1} / ${c2 + 1}`;
+    ph.style.gridRow = `${r1} / ${r2 + 1}`;
+    ph.innerHTML = '<span>빈 칸</span>';
+    grid.appendChild(ph);
+  });
+  strip.hidden = !plan.strip || slots.size >= chs.length;   // 격자에 못 넣은 채널이 있을 때만 띠
 }
 
 function buildNodes(chs) {
@@ -497,13 +620,18 @@ function renderCell(ch) {
     : 'AUDIO –';
 
   const iss = $('.i-issue', el);
+  // v1.1.16 — 소스 연결 실패 이유를 타일 안에 그대로 보여 준다.
+  // (예전에는 화면 어디에도 안 남아 '무신호'만 보였다 — 맥 https 주소가 그랬다)
+  const errTx = String(ch.error || '').replace(/\s+/g, ' ').trim();
+  if (errTx) el.title = `${ch.badge} ${ch.title}\n${ch.node}\n소스: ${ch.source || '-'}\n오류: ${errTx}`;
   if (p) {
     iss.className = 'i-issue bad' + (p.grade === 2 ? ' amber' : '');
-    iss.textContent = `${ch.forced && ch.forced.length ? '[시험] ' : ''}${p.label} ${Number(p.sec).toFixed(1)}초 — ${causeFor(ch.ch) || ch.node}`;
+    iss.textContent = `${ch.forced && ch.forced.length ? '[시험] ' : ''}${p.label} ${Number(p.sec).toFixed(1)}초 — ${errTx || causeFor(ch.ch) || ch.node}`;
   } else {
-    iss.className = 'i-issue';
+    iss.className = 'i-issue' + (errTx ? ' amber' : '');
     iss.textContent = (tp ? '정상 · 테스트 패턴(그레이+톤)' : '정상')
-      + ` · ${ch.fps}p · ${ch.source || '소스 없음'}`;
+      + ` · ${ch.fps}p · ${ch.source || '소스 없음'}`
+      + (errTx ? ` · ${errTx}` : '');
   }
 
   const segs = timelines[ch.ch];
@@ -2129,22 +2257,40 @@ function renderSettings() {
       </label>`).join('');
   /* 화면 표시 (v1.1.5) — 레이아웃·PGM/Preview·메뉴·알람 위치·듀얼 모니터 */
   const d = S.display || {};
-  const layoutList = S.layoutMeta.length ? S.layoutMeta : LAYOUT_KEYS.map(k => ({ key: k, label: LAYOUT_DEFS[k].label }));
+  const curLayout = layoutKey();
+  const layoutList = S.layoutMeta.length
+    ? S.layoutMeta
+    : LAYOUT_KEYS.map(k => ({ key: k, label: layoutDef(k).label, desc: layoutDef(k).desc,
+                              group_label: '', slots: layoutDef(k).tiles.length }));
+  const layGroups = [];
+  layoutList.forEach(t => {
+    const name = t.group_label || '레이아웃';
+    let g = layGroups.find(x => x.name === name);
+    if (!g) { g = { name, items: [] }; layGroups.push(g); }
+    g.items.push(t);
+  });
   const chOpts = sel => Array.from({ length: 16 }, (_, i) =>
     `<option value="${i + 1}"${sel === i + 1 ? ' selected' : ''}>CH${i + 1}</option>`).join('');
   $('#panel-settings').innerHTML = `
     <h4>화면 표시 — 레이아웃·메뉴·알람 위치</h4>
     <p class="note">레이아웃·메뉴·알람창 위치는 바로 저장돼 다음 실행 때도 그대로입니다.
       핵심 정보(채널 상태·장애 알림·클립)만 보이도록 화면은 간결하게 유지합니다.</p>
-    <div class="field"><label>멀티뷰어 레이아웃</label>
+    <div class="field"><label>멀티뷰어 레이아웃 <em class="lv-note">${layoutList.length}종</em></label>
       <div class="layout-wrap" id="layout-wrap" role="radiogroup" aria-label="멀티뷰어 레이아웃">
-        ${layoutList.map(t => `
-        <label class="pv-card${t.key === (d.layout || 'even-2x4') ? ' on' : ''}" data-layout="${escapeAttr(t.key)}"
-               title="${escapeAttr(t.desc || '')}">
-          <input type="radio" name="layout" value="${escapeAttr(t.key)}"${t.key === (d.layout || 'even-2x4') ? ' checked' : ''}>
-          <span class="pv-t"><b>${escapeAttr(t.label)}</b></span>
-          ${t.desc ? `<span class="pv-d">${escapeAttr(t.desc)}</span>` : ''}
-        </label>`).join('')}
+        ${layGroups.map(g => `
+        <div class="lv-group">
+          <span class="lv-group-t">${escapeAttr(g.name)}</span>
+          <div class="lv-grid">
+            ${g.items.map(t => `
+            <label class="pv-card lv-card${t.key === curLayout ? ' on' : ''}" data-layout="${escapeAttr(t.key)}"
+                   title="${escapeAttr(t.desc || '')}">
+              <input type="radio" name="layout" value="${escapeAttr(t.key)}"${t.key === curLayout ? ' checked' : ''}>
+              ${layoutMini(t)}
+              <span class="pv-t"><b>${escapeAttr(t.label)}</b><em>${t.slots || ''}${t.slots ? '채널' : ''}</em></span>
+              ${t.desc ? `<span class="pv-d">${escapeAttr(t.desc)}</span>` : ''}
+            </label>`).join('')}
+          </div>
+        </div>`).join('')}
       </div></div>
     <div class="field inline" style="gap:10px">
       <label>PGM 채널 <select id="ds-pgm">${chOpts(+d.pgm_channel || 1)}</select></label>
@@ -2739,6 +2885,44 @@ function renderInputPanel() {
   $('#in-url-go').onclick = () => quickSource();
 }
 
+/* ---------------- 인터넷 주소 연결 확인 (v1.1.16) --------------
+   주소를 넣은 직후 "왜 무신호인지"를 바로 보여 준다. 실제 재생은 채널이 따로 하고,
+   여기서는 앱 내장 FFmpeg로 첫 프레임을 받아 보기만 한다. */
+function looksRemoteUrl(v) {
+  return /^(https?|rtsp|rtmps?|udp|srt|rtp):\/\//i.test(String(v || '').trim());
+}
+function looksDirectStream(v) {   // 페이지(유튜브)가 아니라 그대로 재생하는 주소인지
+  const s = String(v || '').trim();
+  if (!looksRemoteUrl(s)) return false;
+  if (/^(rtsp|rtmp|rtmps|udp|srt|rtp):/i.test(s)) return true;
+  return /\.(mp4|mov|mkv|ts|m4v|avi|webm|flv|mpd|m3u8|m3u)([?#]|$)/i.test(s);
+}
+async function probeSourceMessage(raw, msgEl, prefix) {
+  if (!msgEl) return null;
+  msgEl.className = 'msg';
+  msgEl.textContent = (prefix ? prefix + ' · ' : '') + '연결 확인 중… (주소가 실제로 재생되는지)';
+  try {
+    const r = await fetch('/api/system/probe-url', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: raw }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (j.ok) {
+      msgEl.className = 'msg ok';
+      msgEl.textContent = (prefix ? prefix + ' · ' : '') + '연결 확인 — 영상을 받을 수 있습니다.';
+    } else {
+      msgEl.className = 'msg err';
+      msgEl.textContent = (prefix ? prefix + ' · ' : '') + '무신호 원인: '
+        + (j.hint || j.detail || '주소를 열지 못했습니다');
+    }
+    return j;
+  } catch (e) {
+    msgEl.className = 'msg err';
+    msgEl.textContent = (prefix ? prefix + ' · ' : '') + '연결 확인을 하지 못했습니다(서버 응답 없음)';
+    return null;
+  }
+}
+
 function portWarnings(channels) {
   const by = {};
   channels.forEach(c => { (by[c.port_no] = by[c.port_no] || []).push(c.badge); });
@@ -2802,6 +2986,10 @@ async function applyChannelInput(ch) {
   if (msg()) {
     msg().className = 'msg ok';
     msg().textContent = `적용됨 · ${KIND_LABEL[j.input?.kind] || ''} · ${st.text || ''}`.trim();
+  }
+  // v1.1.16 — URL이면 실제로 열리는지 확인해 "무신호" 이유를 바로 보여 준다.
+  if (p.kind === 'url' && looksDirectStream(p.url)) {
+    await probeSourceMessage(p.url, msg(), `CH${ch} 적용됨`);
   }
   if (j.warning_text) {
     const w = $('#in-port-warn');
@@ -2884,6 +3072,10 @@ async function quickSource() {
     ? `${note}8채널 일괄 · ${bulkText(j)}`
     : `${note}CH${j.ch} 적용 완료`;
   await refreshState();
+  // v1.1.16 — 그대로 재생하는 스트림 주소면 실제로 열리는지 바로 확인해 이유를 보여 준다.
+  if (j.ok !== false && looksDirectStream(v)) {
+    await probeSourceMessage(v, $('#in-url-msg'), 'CH' + (ch === 'all' ? '1~8' : ch));
+  }
 }
 
 /* ---------------- 파일 찾기 · 일괄 넣기 (v1.1.0) --------------
@@ -3349,6 +3541,12 @@ async function submitAddSource() {
     $('#as-title').value = ''; $('#as-path').value = '';
     await refreshState();
     await loadDiagram(true);
+    // v1.1.16 — 스트림 주소면 실제로 열리는지 확인해 이유를 보여 준다(맥 https 무신호 대응).
+    if (kind === 'url' && looksDirectStream(path)) {
+      await probeSourceMessage(path, msg, `${j.channel?.badge || 'CH'} 추가됨`);
+      setTimeout(closeAddSource, 1600);
+      return;
+    }
     setTimeout(closeAddSource, 900);
   } catch (e) {
     msg.className = 'msg err';
@@ -3838,7 +4036,9 @@ async function loadSettings() {
     S.previewProfiles = j.preview_profiles || [];
     S.display = j.display || (S.settings && S.settings.display) || null;   // v1.1.5 화면 표시
     S.layoutMeta = j.layout_templates || [];
+    indexLayoutDefs(S.layoutMeta);                    // v1.1.16 — 서버가 준 15종 표로 채운다
     if (S.display && S.display.layout) S.layout = S.display.layout;   // 서버에 저장된 레이아웃이 우선
+    fillLayoutSelect();                               // 상단 선택·현재 레이아웃 미니 미리보기
     applyDisplaySettings();
     S.readOnly = !j.local || new URLSearchParams(location.search).get('view') === 'remote';
     const st = j.storage || {};
@@ -4081,10 +4281,10 @@ async function boot() {
   setInterval(() => safeRun('시계 표시', clock), 1000);
   try {
     const l = localStorage.getItem('sdi.layout');
-    if (LAYOUT_KEYS.includes(l)) S.layout = l;        // 레이아웃 선택은 이 기기에 기억
+    if (l) S.layout = LAYOUT_ALIASES[l] || l;          // 레이아웃 선택은 이 기기에 기억(옛 이름도 받아 준다)
     else {   // 예전 격자 설정이 있으면 템플릿으로 옮긴다
       const g = localStorage.getItem('sdi.grid');
-      S.layout = { '4x2': 'even-2x4', '4x4': 'even-4x4', '4x3': 'even-4x4', 'auto': 'even-2x4' }[g] || S.layout;
+      S.layout = { '4x2': 'even-2x4', '4x4': 'even-4x4', '4x3': 'even-4x3', 'auto': 'even-2x4' }[g] || S.layout;
     }
     loadAlarmAck();
   } catch (e) { }
