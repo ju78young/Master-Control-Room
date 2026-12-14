@@ -152,6 +152,7 @@ def test_detect_verifies_with_real_decode(monkeypatch):
         return 0, "", ""
 
     monkeypatch.setattr(gpu, "_run", fake_run)
+    monkeypatch.setattr(gpu, "PLATFORM", "windows")      # 후보(cuda·d3d11va)가 있는 OS로 고정
     res = gpu.detect("/fake/ffmpeg", refresh=True)
     assert res["hwaccels"] == ["cuda", "d3d11va"]
     assert res["backend"] == "" and res["label"] == "CPU"

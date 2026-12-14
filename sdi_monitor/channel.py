@@ -852,10 +852,10 @@ class ChannelWorker(threading.Thread):
                     self._prefer_pipe = False          # 다음에는 cv2부터 다시 시도
                     self.error = ("스트림을 열지 못했습니다" + (f" — {reason}" if reason else ""))[:300]
                     if self.hwaccel():
-                        # GPU 디코딩으로 첫 프레임도 못 받았다 — CPU로 한 번 더 시도한다.
+                        # GPU 디코딩으로 첫 프레임도 못 받았다 — 이유는 그대로 두고 CPU로 한 번 더.
                         self._hw_off = True
                         self.stats["hw_fallback"] = int(self.stats.get("hw_fallback", 0)) + 1
-                        self.error = "GPU 디코딩 실패 — CPU로 다시 시도합니다"
+                        self.error = (self.error + " (GPU 디코딩 실패 → CPU로 다시 시도)")[:320]
                     self._retry_remote_source()
                 self._sleep_or_stop(self._reconnect_delay)
 

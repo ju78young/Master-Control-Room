@@ -737,7 +737,8 @@ function renderZoom() {
   if (zmr) zmr.style.height = (ch.audio_available ? pct(a.r_db) : 0) + '%';
   audioUI();
   if (!Z.on && !Z.err) {
-    const hv = HV.plan[Z.ch] && HV.plan[Z.ch].mode === 'video';
+    const hv = typeof HV !== 'undefined' && HV.plan[Z.ch]
+      && HV.plan[Z.ch].mode === 'video';
     setAudioState((hv || ch.audio_available) ? '소리 꺼짐 — [소리 켜기]'
                                              : '이 채널은 소리가 없습니다');
   }
@@ -1451,7 +1452,7 @@ function dgUp() {
 /* ---------------- 영상 ---------------- */
 function drawFrame(ch, bmp) {
   // v1.1.17 — <video>가 직접 그리고 있으면 canvas에는 그리지 않는다(CPU·GPU 이중 작업 방지).
-  if (HV.on[ch]) return;
+  if (typeof HV !== 'undefined' && HV.on[ch]) return;
   for (const cv of canvases[ch] || []) {
     const ctx = cv.getContext('2d');
     ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
@@ -1467,7 +1468,7 @@ async function paintLatest(ch) {
     const blob = q.next;
     q.next = null;
     // v1.1.17 — <video>가 직접 그리고 있으면 JPEG 디코딩도 하지 않는다(브라우저 CPU 절약).
-    if (HV.on[ch]) continue;
+    if (typeof HV !== 'undefined' && HV.on[ch]) continue;
     try {
       const bmp = await createImageBitmap(blob);
       drawFrame(ch, bmp);
@@ -1489,7 +1490,7 @@ async function paintLatest(ch) {
    인터넷 주소를 매번 치지 않도록 이름+주소를 저장해 두고, 탭 한 번으로 넣는다.
    기본값은 지역민영방송 온에어 8개이고, 이름·주소를 고치고 지우고 추가할 수 있다.
    저장은 서버 settings.json에 남으므로 앱을 껄다 켜도 그대로다. */
-const PR = { list: [], target: 0, editId: '', loaded: false };
+const PR = { list: [], target: 0, editId: '', loaded: false, open: false };
 
 async function loadPresets(force) {
   if (PR.loaded && !force) return PR.list;
@@ -1581,6 +1582,7 @@ async function openPresetDlg(targetCh) {
   const dlg = $('#presetdlg');
   if (!dlg) return;
   dlg.hidden = false;
+  PR.open = true;
   const msg = $('#preset-msg');
   if (msg) { msg.className = 'msg'; msg.textContent = ''; }
   const addBtn = $('#preset-add-go'), saveBtn = $('#preset-save-edit'), cancelBtn = $('#preset-cancel-edit');
@@ -1590,7 +1592,7 @@ async function openPresetDlg(targetCh) {
   renderPresetList();
   setTimeout(() => { try { $('#preset-name').focus(); } catch (e) { } }, 30);
 }
-function closePresetDlg() { setHidden('#presetdlg', true); }
+function closePresetDlg() { PR.open = false; setHidden('#presetdlg', true); }
 
 function presetMsg(text, ok) {
   const m = $('#preset-msg');
@@ -3784,7 +3786,8 @@ function audioUI() {
   b.setAttribute('aria-pressed', Z.on ? 'true' : 'false');
   // 켜진 상태에서는 소리가 없어도 끌 수 있게 버튼을 살려 둔다.
   // v1.1.17 — <video>로 직접 재생하는 채널은 서버 상태와 무관하게 소리를 켤 수 있다.
-  const hvReady = !!(Z.ch && HV.plan[Z.ch] && HV.plan[Z.ch].mode === 'video');
+  const hvReady = !!(Z.ch && typeof HV !== 'undefined' && HV.plan[Z.ch]
+    && HV.plan[Z.ch].mode === 'video');
   b.disabled = !Z.ch || (!Z.on && !!ch && !ch.audio_available && !hvReady);
 }
 function syncAudioVolume(fromInput) {
@@ -3811,7 +3814,7 @@ function syncAudioVolume(fromInput) {
     } catch (e) { try { Z.gain.gain.value = Z.vol; } catch (_) { } }
   }
   // v1.1.17 — <video>로 듣는 중이면 그 요소의 볼륨을 바로 바꾼다.
-  const hv = zoomVideo();
+  const hv = (typeof zoomVideo === 'function') ? zoomVideo() : null;
   if (hv) { try { hv.volume = Z.vol; } catch (e) { } }
   if (fromInput) {
     try { localStorage.setItem('sdi.vol', String(percent)); } catch (e) { }
@@ -3833,7 +3836,7 @@ async function audioStart() {
   if (!Z.ch) return;
   // v1.1.17 — 확대 화면이 <video>로 직접 재생 중이면 그 요소의 음소거만 풀어 준다.
   //   같은 스트림에서 나온 소리라 **립싱크가 정확히 맞고**, PCM 변환도 필요 없다.
-  if (startVideoAudio()) return;
+  if (typeof startVideoAudio === 'function' && startVideoAudio()) return;
   const ch = audioChannel();
   if (ch && !ch.audio_available) {
     audioFail('이 채널은 소리가 없습니다');
@@ -3929,8 +3932,8 @@ async function audioStart() {
                                     ctx: Z.ctx ? Z.ctx.state : '' });
 }
 function startVideoAudio() {
-  const v = zoomVideo();
-  const info = Z.ch ? HV.plan[Z.ch] : null;
+  const v = (typeof zoomVideo === 'function') ? zoomVideo() : null;
+  const info = (typeof HV !== 'undefined' && Z.ch) ? HV.plan[Z.ch] : null;
   if (!v || !info || info.mode !== 'video') return false;
   audioStop(true);
   try {
@@ -4012,7 +4015,7 @@ function openClip(rawInc) {
   const inc = incidentView(rawInc);
   safeRun('메뉴 닫기', () => closeDrawer());
   safeRun('확대 화면 소리 끄기', () => audioStop(true));
-  safeRun('확대 화면 영상 정리', stopZoomVideo);
+  safeRun('확대 화면 영상 정리', () => { if (typeof stopZoomVideo === 'function') stopZoomVideo(); });
   if (Z.ch) safeRun('확대 화면 정리', () => removeCanvas(Z.ch, $('#zoom-canvas')));
   Z.ch = null;
   const m = setHidden('#modal', false);
@@ -4058,7 +4061,7 @@ function openLive(chNo) {
   if (img) { img.hidden = true; img.removeAttribute('src'); }
   addCanvas(chNo, $('#zoom-canvas'));
   // v1.1.17 — 로컬 파일·HLS면 확대 화면도 <video>로 직접 재생(소리까지 여기서)
-  void startZoomVideo(chNo);
+  if (typeof startZoomVideo === 'function') void startZoomVideo(chNo);
   audioUI();
   safeRun('확대 화면 표시', renderZoom);
   setAudioState(ch.audio_available ? '소리 꺼짐 — [소리 켜기]' : '이 채널은 소리가 없습니다');
@@ -4071,7 +4074,7 @@ function closeModal() {
   setHidden('#modal', true);
   setHidden('#zoom-stage', true);
   safeRun('확대 화면 소리 끄기', () => audioStop(true));
-  safeRun('확대 화면 영상 정리', stopZoomVideo);
+  safeRun('확대 화면 영상 정리', () => { if (typeof stopZoomVideo === 'function') stopZoomVideo(); });
   if (chNo) safeRun('확대 화면 정리', () => removeCanvas(chNo, $('#zoom-canvas')));
   const v = $('#modal-video');
   if (v) { try { v.pause(); } catch (e) { } v.removeAttribute('src'); }
@@ -4872,12 +4875,15 @@ function bindCriticalControls() {
     // ESC는 맨 위 창 하나만 닫는다. 확대 화면과 메뉴가 겹쳐 있어도
     // 확대 화면부터 닫히고, 메뉴는 다음 ESC에서 닫힌다.
     const modal = $('#modal'), upd = $('#upd'), addsrc = $('#addsrc'), tgwin = $('#tgwin');
-    const pdlg = $('#presetdlg');
-    if (pdlg && !pdlg.hidden) { safeRun('저장 목록 닫기', closePresetDlg); return; }
     if (modal && !modal.hidden) { safeRun('확대 화면 닫기', closeModal); return; }
     if (upd && !upd.hidden) { safeRun('업데이트 창 닫기', closeUpdate); return; }
     if (addsrc && !addsrc.hidden) { safeRun('소스 추가 창 닫기', closeAddSource); return; }
     if (tgwin && !tgwin.hidden) { safeRun('텔레그램 창 닫기', closeTelegram); return; }
+    // v1.1.17 — 저장 주소 목록 창(열려 있을 때만). 상태는 PR.open으로 판단한다.
+    if (typeof PR !== 'undefined' && PR.open) {
+      safeRun('저장 목록 닫기', () => { if (typeof closePresetDlg === 'function') closePresetDlg(); });
+      return;
+    }
     safeRun('메뉴 닫기', () => closeDrawer());
   });
 }
