@@ -1292,24 +1292,43 @@ function drawFrame(ch, bmp) {
     ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
   }
 }
-function connectVideo() {
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws/video`);
-  ws.binaryType = 'arraybuffer';
-  ws.onmessage = async ev => {
-    const buf = ev.data;
-    if (!buf || buf.byteLength < 10) return;
-    const ch = new Uint8Array(buf, 0, 1)[0];
-    const blob = new Blob([new Uint8Array(buf, 5)], { type: 'image/jpeg' });
+/* 채널마다 디코딩은 한 번에 하나, 밀리면 가장 최신 프레임만 그린다.
+   화면이 느릴 때 디코딩이 쌓여 지연·메모리가 늘고 순서가 뒤바뀌는 것을 막는다. */
+const videoQ = {};   // ch -> { next: Blob|null, busy: bool }
+async function paintLatest(ch) {
+  const q = videoQ[ch];
+  q.busy = true;
+  while (q.next) {
+    const blob = q.next;
+    q.next = null;
     try {
       const bmp = await createImageBitmap(blob);
       drawFrame(ch, bmp);
       bmp.close && bmp.close();
     } catch (e) {
-      const img = new Image();
-      img.onload = () => { drawFrame(ch, img); URL.revokeObjectURL(img.src); };
-      img.src = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        drawFrame(ch, img);
+      } catch (e2) { /* 깨진 한 장은 버린다 */ }
+      URL.revokeObjectURL(url);
     }
+  }
+  q.busy = false;
+}
+function connectVideo() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${proto}://${location.host}/ws/video`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = ev => {
+    const buf = ev.data;
+    if (!buf || buf.byteLength < 10) return;
+    const ch = new Uint8Array(buf, 0, 1)[0];
+    const q = videoQ[ch] || (videoQ[ch] = { next: null, busy: false });
+    q.next = new Blob([new Uint8Array(buf, 5)], { type: 'image/jpeg' });
+    if (!q.busy) paintLatest(ch);
   };
   ws.onclose = () => setTimeout(connectVideo, 1500);
   ws.onerror = () => ws.close();

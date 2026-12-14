@@ -251,14 +251,16 @@ def build_live_cmd(ffmpeg: str, device: str, format_code: str, width: int, heigh
                    fps: float) -> list[str]:
     """SDI → NUT 파이프(rawvideo bgr24 + PCM 48k stereo).
 
-    v1.1.4 — 인터레이스 입력(1080i·525i·625i)은 yadif로 디인터레이스한다.
-    안 하면 빗살무늬(combing)가 프리즈 차분·블록 깨짐 측정에 잡음으로 들어가
-    오탐이 생긴다. 프로그레시브 입력에는 yadif를 걸지 않는다(화질 저하 방지).
+    인터레이스 입력(1080i·525i·625i)은 한쪽 필드만 뽑는다(field). 빗살무늬
+    (combing)가 생기지 않고, yadif와 달리 픽셀 계산이 없다. 감시 화면은 360p라
+    한 필드(1080i면 540줄)로 충분하다.
+
+    fps 필터를 scale보다 앞에 둔다 — 버릴 프레임은 줄이기 전에 버린다.
     """
     code = code_for(format_code)
-    vf = f"scale={width}:{height}:flags=fast_bilinear"
+    vf = f"fps={fps},scale={width}:{height}:flags=fast_bilinear"
     if _is_interlaced(code):
-        vf = f"yadif=0:-1:0,{vf}"
+        vf = f"field=type=top,{vf}"
     return [
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
         "-f", "decklink", "-format_code", code,

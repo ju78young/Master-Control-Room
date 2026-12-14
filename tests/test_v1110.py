@@ -45,8 +45,8 @@ def _function_body(js: str, name: str) -> str:
 
 
 def test_version_1110():
-    assert VERSION == "1.1.14"
-    assert ">v1.1.14</span>" in _html()
+    assert VERSION == "1.1.15"
+    assert ">v1.1.15</span>" in _html()
 
 
 def test_index_assets_get_current_version_query():
@@ -183,16 +183,19 @@ def test_broken_history_records_get_defaults_everywhere():
 
 
 def test_snapshot_caps_thousands_of_broken_history_records():
+    # 오늘 날짜로 만든다 — 과거 날짜는 저장된 리포트 파일이 있으면 그걸 읽어
+    # 실행 환경에 따라 결과가 달라진다(v1.1.15에서 수정).
+    today = time.strftime("%Y-%m-%d")
     eng = MonitorEngine(Config())
     eng.incidents = _broken_incidents() + [
-        {"id": i, "ch": 1, "started_at": "2026-12-12T09:00:00", "status": "종료"}
+        {"id": i, "ch": 1, "started_at": f"{today}T09:00:00", "status": "종료"}
         for i in range(3000)
     ]
     snap = eng.snapshot()
     assert len(snap["incidents"]) == 30
     assert all(i["verdict"]["cause"] and "media" in i for i in snap["incidents"])
     assert len(eng.incidents_public(limit=100000)) == 100
-    assert "판정 정보 없음" in eng.report_markdown("2026-12-12")
+    assert "판정 정보 없음" in eng.report_markdown(today)
 
 
 def test_history_load_and_save_repair_broken_records(tmp_path):

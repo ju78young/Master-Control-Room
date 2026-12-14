@@ -1110,22 +1110,28 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         await ws.accept()
         engine.client_connected()
         last = {ch: 0.0 for ch in list(engine.workers)}
-        dropped = 0
+        start = 0      # 이번 틱에 먼저 보낼 채널 — 밀려도 뒤 채널이 굶지 않게 돌린다
         try:
             while True:
                 # v1.1.4 — 한 틱의 전송 예산은 50ms(P4). 느린 클라이언트에 오래된
                 # 프레임을 무한정 쌓지 않고, 이번 틱에 못 보낸 채널은 다음 틱에
                 # 최신 프레임만 보낸다(오래된 건 버린다).
                 tick_start = time.monotonic()
-                for ch, w in list(engine.workers.items()):
-                    if time.monotonic() - tick_start > 0.05:
-                        dropped += 1
-                        break
+                workers = list(engine.workers.items())
+                n = len(workers)
+                for k in range(n):
+                    i = (start + k) % n
+                    ch, w = workers[i]
                     ts, jpg = w.jpeg_snapshot()
-                    if jpg and ts > last[ch]:
+                    # 화면이 붙은 뒤 추가한 채널은 last에 없다 — get으로 읽는다.
+                    if jpg and ts > last.get(ch, 0.0):
                         last[ch] = ts
                         await ws.send_bytes(bytes([ch]) + struct.pack(">f", ts) + jpg)
-                await asyncio.sleep(0.09)
+                        if time.monotonic() - tick_start > 0.05:
+                            start = (i + 1) % n   # 못 보낸 다음 채널부터 이어서
+                            break
+                # 0.09초 대기는 화면을 11fps 아래로 묶었다(목표 15~30fps).
+                await asyncio.sleep(0.03)
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:

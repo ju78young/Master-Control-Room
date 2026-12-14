@@ -128,7 +128,7 @@ class ChannelWorker(threading.Thread):
         self._audio_thread: Optional[threading.Thread] = None
         self._audio_gain = 1.0
         self._unified_failed = False   # v1.1.4 — 통합 디코딩 실패 시 기존 이중 디코딩으로 폴백(P1)
-        self._last_jpeg = 0.0
+        self._jpeg_due = 0.0           # 다음 프리뷰 JPEG 예정 시각
         self._last_analysis = 0.0
         self._last_history = 0.0
         self.stats: dict = {"frames": 0, "skipped": 0, "jpeg": 0, "analysis": 0,
@@ -147,7 +147,7 @@ class ChannelWorker(threading.Thread):
         """화질 모드 변경 — 소스를 다시 열지 않고 바로 갈아 끼운다(480p↔1080p)."""
         self._profile = self._read_profile()
         self._profile_gen += 1                # 파일 루프가 건너뛰기 수를 다시 계산한다
-        self._last_jpeg = 0.0                 # 새 모드로 곧바로 한 장 내보낸다
+        self._jpeg_due = 0.0                  # 새 모드로 곧바로 한 장 내보낸다
         if self.mode == "decklink":
             # DeckLink는 FFmpeg 출력 크기를 열 때 정한다 — 새 모드 규격으로 다시 연다.
             self._reload_video.set()
@@ -773,7 +773,11 @@ class ChannelWorker(threading.Thread):
             preview_fps = float(prof.get("fps") or 15)
         except (TypeError, ValueError):
             preview_fps = 15.0
-        if ts - self._last_jpeg >= 1.0 / max(preview_fps, 1.0):
+        # 간격을 딱 맞춰 비교하면 도착 시각이 몇 ms만 일러도 한 장을 통째로 거른다
+        # (15fps 입력이 9~10fps가 됐다). 예정 시각 기준 + 1/4 간격 여유로 잰다.
+        interval = 1.0 / max(preview_fps, 1.0)
+        if ts >= self._jpeg_due - interval * 0.25:
+            self._jpeg_due = max(self._jpeg_due + interval, ts + interval * 0.5)
             try:
                 q = int(prof.get("quality") or self.config.settings["alerts"].get("jpeg_quality", 70))
             except (TypeError, ValueError):
@@ -788,7 +792,6 @@ class ChannelWorker(threading.Thread):
                     self.ring.add(ts, self.jpeg)
                     self._last_ring = ts
                 self.stats["jpeg"] = int(self.stats.get("jpeg", 0)) + 1
-            self._last_jpeg = ts
 
         if ts - self._last_analysis >= 1.0 / self.rules.analyze_fps:
             # 강제 무신호 중에는 화면만 유지하고 화면 분석은 하지 않는다.

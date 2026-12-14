@@ -98,7 +98,7 @@ def _mosaic(h: int = 1080, w: int = 1920) -> np.ndarray:
 
 # ------------------------------------------------------------------ 버전·릴리즈 노트
 def test_version_bumped_to_1_1_5():
-    assert VERSION == "1.1.14"
+    assert VERSION == "1.1.15"
 
 
 def test_release_notes_v114_exists():
@@ -236,7 +236,8 @@ def test_channels_light_matches_snapshot(config):
 def test_yadif_only_for_interlaced():
     inter = " ".join(decklink.build_live_cmd("/usr/bin/ffmpeg", "DeckLink Quad (1)",
                                              "1080i59.94", 640, 360, 15))
-    assert "yadif" in inter
+    assert "field=type=top,fps=" in inter     # 한 필드만 뽑아 디인터레이스, fps를 scale 앞에
+    assert "yadif" not in inter
     prog = " ".join(decklink.build_live_cmd("/usr/bin/ffmpeg", "DeckLink Quad (1)",
                                             "1080p30", 640, 360, 15))
     assert "yadif" not in prog
