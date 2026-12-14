@@ -27,7 +27,7 @@ from .recorder import FrameRing
 
 # v1.1.18 — 화면이 <video>로 직접 보고 있을 때 서버가 유지하는 최소 작업량.
 #   화면 품질은 브라우저가 원본으로 그리므로, 서버는 장애 판정에 필요한 만큼만 돈다.
-HSV_LIGHT_JPEG_FPS = 2.0       # JPEG는 1초에 2장(폴백·클립·상태 확인용)
+HSV_LIGHT_JPEG_FPS = 4.0       # JPEG는 1초에 4장(폴백·20초 클립·상태 확인에 충분)
 HSV_LIGHT_ANALYZE_FPS = 4.0    # 장애 판정은 1초에 4번까지만
 
 FAULT_KINDS = {
@@ -1096,8 +1096,8 @@ class ChannelWorker(threading.Thread):
         except (TypeError, ValueError):
             preview_fps = 15.0
         # v1.1.18 — 화면이 <video>로 이 채널을 보고 있으면 서버가 만드는 JPEG는
-        #   1초에 한두 장이면 충분하다(화면은 브라우저가 원본으로 그리고, 이 JPEG는
-        #   폴백·클립·상태 확인용이다). 색변환·압축·전송에서 CPU가 줄어든다.
+        #   1초에 4장이면 충분하다(화면은 브라우저가 원본으로 그리고, 이 JPEG는
+        #   폴백·20초 클립·상태 확인용이다). 색변환·압축에서 CPU가 줄어든다.
         light = self.html5_active(ts)
         if light:
             preview_fps = min(preview_fps, HSV_LIGHT_JPEG_FPS)

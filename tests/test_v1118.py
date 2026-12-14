@@ -18,7 +18,7 @@
        화면을 한 번 누르면 다시 재생한다(검은 화면으로 멈추지 않는다).
   4) **전송량·CPU 감축**(`sdi_monitor/server.py`·`channel.py`)
      · `<video>`로 보는 채널은 `/ws/video`가 1초에 한 장만 보낸다(수신 큐 정체 완화).
-     · 워커도 그동안 JPEG는 2fps·판정은 4fps까지만 돈다.
+     · 워커도 그동안 JPEG는 4fps·판정은 4fps까지만 돈다(클립·폴백 품질은 유지).
   5) **기본 저장 목록(프리셋)** — 대구TBC·KNN·KBS 뉴스24·JCN 울산중앙방송·
      울산MBC 표준FM/FM4U를 더해 11개.
 
@@ -233,7 +233,7 @@ def test_ws_video_full_rate_without_html5(client):
 
 
 def test_html5_light_worker_profile_constants():
-    assert chmod.HSV_LIGHT_JPEG_FPS <= 2.0
+    assert chmod.HSV_LIGHT_JPEG_FPS <= 4.0
     assert chmod.HSV_LIGHT_ANALYZE_FPS <= 5.0
     # 판정용 프로파일 자체는 그대로(360p·5fps) — 감시 품질 유지
     prof = chmod.ChannelWorker.analysis_profile({"height": 1080, "fps": 30, "quality": 80})
