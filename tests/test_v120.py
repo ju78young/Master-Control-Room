@@ -86,7 +86,7 @@ def _pump(w: chmod.ChannelWorker, seconds: float, fps: float = 15.0) -> None:
 
 # ------------------------------------------------------------------ 1) 버전·문서
 def test_version_bumped():
-    assert VERSION == "1.2.0"
+    assert VERSION == "1.2.1"
 
 
 def test_release_notes_exist():
@@ -104,7 +104,7 @@ def test_readme_mentions_version_and_new_features():
 def test_index_has_quality_toggle_button():
     assert 'id="btn-quality"' in INDEX_HTML
     assert ">고화질</button>" in INDEX_HTML
-    assert ">v1.2.0</span>" in INDEX_HTML
+    assert ">v1.2.1</span>" in INDEX_HTML
 
 
 # ------------------------------------------------------------------ 2) 판정 프로파일 320×180·2fps

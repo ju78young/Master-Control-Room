@@ -28,8 +28,8 @@ def _read(name: str) -> str:
 
 
 def test_version_1114():
-    assert VERSION == "1.2.0"
-    assert ">v1.2.0</span>" in _read("index.html")
+    assert VERSION == "1.2.1"
+    assert ">v1.2.1</span>" in _read("index.html")
 
 
 def test_no_duplicate_menu_buttons():

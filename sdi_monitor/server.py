@@ -30,7 +30,7 @@ from .config import (APP_TITLE, EXCLUSION_FIELDS, INPUT_KINDS, ISSUE_ORDER, MAX_
                      pointer_path, set_data_dir)
 from . import diagram, filepick, streamproxy
 from .engine import MonitorEngine
-from .netutil import all_ips, lan_ip, qr_png
+from .netutil import all_ips, lan_ip, qr_png, tailscale_ip, tailscale_url
 from .updater import PAGE_LATEST, UpdateManager
 from urllib.parse import urljoin
 
@@ -1131,9 +1131,27 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.get("/api/qr")
     def qr_info() -> dict:
+        port = int(config.settings["web"].get("port", 8080))
+        ts_ip = tailscale_ip()
         return {"url": engine.web_url(), "ip": lan_ip(), "png": "/qr.png",
-                "port": int(config.settings["web"].get("port", 8080)),
-                "auto": engine.web_url_auto()}
+                "port": port,
+                "auto": engine.web_url_auto(),
+                # v1.2.1 — Tailscale이 켜져 있으면 고정 주소(100.x.x.x) QR을 같이 띄운다.
+                "tailscale": {"on": bool(ts_ip), "ip": ts_ip or "",
+                              "url": tailscale_url(port) or "",
+                              "png": "/api/tailscale/qr"}}
+
+    @app.get("/api/tailscale/qr")
+    def tailscale_qr() -> FileResponse:
+        """Tailscale 접속 QR — 켜져 있을 때만. 꺼져 있으면 404."""
+        port = int(config.settings["web"].get("port", 8080))
+        url = tailscale_url(port)
+        if not url:
+            raise HTTPException(404, "Tailscale 꺼짐")
+        p = qr_png(url, STORAGE.runtime / "tailscale-qr.png")
+        if not p or not p.exists():
+            raise HTTPException(503, "qrcode 미설치")
+        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     # ---------- 텔레그램 봇 QR (v1.1.6) ----------
     @app.get("/api/telegram/qr")

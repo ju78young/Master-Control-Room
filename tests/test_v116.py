@@ -269,7 +269,7 @@ def test_evaluate_logo_sec_override_via_item_cfg():
 
 # ---------------------------------------------------------------- Config — 로고·EPG
 def test_version_is_1_1_6():
-    assert cfgmod.VERSION == "1.2.0"
+    assert cfgmod.VERSION == "1.2.1"
 
 
 def test_config_logo_defaults(store):

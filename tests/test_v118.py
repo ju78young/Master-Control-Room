@@ -30,8 +30,8 @@ def _html() -> str:
 
 
 def test_current_version():
-    assert VERSION == "1.2.0"
-    assert ">v1.2.0</span>" in _html()
+    assert VERSION == "1.2.1"
+    assert ">v1.2.1</span>" in _html()
 
 
 # ---------------------------------------------------------- 또렷한 닫기 버튼

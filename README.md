@@ -47,8 +47,13 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 - **[고화질] ↔ [절약 모드](v1.2.0)**: 상단 바 토글 하나로 사옥 간·VPN 회선을 아낍니다. **절약 모드**는 타일에서 `<video>` 원본 스트림(=`/stream`·`/seg`·mp4)을 받지 않고 **가벼운 프리뷰 JPEG만** 받아 8채널 합쳐 **4~5Mbps** 수준입니다(선택은 이 기기에 `localStorage`로 기억, 기본값 고화질). 채널 하나를 **크게 확대**할 때는 잘 보이도록 그 화면만 원본으로 봅니다
 - **HLS 연결 재사용·세그먼트 캐시(v1.2.0)**: 외부 HLS 요청이 **Keep-Alive 연결 풀**을 재사용하고, 세그먼트 응답을 **5초 TTL 메모리 캐시(용량 상한)** 에 담습니다 — 사옥 두 곳·VPN 폰이 같은 방송을 동시에 봐도 외부 트래픽은 **한 번만** 나갑니다(`/api/proxy/stats`로 적중률 확인)
 - **외부 VPN 접속 안내(v1.2.0)**: 설정 화면 QR 카드 아래와 이 문서에 **다른 지역·외부에서 보는 순서**(회사 VPN 연결 → 사내망 주소 `http://<PC IP>:8080` → 안 열리면 PC 방화벽 8080 허용 확인)를 넣었습니다
+- **Tailscale 외부 접속 QR(v1.2.1)**: 이 PC에서 **Tailscale이 켜져 있으면** 설정 화면 QR 영역에 **고정 주소(`http://100.x.x.x:8080`) QR**이 자동으로 함께 뜹니다(꺼져 있으면 "Tailscale 꺼짐" 안내). 임시 터널과 달리 주소가 바뀌지 않고 내 계정 기기만 들어올 수 있어, 다른 지역·집에서 볼 때 가장 안정적입니다
 - **크로스 플랫폼**: Windows와 macOS(Apple Silicon)에서 동일하게 동작
 
+> **v1.2.1** — **Tailscale 외부 접속 QR 자동 표시.** 이 PC에서 Tailscale이 켜져 있으면
+> 설정 화면에 고정 주소(`http://100.x.x.x:8080`) QR이 사내망 QR 옆에 자동으로 뜨고,
+> 꺼져 있으면 안내만 보입니다. 자세한 내용은 `RELEASE_NOTES_v1.2.1.md`.
+>
 > **v1.2.0** — **같은 화면을 더 적은 CPU·회선으로 봅니다(성능 최적화 + 절약 모드 + VPN 안내).**
 > ① **백엔드 이중 디코딩·JPEG 부하 절감** — `<video>` 재생 중인 채널은 320×180·2fps로 판정만,
 > 접속자 0명이면 프리뷰 인코딩을 쉼(1명 붙으면 즉시 정상). ② **계통도 캔버스 복사 60→30fps**.
@@ -280,9 +285,9 @@ DeckLink Quad 2를 연결하면 **설정만 바꿔 실신호 감시**로 전환�
 
 | OS | 파일 | 실행 |
 |---|---|---|
-| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.2.0.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
-| Windows (설치 없이) | `SDI_Monitor-v1.2.0-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
-| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.2.0-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
+| Windows 10/11 64bit | `SDI_Monitor-Setup-v1.2.1.exe` | 설치 후 시작 메뉴·바탕화면 아이콘 |
+| Windows (설치 없이) | `SDI_Monitor-v1.2.1-windows-portable.zip` | 압축 풀고 `SDI_Monitor.exe` |
+| macOS 11+ (Apple Silicon) | `SDI_Monitor-v1.2.1-macos-arm64.dmg` | 열어서 `SDI Monitor.app`을 응용 프로그램으로 |
 
 - 설치형은 프로그램 파일을 Program Files에 넣고, 설정·클립·이력은 `%USERPROFILE%\SDI_Monitor_Data`
   (포터블은 실행 파일 옆 `SDI_Monitor_Data`)에 저장합니다.

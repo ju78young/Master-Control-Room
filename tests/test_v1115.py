@@ -23,8 +23,8 @@ def _read(path) -> str:
 
 
 def test_version_1115():
-    assert VERSION == "1.2.0"
-    assert ">v1.2.0</span>" in _read(STATIC / "index.html")
+    assert VERSION == "1.2.1"
+    assert ">v1.2.1</span>" in _read(STATIC / "index.html")
 
 
 def test_decklink_field_extract_and_fps_first():

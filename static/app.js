@@ -3217,14 +3217,18 @@ function renderSettings() {
       <div class="msg" id="st-msg">${escapeAttr(STORE.note || '')}</div>
     </div>
 
-    <h4 style="margin-top:18px">QR 코드 — 사내망 접속 · 텔레그램 봇</h4>
-    <p class="note">왼쪽 QR을 찍으면 사내망에서 모니터링 화면이 열리고, 오른쪽 QR을 찍으면 텔레그램 알림 봇으로 들어갑니다.
-      오른쪽은 봇 초대 링크(t.me/…) QR입니다 — 텔레그램 로그인용 QR이 아닙니다.</p>
+    <h4 style="margin-top:18px">QR 코드 — 사내망 접속 · 외부 접속(Tailscale) · 텔레그램 봇</h4>
+    <p class="note">사내망 QR을 찍으면 사내망에서 모니터링 화면이 열립니다. Tailscale이 켜져 있으면
+      외부 접속 QR이 함께 뜨고, 텔레그램 QR을 찍으면 알림 봇으로 들어갑니다(봇 초대 링크 t.me/… — 로그인용 QR이 아닙니다).</p>
     <div class="qr-pair">
       <div class="qrbox"><img id="qr-img" src="/qr.png" alt="사내망 접속 QR">
         <div><div class="kv">${s.web_url || ''}</div>
         <div class="note" style="margin:6px 0 0">사내망 접속 — 휴대폰·태블릿 브라우저에서 주소 입력 또는 QR 촬영.
           설치 없이 열리며 원격은 읽기 전용입니다. <span id="qr-auto-note"></span></div></div></div>
+      <div class="qrbox" id="ts-qrbox"><img id="tsqr-img" alt="Tailscale 외부 접속 QR" style="display:none">
+        <div><div class="kv" id="ts-url">Tailscale 확인 중…</div>
+        <div class="note" style="margin:6px 0 0" id="ts-note">외부 접속(Tailscale) — 이 PC와 폰에 Tailscale을 켜 두면
+          주소가 바뀌지 않는 고정 주소로 어디서든 열립니다. 내 계정에 등록된 기기만 들어올 수 있습니다.</div></div></div>
       <div class="qrbox"><img id="botqr-img" src="/api/telegram/qr" alt="텔레그램 봇 QR">
         <div><div class="kv"><a href="${escapeAttr(tg.bot_url || '')}" target="_blank" rel="noopener">${escapeAttr(tg.bot_url || '')}</a></div>
         <div class="note" style="margin:6px 0 0">텔레그램 알림 봇 — QR을 찍거나 주소를 눌러 봇으로 들어가 [시작]을 누르면 알림을 받을 수 있습니다.</div></div></div>
@@ -3253,6 +3257,23 @@ function renderSettings() {
     const n = $('#qr-auto-note');
     if (n) n.textContent = j.auto ? '이 PC의 사내 IP로 자동 생성된 주소입니다.'
                                   : '직접 입력한 주소입니다.';
+    // v1.2.1 — Tailscale이 켜져 있으면 전용 QR을, 꺼져 있으면 안내만 띄운다.
+    const ts = j.tailscale || {};
+    const img = $('#tsqr-img'), urlEl = $('#ts-url'), noteEl = $('#ts-note');
+    if (img && urlEl && noteEl) {
+      if (ts.on && ts.url) {
+        img.src = '/api/tailscale/qr?t=' + Date.now();
+        img.style.display = '';
+        urlEl.textContent = ts.url;
+        noteEl.textContent = '외부 접속(Tailscale 켜짐) — 폰에도 Tailscale을 켜고 이 QR을 찍으면 '
+          + '어디서든 열립니다. 주소가 바뀌지 않고, 내 계정에 등록된 기기만 들어올 수 있습니다.';
+      } else {
+        img.style.display = 'none';
+        urlEl.textContent = 'Tailscale 꺼짐';
+        noteEl.textContent = '외부 접속(Tailscale) — 이 PC에서 Tailscale을 켜면 여기에 전용 QR이 자동으로 뜹니다. '
+          + '폰에도 같은 계정으로 Tailscale을 켜 두세요.';
+      }
+    }
   }).catch(() => { });
   const webSave = $('#web-url-save');
   if (webSave) webSave.onclick = async () => {

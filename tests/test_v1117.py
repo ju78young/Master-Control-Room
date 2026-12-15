@@ -87,7 +87,7 @@ def http_media():
 
 # ------------------------------------------------------------------ 1) 버전·릴리즈 노트
 def test_version_bumped():
-    assert VERSION == "1.2.0"
+    assert VERSION == "1.2.1"
 
 
 def test_release_notes_exist():
