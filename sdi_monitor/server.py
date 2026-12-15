@@ -51,6 +51,9 @@ _VERSION_PILL_RE = re.compile(
 # v1.1.18 — <video>로 직접 재생 중인 채널은 이 간격(초)으로만 JPEG 한 장을 보낸다.
 # 화면은 브라우저가 GPU로 그리므로 JPEG를 계속 푸시할 이유가 없다.
 HV_STILL_INTERVAL = 1.0
+# v1.2.0 — [절약 모드] 화면(`/ws/video?saver=1`)은 채널당 1초 2장만 받는다.
+# 8채널 480p 기준 4~5Mbps로, 사옥 간·VPN 회선(10Mbps)에서도 무리 없다.
+SAVER_INTERVAL = 0.5
 
 
 class _NoCacheStaticFiles(StaticFiles):
@@ -1155,6 +1158,12 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     #   원칙: 브라우저가 직접 읽을 수 있으면 그 길로(립싱크 100%·CPU 거의 0),
     #   안 되는 입력(DeckLink·RTSP·페이지 주소 등)은 기존 MJPEG로 그대로 폴백한다.
     _allow = streamproxy.AllowList()
+    # v1.2.0 — 같은 HLS 세그먼트를 여러 기기가 동시에 봐도 외부 스트림은 한 번만 받는다.
+    _seg_cache = streamproxy.SegmentCache()
+    try:
+        app.state.seg_cache = _seg_cache
+    except Exception:                                          # noqa: BLE001 — 상태 노출은 선택
+        pass
 
     def _worker_or_404(ch: int):
         ensure_channel(ch)
@@ -1194,6 +1203,15 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 "label") or "CPU"
         except Exception:                                      # noqa: BLE001
             return "CPU"
+
+    @app.get("/api/proxy/stats")
+    def proxy_stats() -> dict:
+        """HLS 프록시 상태(v1.2.0) — 세그먼트 캐시 적중률과 화면 접속자 수.
+
+        여러 기기가 동시에 볼 때 외부 트래픽이 한 번만 나가는지 확인할 때 쓴다.
+        """
+        return {"ok": True, "segments": _seg_cache.stats(),
+                "video_viewers": int(getattr(engine, "video_viewers", 0))}
 
     @app.get("/api/ch/{ch}/media")
     def media_stream(ch: int, request: Request):
@@ -1264,15 +1282,29 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
 
     @app.get("/api/ch/{ch}/seg")
     def hls_segment(ch: int, u: str, request: Request):
-        """HLS 세그먼트(.ts·.m4s·키)를 그대로 흘려 준다 — Range도 넘겨준다."""
+        """HLS 세그먼트(.ts·.m4s·키)를 그대로 흘려 준다 — Range도 넘겨준다.
+
+        v1.2.0 — **짧은 TTL 메모리 캐시 + 연결 재사용**. 사옥 A·B, VPN로 붙은 폰이
+        같은 세그먼트를 거의 동시에 요청해도 외부 스트림은 한 번만 받는다.
+        """
         _worker_or_404(ch)
         target = streamproxy.unquote_url(u)
         if not target:
             raise HTTPException(400, "주소가 비었습니다")
         if not _allow.allow(ch, target):
             raise HTTPException(403, "허용되지 않은 주소입니다")
+        rng = request.headers.get("range", "")
+        cache_key = f"{ch}|{target}|{rng}"
+        hit = _seg_cache.get(cache_key)
+        if hit is not None:
+            body_bytes, cached = hit
+            out = {"Accept-Ranges": "bytes", "Cache-Control": "no-store",
+                   "Access-Control-Allow-Origin": "*", "X-Segment-Cache": "hit"}
+            out.update(cached)
+            out["Content-Length"] = str(len(body_bytes))
+            return Response(content=body_bytes, status_code=200, headers=out)
         try:
-            r = streamproxy.open_stream(target, request.headers.get("range", ""))
+            r = streamproxy.open_stream(target, rng)
         except Exception as exc:                               # noqa: BLE001
             raise HTTPException(502, f"세그먼트를 받지 못했습니다: {exc}"[:200]) from None
         status = int(getattr(r, "status_code", 200))
@@ -1283,7 +1315,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 pass
             raise HTTPException(502, f"세그먼트 응답 {status}")
         out_headers = {"Accept-Ranges": "bytes", "Cache-Control": "no-store",
-                       "Access-Control-Allow-Origin": "*"}
+                       "Access-Control-Allow-Origin": "*", "X-Segment-Cache": "miss"}
         src_headers = dict(getattr(r, "headers", {}) or {})
         for key in ("Content-Type", "Content-Length", "Content-Range", "Last-Modified"):
             val = src_headers.get(key)
@@ -1291,18 +1323,40 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                 out_headers[key] = val
         out_headers.setdefault("Content-Type", streamproxy.content_type_for(target))
 
-        def body():
-            try:
-                for chunk in r.iter_content(chunk_size=64 * 1024):
-                    if chunk:
-                        yield chunk
-            finally:
+        # 아주 큰 응답(64MB 초과)은 메모리에 쌓지 않고 예전처럼 그대로 흘려보낸다.
+        try:
+            hint = int(src_headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            hint = 0
+        if hint > streamproxy.SEG_STREAM_LIMIT:
+            def body_big():
                 try:
-                    r.close()
-                except Exception:                              # noqa: BLE001
-                    pass
+                    for chunk in r.iter_content(chunk_size=64 * 1024):
+                        if chunk:
+                            yield chunk
+                finally:
+                    try:
+                        r.close()
+                    except Exception:                          # noqa: BLE001
+                        pass
 
-        return StreamingResponse(body(), status_code=status, headers=out_headers)
+            return StreamingResponse(body_big(), status_code=status, headers=out_headers)
+
+        # 한 번 끝까지 읽어 캐시에 넣는다 — 연결도 그대로 돌려주므로 Keep-Alive로 재사용된다.
+        try:
+            data = b"".join(ch for ch in r.iter_content(chunk_size=64 * 1024) if ch)
+        except Exception as exc:                               # noqa: BLE001
+            raise HTTPException(502, f"세그먼트를 읽지 못했습니다: {exc}"[:200]) from None
+        finally:
+            try:
+                r.close()
+            except Exception:                                  # noqa: BLE001
+                pass
+        keep = {k: v for k, v in out_headers.items()
+                if k.lower() in ("content-type", "content-range", "last-modified")}
+        _seg_cache.put(cache_key, data, keep)
+        out_headers["Content-Length"] = str(len(data))
+        return Response(content=data, status_code=status, headers=out_headers)
 
     @app.post("/api/ch/{ch}/html5")
     def html5_view(ch: int, body: dict | None = None) -> dict:
@@ -1326,18 +1380,23 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             raise HTTPException(404, "없는 채널")
 
         async def gen():
-            # v1.1.4 — 바뀐 JPEG만 보낸다(P4). 정지 화면이어도 0.12초마다 같은
-            # 바이트를 반복 전송하던 것을 없애고, 안 바뀌면 0.5초 간격으로만 확인한다.
-            last_sent = -1.0
-            while True:
-                ts, jpg = w.jpeg_snapshot()
-                if jpg and ts != last_sent:
-                    last_sent = ts
-                    yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                           + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
-                    await asyncio.sleep(0.12)
-                else:
-                    await asyncio.sleep(0.5)
+            # v1.2.0 — MJPEG 구독자는 '프리뷰가 필요한 사람'으로 센다(아무도 없을 때 인코딩을 쉬므로).
+            w.mjpeg_connected()
+            try:
+                # v1.1.4 — 바뀐 JPEG만 보낸다(P4). 정지 화면이어도 0.12초마다 같은
+                # 바이트를 반복 전송하던 것을 없애고, 안 바뀌면 0.5초 간격으로만 확인한다.
+                last_sent = -1.0
+                while True:
+                    ts, jpg = w.jpeg_snapshot()
+                    if jpg and ts != last_sent:
+                        last_sent = ts
+                        yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                               + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
+                        await asyncio.sleep(0.12)
+                    else:
+                        await asyncio.sleep(0.5)
+            finally:
+                w.mjpeg_disconnected()
 
         return StreamingResponse(gen(), media_type="multipart/x-mixed-replace; boundary=frame",
                                  headers={"Cache-Control": "no-store"})
@@ -1382,6 +1441,9 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     async def ws_video(ws: WebSocket) -> None:
         await ws.accept()
         engine.client_connected()
+        engine.video_viewer_connected()          # v1.2.0 — 프리뷰 인코딩 수요
+        # v1.2.0 — [절약 모드] 화면은 채널당 1초 2장만 받는다(사옥 간·VPN 대역폭 절감).
+        saver = str(ws.query_params.get("saver", "")).lower() in ("1", "true", "on", "yes")
         last = {ch: 0.0 for ch in list(engine.workers)}
         sent_at: dict[int, float] = {}   # ch → 마지막으로 실제 보낸 시각(v1.1.18)
         start = 0      # 이번 틱에 먼저 보낼 채널 — 밀려도 뒤 채널이 굶지 않게 돌린다
@@ -1410,7 +1472,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
                     except Exception:                          # noqa: BLE001
                         hv_on = False
                     now = time.monotonic()
-                    if hv_on and now - sent_at.get(ch, 0.0) < HV_STILL_INTERVAL:
+                    gap = HV_STILL_INTERVAL if hv_on else 0.0
+                    if saver:
+                        gap = max(gap, SAVER_INTERVAL)         # v1.2.0 — 절약 모드
+                    if gap and now - sent_at.get(ch, 0.0) < gap:
                         continue
                     await ws.send_bytes(bytes([ch]) + struct.pack(">f", ts) + jpg)
                     sent_at[ch] = now
@@ -1422,6 +1487,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
+            engine.video_viewer_disconnected()
             engine.client_disconnected()
 
     @app.websocket("/ws/state")

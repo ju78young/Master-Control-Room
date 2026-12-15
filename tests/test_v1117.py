@@ -87,7 +87,7 @@ def http_media():
 
 # ------------------------------------------------------------------ 1) 버전·릴리즈 노트
 def test_version_bumped():
-    assert VERSION == "1.1.18"
+    assert VERSION == "1.2.0"
 
 
 def test_release_notes_exist():
@@ -404,9 +404,9 @@ def test_html5_profile_expires(monkeypatch):
 
     prof = {"key": "low", "height": 480, "fps": 15, "quality": 65}
     low = ChannelWorker.analysis_profile(prof)
-    assert low["fps"] == 5 and low["height"] == 360 and low["html5"] is True
+    assert low["fps"] == 2 and low["height"] == 180 and low["html5"] is True   # v1.2.0
     high = ChannelWorker.analysis_profile({"height": 1080, "fps": 30, "quality": 80})
-    assert high["fps"] == 5 and high["height"] == 360
+    assert high["fps"] == 2 and high["height"] == 180
 
 
 # ------------------------------------------------------------------ 7) 화면 자산

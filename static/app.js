@@ -755,7 +755,10 @@ function renderZoom() {
       `${p ? `<b style="color:#ff9a9b">${escapeAttr(p.label)} ${Number(p.sec || 0).toFixed(1)}초</b> · ${escapeAttr(causeFor(ch.ch) || '')}`
           : '정상'}` +
       `<br>소스 ${escapeAttr(ch.source || '소스 없음')} · TC ${escapeAttr(ch.timecode || '--:--:--:--')} · 오디오 ${escapeAttr(aud)}` +
-      `<br><span style="color:#6f8192">클릭한 채널을 크게 보며, [소리 켜기]로 이 채널의 소리를 PC 스피커로 바로 듣습니다.</span>`;
+      `<br><span style="color:#6f8192">클릭한 채널을 크게 보며, [소리 켜기]로 이 채널의 소리를 PC 스피커로 바로 듣습니다.</span>` +
+      (qlSaver()
+        ? `<br><span style="color:#ffcf6b">절약 모드 — 이 확대 화면만 원본 영상으로 봅니다. 닫으면 타일은 다시 가벼운 프리뷰로 돌아갑니다.</span>`
+        : '');
   }
 }
 function renderBanner(rawInc) {
@@ -1452,7 +1455,7 @@ function dgUp() {
 }
 
 /* ---------------- 영상 ---------------- */
-/* 계통도 노드 캔버스에 <video> 프레임을 그대로 복사한다 (v1.1.18).
+/* 계통도 노드 캔버스에 <video> 프레임을 그대로 복사한다 (v1.1.18 · v1.2.0은 30fps).
 
    왜: v1.1.17에서 <video> 직접 재생을 넣으며 `HV.on[ch]`이면 canvas 그리기를
    건너뛰게 햄는데, 멀티뷰어 타일에는 <video>가 있지만 **계통도 노드 안에는
@@ -1460,17 +1463,25 @@ function dgUp() {
    스틸 사진처럼 보였다.
 
    브라우저가 GPU에 올려 둔 영상 프레임을 캔버스로 복사하는 것이라 CPU 부하는
-   사실상 0에 가깝고, 60fps로 매끄럽게 움직인다. 계통도 화면일 때만 돈다. */
-const DGV = { raf: 0, drew: 0, cv: {} };
+   작다. v1.2.0 — 화면 주사율(60fps)마다 8채널을 복사하면 GPU·메모리 대역폭을
+   두 배로 쓰게 되어, 방송 프레임에 맞춰 **33ms(30fps) 간격으로만** 복사한다. */
+const DGV = { raf: 0, drew: 0, cv: {}, last: 0 };
+const DGV_MIN_MS = 33;                                   // v1.2.0 — 30fps 제한
 function dgNodeCanvas(ch) {
   const el = nodes[ch];
   const cv = el ? el.querySelector('canvas.node-canvas') : null;
   if (cv) DGV.cv[ch] = cv;
   return cv || null;
 }
-function dgVideoDraw() {
+function dgVideoDraw(now) {
   DGV.raf = 0;
-  if (S.view !== 'diagram') { DGV.drew = 0; return; }   // 계통도를 보고 있지 않으면 그리지 않는다
+  if (S.view !== 'diagram') { DGV.drew = 0; DGV.last = 0; return; }   // 계통도를 보고 있지 않으면 그리지 않는다
+  const t = (typeof now === 'number') ? now : performance.now();
+  if (DGV.last && (t - DGV.last) < DGV_MIN_MS) {                   // 30fps — 다음 화면 주사에 미룬다
+    DGV.raf = requestAnimationFrame(dgVideoDraw);
+    return;
+  }
+  DGV.last = t;
   let drew = 0;
   for (const key of Object.keys(nodes)) {
     const ch = Number(key);
@@ -1496,6 +1507,7 @@ function dgVideoStop() {
   cancelAnimationFrame(DGV.raf);
   DGV.raf = 0;
   DGV.drew = 0;
+  DGV.last = 0;
 }
 
 function drawFrame(ch, bmp) {
@@ -1802,9 +1814,59 @@ async function toggleAlarmMute(ch) {
   }
 }
 
+/* ---------------- 화질 모드 — [고화질] ↔ [절약 모드] (v1.2.0) ----------------
+
+   사옥 두 곳을 잇는 회선(VPN·인터넷)이 좁을 때를 위한 스위치다.
+
+   · 고화질(기본): 지금처럼 `<video>`가 원본 HLS·파일을 직접 받아 GPU로 그린다.
+   · 절약 모드: 타일의 `<video>`를 끄고 **가벼운 /ws/video 프리뷰 JPEG만** 받는다.
+     서버(`/ws/video?saver=1`)도 채널당 1초 2장만 보내므로 8채널 합쳐 4~5Mbps 수준이다.
+     확대(모달) 화면만은 잘 보이도록 원본 영상으로 본다 — 한 채널만 잠깐 쓰는 양이다. */
+const QL = { mode: 'full', key: 'sdi.quality', saverGap: 0.5 };
+function qlLoad() {
+  try { QL.mode = localStorage.getItem(QL.key) === 'saver' ? 'saver' : 'full'; }
+  catch (e) { QL.mode = 'full'; }
+}
+function qlSaver() { return QL.mode === 'saver'; }
+function qlPaint() {
+  const btn = $('#btn-quality');
+  const saver = qlSaver();
+  if (btn) {
+    btn.textContent = saver ? '절약 모드' : '고화질';
+    btn.classList.toggle('saver', saver);
+    btn.setAttribute('aria-pressed', saver ? 'true' : 'false');
+    btn.title = saver
+      ? '절약 모드 — 사옥 간·VPN 회선을 아끼려고 가벼운 프리뷰만 받습니다. 누르면 고화질로 돌아갑니다(확대 화면만 원본)'
+      : '고화질 — 영상을 원본으로 받아 GPU로 그립니다. 회선이 좁으면 눌러 [절약 모드]로 바꾸세요';
+  }
+  document.body.classList.toggle('saver-mode', saver);
+}
+function qlSet(mode, save) {
+  const next = mode === 'saver' ? 'saver' : 'full';
+  const changed = next !== QL.mode;
+  QL.mode = next;
+  if (save !== false) { try { localStorage.setItem(QL.key, next); } catch (e) { } }
+  qlPaint();
+  if (next === 'saver') {
+    // 타일의 <video>를 모두 떼고 대기줄도 비운다 — 남은 연결이 대역폭을 먹지 않게.
+    hvPlayQ.q.length = 0;
+    Object.keys(HV.on).forEach(k => { if (HV.on[k]) hvStopTile(+k); });
+    Object.keys(HV.el).forEach(k => { const el = HV.el[k]; if (el && !el.hidden) hvStopTile(+k); });
+  }
+  if (changed || save === false) {
+    connectVideo();                       // ?saver= 를 붙여 다시 연결한다
+    Object.keys(HV.fail).forEach(k => { delete HV.fail[k]; });
+    Object.keys(HV.blocked).forEach(k => { delete HV.blocked[k]; });
+    (S.data?.channels || []).forEach(c => { safeRun('화질 모드 적용', () => { void hvSync(c.ch); }); });
+  }
+}
+
 function connectVideo() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${proto}://${location.host}/ws/video`);
+  const q = qlSaver() ? '?saver=1' : '';
+  try { if (VID.ws) { VID.ws.onclose = null; VID.ws.close(); } } catch (e) { }
+  const ws = new WebSocket(`${proto}://${location.host}/ws/video${q}`);
+  VID.ws = ws;
   ws.binaryType = 'arraybuffer';
   ws.onmessage = ev => {
     const buf = ev.data;
@@ -1814,9 +1876,11 @@ function connectVideo() {
     q.next = new Blob([new Uint8Array(buf, 5)], { type: 'image/jpeg' });
     if (!q.busy) paintLatest(ch);
   };
-  ws.onclose = () => setTimeout(connectVideo, 1500);
+  ws.onclose = () => { if (VID.ws === ws) setTimeout(connectVideo, 1500); };
   ws.onerror = () => ws.close();
 }
+/* 영상 웹소켓 핸들 — 화질 모드를 바꿀 때 새 옵션으로 다시 연다 */
+const VID = { ws: null };
 /* ---------------- 브라우저 <video> 직접 재생 (v1.1.17) --------------
    왜: 서버가 JPEG로 뿌리면 8채널에서 CPU가 꽉 차고, 소리는 다른 연결로 와서
    립싱크가 1~3초 어긋난다. 로컬 파일·HLS는 브라우저 <video>가 영상+소리를
@@ -1982,6 +2046,13 @@ function hvStopTile(ch, note) {
 async function hvSync(ch) {
   const c = hvChannel(ch);
   if (!c) return;
+  // v1.2.0 — [절약 모드]는 타일에서 원본 영상을 받지 않는다(사옥 간 대역폭 절감).
+  //   타일은 /ws/video 프리뷰 JPEG로 그리고, 확대 화면만 원본으로 본다.
+  if (qlSaver()) {
+    const tel = hvTile(ch);
+    if (HV.on[ch] || (tel && !tel.hidden)) hvStopTile(ch);
+    return;
+  }
   const info = await hvPlan(ch);
   const el = hvTile(ch);
   if (!el) return;
@@ -2018,6 +2089,7 @@ function hvDrainPlay() {
   }, hvPlayQ.gap);
 }
 function hvAttemptPlay(ch) {
+  if (qlSaver()) return;                 // v1.2.0 — 절약 모드
   const el = HV.el[ch] || hvTile(ch);
   if (!el || HV.on[ch]) return;
   HV.el[ch] = el;
@@ -2065,6 +2137,7 @@ function hvRetryFromGesture() {
 }
 /* 한 채널을 처음부터 다시 물려 재생한다 — 주소가 떨어졌으면 다시 붙인다. */
 function hvRetryChannel(ch) {
+  if (qlSaver()) return;                 // v1.2.0 — 절약 모드에서는 타일 영상을 다시 켜지 않는다
   const info = HV.plan[ch];
   if (!info || info.mode !== 'video') return;
   const el = hvEnsure(ch, info);
@@ -2077,6 +2150,12 @@ function hvRetryChannel(ch) {
 async function hvSync(ch) {
   const c = hvChannel(ch);
   if (!c) return;
+  // v1.2.0 — [절약 모드]는 타일에서 원본 영상을 받지 않는다(사옥 간 대역폭 절감).
+  if (qlSaver()) {
+    const tel = hvTile(ch);
+    if (HV.on[ch] || (tel && !tel.hidden)) hvStopTile(ch);
+    return;
+  }
   const info = await hvPlan(ch);
   const el = hvTile(ch);
   if (!el) return;
@@ -2214,8 +2293,13 @@ window.__sdiGpu = async refresh => (await (await fetch('/api/system/gpu' + (refr
 window.__sdiVideoState = () => ({ on: Object.keys(HV.on).filter(k => HV.on[k]).map(Number),
                                    plan: HV.plan, fail: HV.fail,
                                    blocked: Object.keys(HV.blocked).map(Number) });
-/* 계통도 노드 캔버스가 <video>를 그리고 있는지 (v1.1.18 화면 시험용) */
-window.__sdiDiagramVideo = () => ({ raf: DGV.raf, drew: DGV.drew,
+/* 화질 모드(고화질·절약) 상태 — 화면 시험용 (v1.2.0) */
+window.__sdiQuality = () => ({ mode: QL.mode, saver: qlSaver(),
+                               ws: VID.ws ? String(VID.ws.url || '') : '',
+                               drawing: Object.keys(HV.on).filter(k => hvDrawing(+k)).length });
+/* 계통도 노드 캔버스가 <video>를 그리고 있는지 (v1.1.18 / v1.2.0은 30fps 제한) */
+window.__sdiDiagramVideo = () => ({ raf: DGV.raf, drew: DGV.drew, last: DGV.last,
+                                    minMs: DGV_MIN_MS,
                                     nodes: Object.keys(nodes).map(Number) });
 
 /* ---------------- 보기 전환 ---------------- */
@@ -3144,6 +3228,14 @@ function renderSettings() {
       <div class="qrbox"><img id="botqr-img" src="/api/telegram/qr" alt="텔레그램 봇 QR">
         <div><div class="kv"><a href="${escapeAttr(tg.bot_url || '')}" target="_blank" rel="noopener">${escapeAttr(tg.bot_url || '')}</a></div>
         <div class="note" style="margin:6px 0 0">텔레그램 알림 봇 — QR을 찍거나 주소를 눌러 봇으로 들어가 [시작]을 누르면 알림을 받을 수 있습니다.</div></div></div>
+    </div>
+    <!-- v1.2.0 — 다른 지역·외부에서 보는 방법(회사 VPN) -->
+    <div class="note vpn-note" id="vpn-note" style="margin-top:10px;border-left:3px solid #2f89a8;padding:8px 10px;background:#0b1720;border-radius:4px">
+      <b style="color:#cfe9f7">다른 지역·외부에서 보기 (회사 VPN)</b><br>
+      ① 외부에 있는 폰·노트북에서 <b>회사 VPN을 먼저 연결</b>합니다.<br>
+      ② 그 상태에서 위 사내망 주소 <b style="font-family:var(--mono)">${escapeAttr(s.web_url || 'http://<이 PC의 사내 IP>:8080')}</b> 를 브라우저에 그대로 칩니다.<br>
+      ③ <b>안 열리면</b> 이 PC의 Windows 방화벽에서 <b>8080 포트</b>가 허용됐는지 확인합니다(제어판 → Windows Defender 방화벽 → 고급 설정 → 인바운드 규칙 → 새 규칙 → 포트 8080).<br>
+      <span style="color:#8fa4b6">사내망 밖에서 VPN 없이 열려면 공유기 포트포워딩·외부 터널이 필요한데, 방송국 사내망은 보안상 막혀 있는 경우가 대부분입니다. 회선이 좁으면 상단 <b>[절약 모드]</b>를 쓰세요 — 원본 영상 대신 가벼운 프리뷰만 받아 대역폭을 크게 줄입니다.</span>
     </div>
     <div class="field" style="margin-top:8px"><label>사내 접속 주소 직접 입력 (비워 두면 이 PC의 사내 IP로 자동 생성)</label>
       <div class="inline"><input id="web-internal-url" value="${escapeAttr((s.web || {}).internal_url || '')}" placeholder="예: http://192.168.1.50:8080">
@@ -5034,6 +5126,7 @@ function bindCriticalControls() {
   safeBind('#quit-cancel', () => closeQuitConfirm());
   safeBind('#quit-confirm', e => { if (e.target.id === 'quit-confirm') closeQuitConfirm(); });
   safeBind('#btn-fullscreen', () => { void toggleFullscreen(); });
+  safeBind('#btn-quality', () => qlSet(qlSaver() ? 'full' : 'saver'));   // v1.2.0 — [고화질] ↔ [절약 모드]
   safeBind('#btn-fullscreen-exit', () => { void toggleFullscreen(); });
   safeBind(document, syncFullscreenButton, 'fullscreenchange');
   safeBind(document, syncFullscreenButton, 'webkitfullscreenchange');
@@ -5090,6 +5183,8 @@ async function boot() {
   await loadDiagram();               // 저장된 배치·화살표를 먼저 받아 첫 화면부터 같은 도면
   await fetchState();
   connectState();
+  qlLoad();                          // v1.2.0 — 이 기기에 기억된 화질 모드(기본 고화질)
+  qlPaint();
   connectVideo();
   safeRun('GPU 표시', () => { void loadGpuPill(); });
 

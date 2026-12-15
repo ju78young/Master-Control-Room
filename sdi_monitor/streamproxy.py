@@ -31,6 +31,15 @@ BROWSER_VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm", ".ogv", ".ogg"}
 HLS_EXT = {".m3u8", ".m3u"}
 NOT_BROWSER = {".ts", ".mkv", ".avi", ".flv", ".mpg", ".mpeg", ".m2ts", ".mts"}
 
+# v1.2.0 — 세그먼트 짧은 캐시(서버 메모리). 여러 기기가 같은 세그먼트를 동시에 받아도
+#   외부 스트림은 한 번만 받는다(사옥 간·VPN 트래픽이 기기 수만큼 늘지 않게).
+#   TTL 5초: 방송사 세그먼트 길이(4~6초) 안에서만 유효하고, 주소가 바뀌면 새로 받는다.
+SEG_CACHE_TTL = 5.0
+SEG_CACHE_MAX_BYTES = 48 * 1024 * 1024     # 메모리 상한(약 48MB)
+SEG_CACHE_ITEM_MAX = 12 * 1024 * 1024      # 12MB가 넘는 큰 세그먼트는 캐시하지 않는다
+SEG_STREAM_LIMIT = 64 * 1024 * 1024        # 이보다 큰 응답은 예전처럼 그대로 흘려보낸다
+UA = "SDI-Monitor/1.2 (+master-control-room)"
+
 _REASON_DECKLINK = "DeckLink SDI 입력 — 서버가 받아 JPEG로 보냅니다"
 _REASON_NONE = "소스가 없습니다"
 _REASON_PAGE = "페이지 주소(유튜브 등) — 영상 주소를 풀어야 해서 MJPEG로 보냅니다"
@@ -222,6 +231,10 @@ class AllowList:
 def open_stream(url: str, range_header: str = "", timeout: float = 20.0):
     """주소를 열어 스트림 응답을 돌려준다 — 인증서는 앱과 같은 묶음을 쓴다.
 
+    v1.2.0 — **연결 풀(Keep-Alive)을 재사용**한다. 플레이리스트·세그먼트를 기기 수만큼,
+    채널 수만큼 받을 때 매번 TCP·TLS를 새로 열면 지연과 끊김이 생긴다. 세션 하나를
+    계속 쓰면 같은 방송사 서버와의 연결을 그대로 다시 쓴다.
+
     `requests`가 없으면 urllib로 물러난다(둘 다 실패하면 예외를 그대로 올린다).
     """
     try:
@@ -230,14 +243,115 @@ def open_stream(url: str, range_header: str = "", timeout: float = 20.0):
         configure()
     except Exception:                                          # noqa: BLE001
         pass
-    headers = {"User-Agent": "SDI-Monitor/1.1 (+master-control-room)",
-               "Accept": "*/*"}
+    headers = {"User-Agent": UA, "Accept": "*/*"}
     if range_header:
         headers["Range"] = range_header
-    import requests
+    return session().get(url, headers=headers, stream=True, timeout=timeout,
+                         verify=_verify())
 
-    return requests.get(url, headers=headers, stream=True, timeout=timeout,
-                        verify=_verify())
+
+_SESSION = None
+_SESSION_LOCK = threading.Lock()
+
+
+def session():
+    """HLS·플레이리스트용 하나뿐인 연결 풀 세션(v1.2.0).
+
+    연결을 닫지 않고 돌려주므로 같은 호스트로 이어지는 요청이 Keep-Alive로 재사용된다.
+    """
+    global _SESSION
+    if _SESSION is not None:
+        return _SESSION
+    with _SESSION_LOCK:
+        if _SESSION is None:
+            import requests
+            from requests.adapters import HTTPAdapter
+
+            s = requests.Session()
+            # 채널·기기 수만큼 동시에 열려도 끊기지 않게 풀을 넉넉히 둔다.
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32, max_retries=0,
+                                  pool_block=False)
+            s.mount("http://", adapter)
+            s.mount("https://", adapter)
+            s.headers.update({"User-Agent": UA, "Accept": "*/*",
+                              "Accept-Encoding": "identity"})
+            _SESSION = s
+        return _SESSION
+
+
+def reset_session() -> None:
+    """세션을 닫아 버린다(시험·종료용) — 다음 요청이 새 풀을 만든다."""
+    global _SESSION
+    with _SESSION_LOCK:
+        s, _SESSION = _SESSION, None
+    try:
+        if s is not None:
+            s.close()
+    except Exception:                                          # noqa: BLE001
+        pass
+
+
+class SegmentCache:
+    """HLS 세그먼트 짧은 TTL 메모리 캐시 (v1.2.0).
+
+    같은 세그먼트를 여러 기기(사옥 A·B, VPN 접속 폰)가 거의 동시에 달라고 해도
+    외부 스트림은 한 번만 받는다. 용량 상한을 두어 메모리가 고정된다.
+    """
+
+    def __init__(self, ttl: float = SEG_CACHE_TTL,
+                 max_bytes: int = SEG_CACHE_MAX_BYTES) -> None:
+        self.ttl = float(ttl)
+        self.max_bytes = max(1, int(max_bytes))
+        self._items: "OrderedDict[str, tuple[float, bytes, dict]]" = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    @property
+    def bytes_used(self) -> int:
+        return self._bytes
+
+    def get(self, key: str) -> Optional[tuple[bytes, dict]]:
+        with self._lock:
+            item = self._items.get(key)
+            if item is None:
+                self.misses += 1
+                return None
+            ts, body, headers = item
+            if time.time() - ts > self.ttl:
+                self._items.pop(key, None)
+                self._bytes = max(0, self._bytes - len(body))
+                self.misses += 1
+                return None
+            self._items.move_to_end(key)
+            self.hits += 1
+            return body, dict(headers)
+
+    def put(self, key: str, body: bytes, headers: Optional[dict] = None) -> bool:
+        size = len(body or b"")
+        if size <= 0 or size > SEG_CACHE_ITEM_MAX:
+            return False
+        with self._lock:
+            old = self._items.pop(key, None)
+            if old is not None:
+                self._bytes = max(0, self._bytes - len(old[1]))
+            self._items[key] = (time.time(), bytes(body), dict(headers or {}))
+            self._bytes += size
+            while self._bytes > self.max_bytes and self._items:
+                _k, (_t, old_body, _h) = self._items.popitem(last=False)
+                self._bytes = max(0, self._bytes - len(old_body))
+        return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._bytes = 0
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {"items": len(self._items), "bytes": self._bytes,
+                    "hits": self.hits, "misses": self.misses, "ttl": self.ttl}
 
 
 def _verify():

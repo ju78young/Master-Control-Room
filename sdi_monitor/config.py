@@ -26,7 +26,7 @@ from .epg import EPG_REFRESH_MINUTES_DEFAULT, UBC_SCHEDULE_URL_DEFAULT, EpgManag
 from .logo import LOGO_DEFAULT, normalize_logo_config
 from .sources import is_remote
 
-VERSION = "1.1.18"
+VERSION = "1.2.0"
 
 # 멀티뷰어 레이아웃 템플릿(v1.1.16) — 정의는 sdi_monitor/layouts.py 한 곳에 있다.
 #   균등 2×2·3×2·4×2·3×3·4×3·4×4 · 대형 강조(듀얼·1+3·1+4·1+5·1+7·2+8) · PGM 3종

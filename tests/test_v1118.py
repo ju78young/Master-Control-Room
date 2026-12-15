@@ -105,7 +105,7 @@ def _as_hls(client, ch: int, url: str):
 
 # ------------------------------------------------------------------ 1) 버전·릴리즈 노트
 def test_version_bumped():
-    assert VERSION == "1.1.18"
+    assert VERSION == "1.2.0"
 
 
 def test_release_notes_exist():
@@ -116,7 +116,7 @@ def test_release_notes_exist():
 
 def test_readme_mentions_version():
     readme = (BASE_DIR / "README.md").read_text(encoding="utf-8")
-    assert "1.1.18" in readme
+    assert "1.2.0" in readme
 
 
 # ------------------------------------------------------------------ 2) 플레이리스트 주소 바꾸기
@@ -233,11 +233,11 @@ def test_ws_video_full_rate_without_html5(client):
 
 
 def test_html5_light_worker_profile_constants():
-    assert chmod.HSV_LIGHT_JPEG_FPS <= 4.0
-    assert chmod.HSV_LIGHT_ANALYZE_FPS <= 5.0
-    # 판정용 프로파일 자체는 그대로(360p·5fps) — 감시 품질 유지
+    assert chmod.HSV_LIGHT_JPEG_FPS <= 2.0
+    assert chmod.HSV_LIGHT_ANALYZE_FPS <= 2.0
+    # v1.2.0 — 판정용 프로파일도 320×180·2fps로 낮쳤다(브라우저가 원본을 그리고 있다).
     prof = chmod.ChannelWorker.analysis_profile({"height": 1080, "fps": 30, "quality": 80})
-    assert prof["fps"] == 5 and prof["height"] == 360
+    assert prof["fps"] == 2 and prof["height"] == 180 and prof["width"] == 320
 
 
 # ------------------------------------------------------------------ 5) 기본 프리셋

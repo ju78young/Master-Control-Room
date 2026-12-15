@@ -27,8 +27,14 @@ from .recorder import FrameRing
 
 # v1.1.18 — 화면이 <video>로 직접 보고 있을 때 서버가 유지하는 최소 작업량.
 #   화면 품질은 브라우저가 원본으로 그리므로, 서버는 장애 판정에 필요한 만큼만 돈다.
-HSV_LIGHT_JPEG_FPS = 4.0       # JPEG는 1초에 4장(폴백·20초 클립·상태 확인에 충분)
-HSV_LIGHT_ANALYZE_FPS = 4.0    # 장애 판정은 1초에 4번까지만
+# v1.2.0 — 그 최소치를 320×180·2fps로 더 낮췄다(색변환·축소·JPEG·분석이 8분의 1).
+#   블랙·프리즈·무신호·깨짐 판정은 초 단위 지속 시간으로 서고, 20초 클립도 2fps로 남는다.
+HSV_LIGHT_JPEG_FPS = 2.0       # JPEG는 1초에 2장(폴백·20초 클립·상태 확인용)
+HSV_LIGHT_ANALYZE_FPS = 2.0    # 장애 판정도 1초에 2번이면 충분하다
+# v1.2.0 — 화면(웹) 접속자가 0명일 때: 아무도 받지 않는 프리뷰 JPEG를 굽지 않는다.
+#   클립·스냅샷용으로 1초 2장만 남기고, 1명이라도 붙으면 곧바로 정상 속도로 돌아간다.
+IDLE_JPEG_FPS = 2.0
+LOGO_CHECK_HEIGHT = 360        # 저해상도 판정 모드에서도 로고 검사는 360p로(참조 로고가 더 커지지 않게)
 
 FAULT_KINDS = {
     "black": "블랙",
@@ -78,6 +84,11 @@ class ChannelWorker(threading.Thread):
         # (이 값들은 _read_profile()보다 먼저 있어야 한다 — 그 함수가 이 값을 본다)
         self._html5_seen = 0.0         # 마지막으로 '보고 있다'는 신호를 받은 시각
         self._html5_checked = 0.0      # 마지막으로 만료를 확인한 시각
+        # v1.2.0 — 이 채널 화면을 받아 가는 곳 수(웹 접속자·MJPEG 구독자).
+        #   0명이면 아무도 보지 않는 프리뷰 JPEG를 굽지 않는다(엔진·서버가 알려 준다).
+        self._viewers = 0
+        self._mjpeg_clients = 0
+        self._demand_lock = threading.Lock()
         self._hw_off = False           # GPU 가속이 실제로 실패해 CPU로 내려갔는지
         self.lip_note = ""             # 립싱크 상태 한 줄(화면·보고용)
         # v1.1.3 — 감시 화면 화질·부하 모드(프리뷰 최대 높이·목표 fps)
@@ -158,8 +169,8 @@ class ChannelWorker(threading.Thread):
         """설정의 화질 모드 → 워커가 쓰는 한 벌(최대 높이·fps·JPEG 품질).
 
         v1.1.17 — 화면이 <video>로 직접(GPU) 재생 중이면 장애 판정에 필요한 만큼만
-        낮춘다(360p·5fps). 그동안 서버는 사실상 CPU를 쓰지 않고, 화면 품질은
-        브라우저가 원본으로 그린다.
+        낮춘다. v1.2.0부터는 320×180·2fps. 그동안 서버는 사실상 CPU를 쓰지 않고,
+        화면 품질은 브라우저가 원본으로 그린다.
         """
         try:
             base = dict(self.config.preview_profile_spec())
@@ -171,20 +182,21 @@ class ChannelWorker(threading.Thread):
 
     @staticmethod
     def analysis_profile(base: dict) -> dict:
-        """<video> 재생 중 서버가 쓰는 낮은 모드 — 장애 판정에 충분한 최소치."""
+        """<video> 재생 중 서버가 쓰는 낮은 모드 — 장애 판정에 충분한 최소치.
+
+        v1.2.0 — **320×180·2fps**. 브라우저가 GPU로 원본을 그리고 있으므로 서버는
+        판정에 필요한 만큼만 본다(색변환·축소·JPEG·분석이 8분의 1). 화면에 보이는
+        화질은 그대로이고, 20초 클립은 링 버퍼에 2fps로 남아 장애 증거로 충분하다.
+        """
         try:
-            h = int(base.get("height") or 480)
-            fps = float(base.get("fps") or 15)
             q = int(base.get("quality") or 65)
         except (TypeError, ValueError):
-            h, fps, q = 480, 15.0, 65
-        height = max(180, min(360, h))
+            q = 65
         return {"key": base.get("key", "low"),
                 "label": f"{base.get('label', '저부하')} · 영상 직접 재생",
-                "short": f"{height}p", "height": height,
-                "width": max(2, int(round(height * 16 / 9 / 2.0)) * 2),
-                "fps": min(5.0, fps), "quality": min(50, q), "html5": True,
-                "desc": "브라우저가 GPU로 원본을 재생하는 동안 서버는 장애 판정만 합니다"}
+                "short": "180p", "height": 180, "width": 320,
+                "fps": HSV_LIGHT_JPEG_FPS, "quality": min(45, q), "html5": True,
+                "desc": "브라우저가 GPU로 원본을 재생하는 동안 서버는 320×180·2fps로 판정만 합니다"}
 
     def html5_active(self, now: Optional[float] = None) -> bool:
         """화면이 <video>로 이 채널을 보고 있는가 — 45초 신호가 없으면 저절로 꺼진다.
@@ -222,6 +234,43 @@ class ChannelWorker(threading.Thread):
             # DeckLink·FFmpeg 파이프는 출력 크기를 열 때 정한다 — 새 모드 규격으로 다시 연다.
             self._reload_video.set()
         return dict(self._profile)
+
+    # ---------- 프리뷰 수요(v1.2.0) ----------
+    #   "이 채널 화면을 지금 누군가 받아 가는가"를 세어, 아무도 없을 때는 JPEG 인코딩을
+    #   쉬게 한다. 감시(장애 판정·클립)는 그대로 돌므로 알람은 예전과 똑같이 온다.
+    def set_video_viewers(self, n: int) -> None:
+        """웹 화면(/ws/video) 접속자 수를 알린다(엔진이 전체 접속자 수를 나눠 준다).
+
+        0 → 1로 바뀌면 다음 프레임을 곧바로 내보내 끊긴 화면이 생기지 않게 한다.
+        """
+        try:
+            n = max(0, int(n))
+        except (TypeError, ValueError):
+            return
+        with self._demand_lock:
+            before, self._viewers = self._viewers, n
+        if before == 0 and n > 0:
+            self._jpeg_due = 0.0          # 기다리지 않고 바로 한 장
+
+    def mjpeg_connected(self) -> None:
+        """MJPEG(/stream/{ch}.mjpg) 구독 시작 — 폴백도 프리뷰가 필요하다."""
+        with self._demand_lock:
+            self._mjpeg_clients += 1
+        self._jpeg_due = 0.0
+
+    def mjpeg_disconnected(self) -> None:
+        with self._demand_lock:
+            self._mjpeg_clients = max(0, self._mjpeg_clients - 1)
+
+    def preview_needed(self) -> bool:
+        """지금 이 채널의 프리뷰 JPEG를 누군가 받아 가는가(웹 화면·MJPEG 폴백)."""
+        with self._demand_lock:
+            return self._viewers > 0 or self._mjpeg_clients > 0
+
+    def viewer_counts(self) -> dict:
+        with self._demand_lock:
+            return {"viewers": self._viewers, "mjpeg": self._mjpeg_clients,
+                    "needed": self._viewers > 0 or self._mjpeg_clients > 0}
 
     # ---------- 제어 ----------
     def stop(self) -> None:
@@ -968,6 +1017,19 @@ class ChannelWorker(threading.Thread):
         # 8채널을 초당 15~30장 보내는 쪽이 목적이므로 빠른 보간을 쓴다(v1.1.3).
         return cv2.resize(frame, (nw, max_h), interpolation=cv2.INTER_LINEAR)
 
+    def _logo_frame(self, frame: np.ndarray) -> np.ndarray:
+        """로고 검사 전용 360p 프레임 (v1.2.0).
+
+        판정 해상도를 320×180으로 낮춰도 참조 로고(최대 320px)가 화면보다 커져
+        "로고 없음"을 오판하지 않도록, 로고 검사에만 360p 프레임을 따로 만든다.
+        로고 검사는 1초에 한 번만 실제로 돌므로 이 축소는 부담이 되지 않는다.
+        """
+        h, w = frame.shape[:2]
+        if h <= LOGO_CHECK_HEIGHT:
+            return frame
+        nw = max(2, int(round(w * LOGO_CHECK_HEIGHT / float(h) / 2.0)) * 2)
+        return cv2.resize(frame, (nw, LOGO_CHECK_HEIGHT), interpolation=cv2.INTER_LINEAR)
+
     def _placeholder(self, line1: str, line2: str = "") -> None:
         """입력이 없을 때 화면에 띄우는 안내 프레임(수신 영상이 아님)."""
         img = np.full((360, 640, 3), 14, np.uint8)
@@ -1089,25 +1151,48 @@ class ChannelWorker(threading.Thread):
         self.frame = frame
         self.stats["frames"] = int(self.stats.get("frames", 0)) + 1
         # 프리뷰(감시 화면) 프레임 — 모드 최대 높이로만 줄이고, 포맷 기준·분석은 원본대로 둔다.
-        preview = self._preview_frame(frame)
         prof = self._profile or PREVIEW_PROFILES[PREVIEW_PROFILE_DEFAULT]
         try:
             preview_fps = float(prof.get("fps") or 15)
         except (TypeError, ValueError):
             preview_fps = 15.0
         # v1.1.18 — 화면이 <video>로 이 채널을 보고 있으면 서버가 만드는 JPEG는
-        #   1초에 4장이면 충분하다(화면은 브라우저가 원본으로 그리고, 이 JPEG는
-        #   폴백·20초 클립·상태 확인용이다). 색변환·압축에서 CPU가 줄어든다.
+        #   초당 몇 장이면 충분하다(화면은 브라우저가 원본으로 그리고, 이 JPEG는
+        #   폴백·클립·상태 확인용이다). v1.2.0 — 2fps까지 낮췄다.
         light = self.html5_active(ts)
         if light:
             preview_fps = min(preview_fps, HSV_LIGHT_JPEG_FPS)
             self.stats["html5_light"] = 1
         else:
             self.stats.pop("html5_light", None)
+        # v1.2.0 — 화면(웹) 접속자도 MJPEG 폴백도 없는 채널은 받아 갈 사람이 없다.
+        #   인코딩은 1초 2장으로 줄이고(클립·스냅샷용), 1명이라도 붙는 즉시 정상 속도로 돌아간다.
+        if (not light) and not self.preview_needed():
+            preview_fps = min(preview_fps, IDLE_JPEG_FPS)
+            self.stats["idle_preview"] = 1
+        else:
+            self.stats.pop("idle_preview", None)
         # 간격을 딱 맞춰 비교하면 도착 시각이 몇 ms만 일러도 한 장을 통째로 거른다
         # (15fps 입력이 9~10fps가 됐다). 예정 시각 기준 + 1/4 간격 여유로 잰다.
         interval = 1.0 / max(preview_fps, 1.0)
-        if ts >= self._jpeg_due - interval * 0.25:
+        due_jpeg = ts >= self._jpeg_due - interval * 0.25
+
+        # v1.1.18 — 화면이 <video>로 보고 있는 동안에는 판정 주기도 조금 낮춘다(색변환·분석 부하 감소).
+        try:
+            analyze_fps = float(getattr(self.rules, "analyze_fps", 5.0) or 5.0)
+        except (TypeError, ValueError):
+            analyze_fps = 5.0
+        if light:
+            analyze_fps = min(analyze_fps, HSV_LIGHT_ANALYZE_FPS)
+        due_analysis = (ts - self._last_analysis) >= 1.0 / analyze_fps
+
+        # v1.2.0 — 축소는 "정말 필요할 때만" 한다. 전에는 매 프레임(초당 15~30번)
+        #   1080p→480p 축소를 하고 JPEG를 안 만드는 프레임에서도 그 비용을 냈다.
+        preview = None
+        if due_jpeg or (due_analysis and not forced_nosignal):
+            preview = self._preview_frame(frame)
+
+        if due_jpeg and preview is not None:
             self._jpeg_due = max(self._jpeg_due + interval, ts + interval * 0.5)
             try:
                 q = int(prof.get("quality") or self.config.settings["alerts"].get("jpeg_quality", 70))
@@ -1124,14 +1209,7 @@ class ChannelWorker(threading.Thread):
                     self._last_ring = ts
                 self.stats["jpeg"] = int(self.stats.get("jpeg", 0)) + 1
 
-        # v1.1.18 — 화면이 <video>로 보고 있는 동안에는 판정 주기도 조금 낮춘다(색변환·분석 부하 감소).
-        try:
-            analyze_fps = float(getattr(self.rules, "analyze_fps", 5.0) or 5.0)
-        except (TypeError, ValueError):
-            analyze_fps = 5.0
-        if light:
-            analyze_fps = min(analyze_fps, HSV_LIGHT_ANALYZE_FPS)
-        if ts - self._last_analysis >= 1.0 / analyze_fps:
+        if due_analysis:
             # v1.1.17 — 화면이 <video>로 보고 있다는 신호가 끊기면(탭을 닫음·재생 실패)
             # 1초 안에 원래 화질 모드로 돌아간다. 감시는 그동안에도 계속된다.
             if ts - self._html5_checked >= 1.0:
@@ -1141,10 +1219,20 @@ class ChannelWorker(threading.Thread):
                     self.apply_html5_profile()
             # 강제 무신호 중에는 화면만 유지하고 화면 분석은 하지 않는다.
             if not forced_nosignal:
+                pframe = preview if preview is not None else frame
                 # 축소된 프리뷰로 판정하되, 블록 깨짐(8×8 경계)은 원본 해상도에서 잰다.
-                self.frame_meas = self.analyzer.update(preview, ts, native=frame)
+                self.frame_meas = self.analyzer.update(pframe, ts, native=frame)
                 # v1.1.6 — 로고 검출(1초에 한 번만 실제 검사, 그 사이에는 직전 값).
-                self.frame_meas.update(self.logo_detector.update(preview, ts))
+                # v1.2.0 — 판정 해상도가 180p면 참조 로고보다 화면이 작아질 수 있어,
+                #   로고 검사만 360p로 따로 줄여서 본다.
+                logo_frame = pframe
+                if light and int(prof.get("height") or 0) < LOGO_CHECK_HEIGHT:
+                    try:
+                        if self.logo_detector.configured:
+                            logo_frame = self._logo_frame(frame)
+                    except Exception:                              # noqa: BLE001 — 로고 없이 계속
+                        logo_frame = pframe
+                self.frame_meas.update(self.logo_detector.update(logo_frame, ts))
                 self.stats["analysis"] = int(self.stats.get("analysis", 0)) + 1
             self._last_analysis = ts
             if ts - self._last_history >= 0.5 and self.audio_meas.get("l_db", -120) > -119:

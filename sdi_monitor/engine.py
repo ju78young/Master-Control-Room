@@ -209,6 +209,9 @@ class MonitorEngine:
         self.workers: dict[int, ChannelWorker] = {}
         self.notifier = TelegramNotifier(config)
         self.clients = 0
+        # v1.2.0 — 영상(/ws/video) 접속자 수. 화면이 하나도 없으면 워커가 프리뷰 JPEG를
+        #   쉬게 하고, 1명이라도 붙으면 곧바로 정상 속도로 돌린다.
+        self.video_viewers = 0
         self.last_client_at = 0.0      # 마지막 화면 접속·해제 시각(브라우저 모드 자동 종료 판단)
         self.incidents: list[dict] = []
         self.open_incidents: dict[int, dict] = {}
@@ -253,6 +256,10 @@ class MonitorEngine:
     def _start_worker(self, ch: int) -> ChannelWorker:
         w = ChannelWorker(self.config.channel(ch), self.config)
         self.workers[ch] = w
+        try:
+            w.set_video_viewers(self.video_viewers)   # v1.2.0 — 이미 보는 사람이 있으면 바로 알린다
+        except Exception:                                  # noqa: BLE001
+            pass
         w.start()
         return w
 
@@ -341,6 +348,26 @@ class MonitorEngine:
     def client_disconnected(self) -> None:
         self.clients = max(0, self.clients - 1)
         self.last_client_at = time.time()
+
+    # ---------------- 영상 접속자(v1.2.0) — 프리뷰 인코딩 수요 ----------------
+    def video_viewer_connected(self) -> int:
+        """영상(/ws/video) 화면이 붙었다 — 아무도 없었다면 워커들을 깨운다."""
+        self.video_viewers += 1
+        self._apply_video_viewers()
+        return self.video_viewers
+
+    def video_viewer_disconnected(self) -> int:
+        self.video_viewers = max(0, self.video_viewers - 1)
+        self._apply_video_viewers()
+        return self.video_viewers
+
+    def _apply_video_viewers(self) -> None:
+        n = self.video_viewers
+        for w in list(self.workers.values()):
+            try:
+                w.set_video_viewers(n)
+            except Exception:                              # noqa: BLE001 — 한 채널 때문에 전체가 멈추지 않게
+                pass
 
     def idle_seconds(self) -> float:
         """화면이 하나도 붙어 있지 않은 시간(초). 붙은 적이 없으면 0."""
@@ -869,6 +896,7 @@ class MonitorEngine:
             "latest_incident": latest,
             "incidents": recent,
             "clients": self.clients,
+            "video_viewers": self.video_viewers,
             "web": {
                 "url": self.web_url(),
                 "qr": "/qr.png",
