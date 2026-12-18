@@ -23,6 +23,12 @@ VERSION = re.search(r'VERSION = "([^"]+)"',
 IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform.startswith("win")
 
+# v1.2.2 — 앱 아이콘(tools/make_icons.py가 만든다). 없으면 예전처럼 아이콘 없이 빌드한다.
+ICON_ICO = ROOT / "packaging" / "icons" / "SDI_Monitor.ico"
+ICON_ICNS = ROOT / "packaging" / "icons" / "SDI_Monitor.icns"
+APP_ICON = str(ICON_ICO) if IS_WIN and ICON_ICO.exists() else (
+    str(ICON_ICNS) if IS_MAC and ICON_ICNS.exists() else None)
+
 datas = [
     (str(ROOT / "static"), "static"),
     (str(ROOT / "samples"), "samples"),
@@ -95,7 +101,7 @@ exe = EXE(  # noqa: F821
     console=True,          # 실행하면 주소·QR 안내가 창에 보이고 Ctrl+C로 끝낸다
     disable_windowed_traceback=False,
     version=str(ROOT / "packaging" / "windows" / "version_info.txt") if IS_WIN else None,
-    icon=None,
+    icon=APP_ICON,
 )
 
 coll = COLLECT(  # noqa: F821
@@ -111,7 +117,7 @@ if IS_MAC:
     app = BUNDLE(  # noqa: F821
         coll,
         name="SDI Monitor.app",
-        icon=None,
+        icon=APP_ICON,
         bundle_identifier="kr.ubc.sdi-monitor",
         version=VERSION,
         info_plist={

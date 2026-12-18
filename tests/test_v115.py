@@ -183,7 +183,7 @@ def test_ip_sources_still_supported():
 
 
 def test_version_is_1_1_6():
-    assert cfgmod.VERSION == "1.2.1"
+    assert cfgmod.VERSION == "1.2.2"
 
 
 def test_config_default_settings_include_display():

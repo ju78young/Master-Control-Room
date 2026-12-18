@@ -36,6 +36,24 @@ from urllib.parse import urljoin
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
+# v1.2.2 — 저장 폴더의 클립 개수는 5초 캐시한다. 설정 화면을 열 때마다 폴더 전체를
+#   glob으로 훑으면 하루 종일 돌린 뒤(클립 수천 개) 설정 화면 열기가 수십~수백 ms 늘어난다.
+_CLIPS_CACHE: dict = {"key": "", "at": 0.0, "n": 0}
+
+
+def _count_clips() -> int:
+    """지금 저장 폴더의 .mp4 개수 — 5초 캐시(폴더를 바꾸면 바로 새로 센다)."""
+    folder = str(STORAGE.clips)
+    now = time.time()
+    if _CLIPS_CACHE["key"] == folder and now - _CLIPS_CACHE["at"] < 5.0:
+        return int(_CLIPS_CACHE["n"])
+    try:
+        n = sum(1 for e in os.scandir(STORAGE.clips) if e.name.endswith(".mp4"))
+    except OSError:
+        n = 0
+    _CLIPS_CACHE.update({"key": folder, "at": now, "n": n})
+    return n
+
 # 업데이트 뒤 브라우저/pywebview가 옛 화면 파일을 재사용하면 새 HTML과 옛 JS가
 # 어긋나 메뉴·업데이트 버튼 핸들러가 죽을 수 있다. 화면 파일은 저장하지 않게 하고,
 # index가 가리키는 JS/CSS 주소에는 현재 버전을 붙여 버전이 바뀔 때 새로 받게 한다.
@@ -183,10 +201,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         except OSError:
             info["free_bytes"] = 0
             info["free_text"] = "-"
-        try:
-            info["clips_count"] = len(list(STORAGE.clips.glob("*.mp4")))
-        except OSError:
-            info["clips_count"] = 0
+        info["clips_count"] = _count_clips()
         return info
 
     # ---------- 화면 ----------

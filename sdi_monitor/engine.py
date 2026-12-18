@@ -1252,7 +1252,12 @@ class MonitorEngine:
 
     # ---------------- 저장 ----------------
     def _save_incidents(self, day: str | None = None) -> None:
-        """이력을 날짜 파일에 저장한다. day를 주면 그 날짜 파일에 쓴다."""
+        """이력을 날짜 파일에 저장한다. day를 주면 그 날짜 파일에 쓴다.
+
+        v1.2.2 — 락은 '데이터 복사·정규화'까지만 잡고, JSON 변환·파일 쓰기는 밖에서 한다.
+        하루 종일 돌려 장애가 수백 건이 되면 한 번에 13ms씩 락을 잡고 있었는데,
+        그동안 /api/state·/ws/state(1.5ms)가 줄을 섰다.
+        """
         target = day or self._today
         with self._lock:
             raw_incidents = list(self.incidents) if isinstance(self.incidents, list) else []
@@ -1261,9 +1266,10 @@ class MonitorEngine:
                      if not k.startswith("_")}
                     for index, i in enumerate(raw_incidents) if isinstance(i, dict)]
         try:
+            text = json.dumps(data, ensure_ascii=False, indent=2)
             path = STORAGE.incidents / f"{target}.json"
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.write_text(text, encoding="utf-8")
             tmp.replace(path)          # 읽는 쪽에서 반쯤 쓰인 JSON을 보지 않도록
         except Exception:
             pass

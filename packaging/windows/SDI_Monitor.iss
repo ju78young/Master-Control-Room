@@ -4,7 +4,7 @@
 
 #define MyAppName "SDI 주조정실 출력 감시"
 #define MyAppShort "SDI Monitor"
-#define MyAppVersion "1.2.1"
+#define MyAppVersion "1.2.2"
 #define MyAppExe "SDI_Monitor.exe"
 #define MyAppPublisher "울산방송 기술국"
 
@@ -29,6 +29,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 UninstallDisplayIcon={app}\{#MyAppExe}
+; v1.2.2 — 설치 마법사·시작 메뉴·바탕화면 바로가기에 앱 아이콘을 쓴다.
+SetupIconFile=..\..\packaging\icons\SDI_Monitor.ico
 PrivilegesRequired=admin
 
 [Languages]
@@ -41,7 +43,7 @@ Name: "desktopicon"; Description: "바탕화면 바로가기 만들기"; GroupDe
 Source: "..\..\dist\SDI_Monitor\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; IconFilename: "{app}\{#MyAppExe}"; IconIndex: 0
 Name: "{group}\{#MyAppName} 제거"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: desktopicon
 

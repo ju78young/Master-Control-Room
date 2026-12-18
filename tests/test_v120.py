@@ -86,7 +86,7 @@ def _pump(w: chmod.ChannelWorker, seconds: float, fps: float = 15.0) -> None:
 
 # ------------------------------------------------------------------ 1) 버전·문서
 def test_version_bumped():
-    assert VERSION == "1.2.1"
+    assert VERSION == "1.2.2"
 
 
 def test_release_notes_exist():
@@ -104,7 +104,7 @@ def test_readme_mentions_version_and_new_features():
 def test_index_has_quality_toggle_button():
     assert 'id="btn-quality"' in INDEX_HTML
     assert ">고화질</button>" in INDEX_HTML
-    assert ">v1.2.1</span>" in INDEX_HTML
+    assert ">v1.2.2</span>" in INDEX_HTML
 
 
 # ------------------------------------------------------------------ 2) 판정 프로파일 320×180·2fps
@@ -235,12 +235,22 @@ def test_ring_keeps_20s_clip_frames_in_light_mode(store):
         w.stop()
 
 
-# ------------------------------------------------------------------ 4) 계통도 30fps 제한 (화면 코드)
+# ------------------------------------------------------------------ 4) 계통도 복사 제한 (v1.2.0 → v1.2.2 적응형)
 def test_diagram_copy_limited_to_30fps():
+    """v1.2.2 — 33ms은 '가장 빠른' 간격이고, 실제 간격은 한 바퀴 비용으로 정한다.
+
+    1080p 8채널처럼 복사가 무거우면 간격을 늘리고(메인 스레드 점유율 50% 이하),
+    채널을 절반씩 나눠 돌려 한 번에 50ms를 넘기지 않는다 — 버튼 클릭이 밀리지 않게.
+    """
     assert "const DGV_MIN_MS = 33;" in APP_JS
-    assert "if (DGV.last && (t - DGV.last) < DGV_MIN_MS)" in APP_JS
+    assert "DGV.gap = Math.max(DGV_MIN_MS" in APP_JS
     assert "DGV.last = t;" in APP_JS
     assert "requestAnimationFrame(dgVideoDraw)" in APP_JS
+    assert "const DGV_BUDGET_MS = 45;" in APP_JS
+    assert "if (S.view !== 'diagram' || document.hidden)" in APP_JS
+    assert "DGV.split *= 2" in APP_JS          # 무거우면 채널을 나눠 그린다
+    assert "chans[(DGV.cursor + k) % n]" in APP_JS   # 라운드로빈
+    assert "dgFitCanvas(cv);" in APP_JS         # 그리기 판을 네모칸 크기에 맞춘다
 
 
 def test_diagram_loop_still_runs_and_stops():

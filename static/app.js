@@ -488,10 +488,23 @@ function primaryIssue(ch) {
   return (ch.issues || []).slice().sort((a, b) => rank(a.grade) - rank(b.grade))[0] || null;
 }
 function causeFor(ch) {
-  const inc = incidentList()
-    .map(incidentView)
-    .find(i => i.ch === ch && i.status === '진행');
-  return inc && inc.verdict.cause !== '판정 정보 없음' ? inc.verdict.cause : '';
+  // v1.2.2 — 채널마다 이력 전체를 다시 해석하지 않는다(장애가 많을 때 O(채널×이력)).
+  //   스냅샷이 바뀔 때 한 번만 '진행 중 장애' 표를 만들어 쓴다.
+  const map = openCauseMap();
+  const cause = map.get(ch) || '';
+  return cause && cause !== '판정 정보 없음' ? cause : '';
+}
+let _causeCache = { src: null, map: new Map() };
+function openCauseMap() {
+  const list = incidentList();
+  if (_causeCache.src === list) return _causeCache.map;
+  const map = new Map();
+  for (const raw of list) {
+    const i = incidentView(raw);
+    if (i.status === '진행' && !map.has(i.ch)) map.set(i.ch, i.verdict.cause);
+  }
+  _causeCache = { src: list, map };
+  return map;
 }
 
 function render() {
@@ -632,7 +645,12 @@ function renderCell(ch) {
 
   $('.i-node', el).textContent = ch.node;
   $('.i-sub', el).textContent = ch.sub;
-  $('.i-chips', el).innerHTML = ch.watch.map(w => `<span>${w}</span>`).join('');
+  // v1.2.2 — 감시 항목 칩은 바뀌었을 때만 다시 그린다(1초마다 innerHTML 재생성 → 레이아웃 손실).
+  const chipsEl = $('.i-chips', el);
+  if (chipsEl) {
+    const chipsTx = (ch.watch || []).map(w => `<span>${w}</span>`).join('');
+    if (chipsEl._tx !== chipsTx) { chipsEl._tx = chipsTx; chipsEl.innerHTML = chipsTx; }
+  }
 
   const a = (ch.metrics || {}).audio || {};
   const fill = $$('.vu-fill', el);
@@ -1465,37 +1483,85 @@ function dgUp() {
    브라우저가 GPU에 올려 둔 영상 프레임을 캔버스로 복사하는 것이라 CPU 부하는
    작다. v1.2.0 — 화면 주사율(60fps)마다 8채널을 복사하면 GPU·메모리 대역폭을
    두 배로 쓰게 되어, 방송 프레임에 맞춰 **33ms(30fps) 간격으로만** 복사한다. */
-const DGV = { raf: 0, drew: 0, cv: {}, last: 0 };
-const DGV_MIN_MS = 33;                                   // v1.2.0 — 30fps 제한
+const DGV = { raf: 0, drew: 0, cv: {}, ctx: {}, last: 0, gap: 33, cost: 0,
+              split: 1, cursor: 0, calm: 0 };
+const DGV_MIN_MS = 33;                                   // v1.2.0 — 30fps 상한(가장 빠른 경우)
+// v1.2.2 — 화면이 버벅이던 진짜 원인: 복사 한 바퀴(8채널)에 640×360 원본은 30ms,
+//   1080p 원본은 60~100ms가 걸리는데 33ms 고정 간격으로 돌려 메인 스레드가 쉬지
+//   못했다(점유율 90~300%). 그동안 누른 버튼·탭 전환은 줄을 서서 0.5~1초씩 늦었다.
+//   이제 ① 한 바퀴에 걸린 시간의 2배를 다음 간격으로 잡아 점유율을 50% 아래로 두고,
+//   ② 한 바퀴가 45ms를 넘으면 채널을 절반씩 나눠 돌며(라운드로빈) 한 번에 50ms를
+//   넘기지 않게 한다. 빠른 PC에서는 예전처럼 33ms(30fps)로 돌아간다.
+const DGV_BUDGET_MS = 45;                                // 한 번에 메인 스레드를 잡는 상한
+const DGV_MAX_MS = 1000;                                 // 아무리 무거워도 이보다 자주는 돌린다
 function dgNodeCanvas(ch) {
   const el = nodes[ch];
   const cv = el ? el.querySelector('canvas.node-canvas') : null;
   if (cv) DGV.cv[ch] = cv;
   return cv || null;
 }
+/* 노드 캔버스의 실제 크기에 맞춰 그리기 판(백킹 스토어)을 맞춘다.
+   기본 배치의 네모칸은 폭 250px 안팎인데 640×360에 복사하면 4배 픽셀을 버린다.
+   화면에 보이는 크기만큼만 복사하면 drawImage 비용이 그만큼 줄어든다. */
+function dgFitCanvas(cv) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(160, Math.min(640, Math.round((cv.clientWidth || 320) * dpr)));
+  const h = Math.max(90, Math.round(w * 9 / 16));
+  if (cv.width !== w || cv.height !== h) {
+    cv.width = w;
+    cv.height = h;
+  }
+  return cv;
+}
 function dgVideoDraw(now) {
   DGV.raf = 0;
-  if (S.view !== 'diagram') { DGV.drew = 0; DGV.last = 0; return; }   // 계통도를 보고 있지 않으면 그리지 않는다
+  // 계통도를 보고 있지 않거나 창이 가려져 있으면 그리지 않는다(낭비·발열 방지)
+  if (S.view !== 'diagram' || document.hidden) { DGV.drew = 0; DGV.last = 0; return; }
   const t = (typeof now === 'number') ? now : performance.now();
-  if (DGV.last && (t - DGV.last) < DGV_MIN_MS) {                   // 30fps — 다음 화면 주사에 미룬다
+  if (DGV.last && (t - DGV.last) < DGV.gap) {                      // 다음 화면 주사에 미룬다
     DGV.raf = requestAnimationFrame(dgVideoDraw);
     return;
   }
   DGV.last = t;
-  let drew = 0;
+  // 그릴 수 있는 채널만 모은다(화면 밖·크기 0인 네모칸은 건너뛴다)
+  const chans = [];
   for (const key of Object.keys(nodes)) {
     const ch = Number(key);
     if (!hvDrawing(ch)) continue;
-    const v = HV.el[ch];
     const cv = DGV.cv[ch] || dgNodeCanvas(ch);
-    if (!v || !cv) continue;
+    if (!cv || !cv.clientWidth) continue;
+    chans.push(ch);
+  }
+  const n = chans.length;
+  // 무거운 PC에서는 한 번에 절반(1/2·1/4)씩만 복사해 한 번에 잡는 시간을 줄인다.
+  const perPass = n ? Math.max(1, Math.ceil(n / Math.max(1, DGV.split))) : 0;
+  let drew = 0;
+  for (let k = 0; k < perPass; k++) {
+    const ch = chans[(DGV.cursor + k) % n];
     try {
-      const ctx = cv.getContext('2d');
+      const v = HV.el[ch];
+      const cv = DGV.cv[ch] || dgNodeCanvas(ch);
+      if (!v || !cv) continue;
+      const ctx = DGV.ctx[ch] || (DGV.ctx[ch] = cv.getContext('2d'));
+      dgFitCanvas(cv);
       ctx.drawImage(v, 0, 0, cv.width, cv.height);
       drew++;
     } catch (e) { /* 한 프레임을 놓쳐도 다음 프레임에 다시 그린다 */ }
   }
+  if (n) DGV.cursor = (DGV.cursor + perPass) % n;
   DGV.drew = drew;
+  DGV.cost = Math.max(0.1, Math.round((performance.now() - t) * 10) / 10);
+  // 한 번에 잡는 시간이 상한을 넘으면 나눠 돌리고, 여유가 이어지면 다시 합친다.
+  if (DGV.cost > DGV_BUDGET_MS && DGV.split < 4) {
+    DGV.split *= 2;
+    DGV.calm = 0;
+  } else if (DGV.cost < DGV_BUDGET_MS * 0.45 && DGV.split > 1) {
+    if (++DGV.calm >= 6) { DGV.split = Math.max(1, DGV.split / 2); DGV.calm = 0; }
+  } else {
+    DGV.calm = 0;
+  }
+  // 다음 간격 — 점유율이 50%를 넘지 않게 한다(그래야 누른 버튼이 바로 처리된다).
+  DGV.gap = Math.max(DGV_MIN_MS, Math.min(DGV_MAX_MS, Math.round(DGV.cost * 2)));
   DGV.raf = requestAnimationFrame(dgVideoDraw);
 }
 function dgVideoKick() {
@@ -1508,13 +1574,20 @@ function dgVideoStop() {
   DGV.raf = 0;
   DGV.drew = 0;
   DGV.last = 0;
+  DGV.gap = DGV_MIN_MS;          // 다시 열었을 때는 가벼운 상태로 시작한다(v1.2.2)
+  DGV.cost = 0;
+  // DGV.split은 그대로 둔다 — 이 PC의 속도를 이미 배웠으므로 다시 열 때 첫 프레임부터 나눠 그린다.
+  DGV.cursor = 0;
+  DGV.calm = 0;
 }
 
 function drawFrame(ch, bmp) {
   // <video>가 **실제로 그리고 있는** 채널만 건너뛴다(CPU·GPU 이중 작업 방지).
-  // 재생이 멈췄거나 실패한 채널은 그대로 그려서 화면이 스틸로 굳지 않게 한다.
   if (hvDrawing(ch)) return;
   for (const cv of canvases[ch] || []) {
+    // v1.2.2 — 지금 보이지 않는 화면(멀티뷰어 ↔ 계통도)의 캔버스에는 그리지 않는다.
+    //   전에는 멀티뷰어에서도 숨은 계통도 노드 캔버스까지 매 프레임 덮어썼다(8채널 × 15fps).
+    if (!cv || cv.offsetParent === null) continue;
     const ctx = cv.getContext('2d');
     ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
   }
@@ -2299,7 +2372,7 @@ window.__sdiQuality = () => ({ mode: QL.mode, saver: qlSaver(),
                                drawing: Object.keys(HV.on).filter(k => hvDrawing(+k)).length });
 /* 계통도 노드 캔버스가 <video>를 그리고 있는지 (v1.1.18 / v1.2.0은 30fps 제한) */
 window.__sdiDiagramVideo = () => ({ raf: DGV.raf, drew: DGV.drew, last: DGV.last,
-                                    minMs: DGV_MIN_MS,
+                                    minMs: DGV_MIN_MS, gap: DGV.gap, cost: DGV.cost,
                                     nodes: Object.keys(nodes).map(Number) });
 
 /* ---------------- 보기 전환 ---------------- */
@@ -2554,12 +2627,17 @@ function renderHistory() {
   const scrollTop = body ? body.scrollTop : 0;
   const incs = incidentList();
   if (!incs.length) {
-    p.innerHTML = '<h4>장애 이력</h4><p class="note">오늘 기록된 장애가 없습니다.</p>';
+    if (p.dataset.sig !== 'empty') { p.dataset.sig = 'empty'; p.innerHTML = '<h4>장애 이력</h4><p class="note">오늘 기록된 장애가 없습니다.</p>'; }
     if (body) body.scrollTop = scrollTop;
     return;
   }
   // 제목의 약속대로 최근 30건만 DOM으로 만든다. 전체가 수천 건이어도 화면이 얼지 않는다.
   const shown = incs.slice(0, 30);
+  // v1.2.2 — 내용이 그대로면 다시 그리지 않는다(1초 주기 갱신에 innerHTML 재생성 낭비).
+  const sig = incs.length + '|' + shown.map(i => (i && (i.id || '')) + ':'
+    + (i && i.status) + ':' + (i && i.duration_sec) + ':' + (i && i.verdict && i.verdict.cause)).join(',');
+  if (p.dataset.sig === sig) return;
+  p.dataset.sig = sig;
   const countText = incs.length > shown.length
     ? `오늘 · 전체 ${incs.length}건 중 최근 ${shown.length}건`
     : `오늘 · 최근 ${shown.length}건`;
