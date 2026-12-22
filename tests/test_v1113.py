@@ -19,8 +19,8 @@ def _read(name: str) -> str:
 
 
 def test_version_1113():
-    assert VERSION == "1.2.2"
-    assert ">v1.2.2</span>" in _read("index.html")
+    assert VERSION == "1.2.3"
+    assert ">v1.2.3</span>" in _read("index.html")
 
 
 def test_script_loads_after_all_critical_elements():
