@@ -9,8 +9,10 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import os
 import queue
 import re
+import tempfile
 import threading
 import time
 from datetime import datetime, timedelta
@@ -217,6 +219,13 @@ class MonitorEngine:
         self.open_incidents: dict[int, dict] = {}
         self._last_notified: dict[tuple[int, str], float] = {}
         self._lock = threading.RLock()
+        # v1.2.3 — 이력 저장 전용 락과 스냅샷 번호. JSON 변환·파일 쓰기는 짧게,
+        #   늦게 도착한 옛 스냅샷이 새 스냅샷을 덮어쓰지 못하게 번호로 막는다.
+        self._save_lock = threading.Lock()
+        self._save_seq = 0
+        self._save_written: dict[Path, int] = {}
+        # v1.2.3 — 서버의 클립 개수 캐시를 비우는 콜백(create_app이 연결한다).
+        self.on_clips_changed = None
         self._stop = threading.Event()
         self._loop_thread: threading.Thread | None = None
         self._timers: list[threading.Timer] = []
@@ -649,6 +658,7 @@ class MonitorEngine:
         if clip_path:
             inc["clip"] = clip_rel
             inc["clip_seconds"] = round(pre + post, 1)
+            self._clips_changed()
         graph_rel = f"graphs/{inc_id}.png"
         gp = loudness_graph(w.audio_history(t0 - 10), STORAGE.runtime / graph_rel,
                             f"{inc['badge']} {inc['title']} — {inc['label']}",
@@ -1254,25 +1264,54 @@ class MonitorEngine:
     def _save_incidents(self, day: str | None = None) -> None:
         """이력을 날짜 파일에 저장한다. day를 주면 그 날짜 파일에 쓴다.
 
-        v1.2.2 — 락은 '데이터 복사·정규화'까지만 잡고, JSON 변환·파일 쓰기는 밖에서 한다.
-        하루 종일 돌려 장애가 수백 건이 되면 한 번에 13ms씩 락을 잡고 있었는데,
-        그동안 /api/state·/ws/state(1.5ms)가 줄을 섰다.
+        v1.2.2 — 락은 '데이터 복사·정규화'까지만 잡고 JSON 변환·파일 쓰기는 밖에서 한다.
+        v1.2.3 — 저장 전용 락으로 파일 쓰기를 직렬화하고, 스냅샷 번호가 더 새로운
+        저장이 이미 끝났으면 늦게 도착한 옛 스냅샷을 건너뛴다. 임시 파일은 저장마다
+        고유 이름을 쓰고, 교체가 실패하면 재시도한 뒤 실패를 기록한다.
         """
         target = day or self._today
+        path = STORAGE.incidents / f"{target}.json"
         with self._lock:
             raw_incidents = list(self.incidents) if isinstance(self.incidents, list) else []
             # 저장할 때도 기본값을 채워, 깨진 옛 기록이 다음 실행에서 다시 문제를 만들지 않게 한다.
             data = [{k: v for k, v in _normalize_incident(i, index).items()
                      if not k.startswith("_")}
                     for index, i in enumerate(raw_incidents) if isinstance(i, dict)]
-        try:
-            text = json.dumps(data, ensure_ascii=False, indent=2)
-            path = STORAGE.incidents / f"{target}.json"
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            tmp.replace(path)          # 읽는 쪽에서 반쯤 쓰인 JSON을 보지 않도록
-        except Exception:
-            pass
+            self._save_seq += 1
+            seq = self._save_seq
+        with self._save_lock:
+            if seq <= self._save_written.get(path, 0):
+                return
+            try:
+                text = json.dumps(data, ensure_ascii=False, indent=2)
+            except Exception as exc:
+                self._log({"event": "incidents_save_error", "date": target,
+                           "error": f"json: {str(exc)[:200]}", "attempts": 0})
+                return
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                tmp_name: str | None = None
+                try:
+                    fd, tmp_name = tempfile.mkstemp(prefix=f".{target}.", suffix=".tmp",
+                                                    dir=str(path.parent))
+                    with os.fdopen(fd, "w", encoding="utf-8") as f:
+                        f.write(text)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_name, path)   # 읽는 쪽에서 반쯤 쓰인 JSON을 보지 않도록
+                    self._save_written[path] = seq
+                    return
+                except Exception as exc:
+                    last_exc = exc
+                    if tmp_name:
+                        try:
+                            os.unlink(tmp_name)
+                        except Exception:
+                            pass
+                    if attempt < 2:
+                        time.sleep(0.05 * (attempt + 1))
+            self._log({"event": "incidents_save_error", "date": target,
+                       "error": str(last_exc)[:200], "attempts": 3})
 
     def _load_today(self) -> None:
         path = STORAGE.incidents / f"{self._today}.json"
@@ -1309,9 +1348,19 @@ class MonitorEngine:
         except Exception:
             pass
 
+    def _clips_changed(self) -> None:
+        """클립 개수가 바뀌었음을 서버에 알린다(콜백이 없어도 감시는 그대로)."""
+        cb = getattr(self, "on_clips_changed", None)
+        if cb is not None:
+            try:
+                cb()
+            except Exception:                              # noqa: BLE001 — 캐시 무효화 실패가 저장을 막지 않게
+                pass
+
     def _cleanup(self) -> None:
         days = int(self.config.settings.get("retention_days", 30))
         cutoff = time.time() - days * 86400
+        deleted_clips = False
         # v1.1.4 — 폴더당 한 번에 최대 2000개까지만 훑는다. 파일이 수천 개 쌓여도
         # 시작·자정 정리가 느려지지 않게 하고, 나머지는 다음 정리 때 본다.
         for folder in (STORAGE.clips, STORAGE.snapshots, STORAGE.graphs,
@@ -1322,5 +1371,9 @@ class MonitorEngine:
                         break
                     if p.is_file() and p.stat().st_mtime < cutoff:
                         p.unlink()
+                        if folder == STORAGE.clips:
+                            deleted_clips = True
             except Exception:
                 pass
+        if deleted_clips:
+            self._clips_changed()

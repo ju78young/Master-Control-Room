@@ -38,19 +38,31 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # v1.2.2 — 저장 폴더의 클립 개수는 5초 캐시한다. 설정 화면을 열 때마다 폴더 전체를
 #   glob으로 훑으면 하루 종일 돌린 뒤(클립 수천 개) 설정 화면 열기가 수십~수백 ms 늘어난다.
-_CLIPS_CACHE: dict = {"key": "", "at": 0.0, "n": 0}
+# v1.2.3 — 시간은 시계 조정에 영향받지 않는 monotonic, 오류는 0으로 캐시하지 않는다.
+#   클립 생성·삭제·저장 폴더 변경 때는 _invalidate_clips_cache()로 바로 무효화한다.
+_CLIPS_CACHE: dict = {"key": "", "at": 0.0, "n": None}
+
+
+def _invalidate_clips_cache() -> None:
+    """다음 조회는 클립 폴더를 다시 세게 한다(생성·삭제·폴더 변경 뒤)."""
+    _CLIPS_CACHE.update({"key": "", "at": 0.0, "n": None})
 
 
 def _count_clips() -> int:
     """지금 저장 폴더의 .mp4 개수 — 5초 캐시(폴더를 바꾸면 바로 새로 센다)."""
     folder = str(STORAGE.clips)
-    now = time.time()
-    if _CLIPS_CACHE["key"] == folder and now - _CLIPS_CACHE["at"] < 5.0:
+    now = time.monotonic()
+    cached = (_CLIPS_CACHE.get("key") == folder and _CLIPS_CACHE.get("n") is not None
+              and _CLIPS_CACHE.get("at") and now - float(_CLIPS_CACHE["at"]) < 5.0)
+    if cached:
         return int(_CLIPS_CACHE["n"])
     try:
         n = sum(1 for e in os.scandir(STORAGE.clips) if e.name.endswith(".mp4"))
     except OSError:
-        n = 0
+        # 오류를 실제 0으로 캐시하지 않는다 — 같은 폴더의 마지막 정상 값이 있으면 그대로 보여 준다.
+        if _CLIPS_CACHE.get("key") == folder and _CLIPS_CACHE.get("n") is not None:
+            return int(_CLIPS_CACHE["n"])
+        return 0
     _CLIPS_CACHE.update({"key": folder, "at": now, "n": n})
     return n
 
@@ -136,6 +148,8 @@ def _restart_after_update(engine, delay: float = 1.5, server=None, shutdown_func
 def create_app(config: Optional[Config] = None) -> FastAPI:
     config = config or Config()
     engine = MonitorEngine(config)
+    # v1.2.3 — 클립이 만들어지거나 정리될 때 서버의 5초 개수 캐시를 바로 비운다.
+    engine.on_clips_changed = _invalidate_clips_cache
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -823,6 +837,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             res = set_data_dir(path)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+        _invalidate_clips_cache()          # v1.2.3 — 새 폴더의 클립 개수를 바로 센다
         config.on_storage_changed()
         engine._event_log = STORAGE.logs / "events.jsonl"
         updates.dir = STORAGE.updates
