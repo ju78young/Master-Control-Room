@@ -29,8 +29,8 @@ README = (BASE_DIR / "README.md").read_text(encoding="utf-8")
 
 # ---------------------------------------------------------------- 0) 버전·릴리즈 노트
 def test_version_bumped():
-    assert VERSION == "1.2.2"
-    assert ">v1.2.2</span>" in INDEX_HTML
+    assert VERSION == "1.2.3"
+    assert ">v1.2.3</span>" in INDEX_HTML
 
 
 def test_release_notes_exist():
@@ -42,9 +42,9 @@ def test_release_notes_exist():
 def test_readme_mentions_speed_and_icon():
     assert "v1.2.2" in README
     assert "반응속도" in README and "앱 아이콘" in README
-    for name in ("SDI_Monitor-Setup-v1.2.2.exe",
-                 "SDI_Monitor-v1.2.2-windows-portable.zip",
-                 "SDI_Monitor-v1.2.2-macos-arm64.dmg"):
+    for name in ("SDI_Monitor-Setup-v1.2.3.exe",
+                 "SDI_Monitor-v1.2.3-windows-portable.zip",
+                 "SDI_Monitor-v1.2.3-macos-arm64.dmg"):
         assert name in README, name
 
 
@@ -73,13 +73,13 @@ def test_icons_wired_into_app_and_packaging():
 def test_diagram_loop_adapts_to_cost():
     """간격은 '한 바퀴 비용 × 2' — 점유율 50% 이하, 최소 33ms(30fps 상한 유지)."""
     assert "DGV.cost = Math.max(0.1" in APP_JS
-    assert "DGV.gap = Math.max(DGV_MIN_MS, Math.min(DGV_MAX_MS, Math.round(DGV.cost * 2)))" in APP_JS
+    assert "DGV.gap = Math.max(DGV_MIN_MS, Math.min(DGV_MAX_MS, Math.round(DGV.ema * 2)))" in APP_JS
     assert "const DGV_MAX_MS = 1000;" in APP_JS
 
 
 def test_diagram_loop_splits_when_expensive():
     assert "const DGV_BUDGET_MS = 45;" in APP_JS
-    assert "if (DGV.cost > DGV_BUDGET_MS && DGV.split < 4)" in APP_JS
+    assert "if (fullCost > DGV_BUDGET_MS && DGV.split < 4)" in APP_JS
     assert "const perPass = n ? Math.max(1, Math.ceil(n / Math.max(1, DGV.split))) : 0;" in APP_JS
     assert "if (n) DGV.cursor = (DGV.cursor + perPass) % n;" in APP_JS
 

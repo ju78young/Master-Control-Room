@@ -380,7 +380,9 @@ function buildCells(chs) {
       </div>`;
     (toStrip ? strip : grid).appendChild(el);
     cells[ch.ch] = el;
-    canvases[ch.ch] = [el.querySelector('canvas')];
+    const tileCv = el.querySelector('canvas');
+    canvases[ch.ch] = [tileCv];
+    dgWatchCanvas(tileCv);
     // v1.1.17 — 타일의 <video>(GPU 직접 재생) 이벤트를 물려 둔다
     const hvEl = el.querySelector('video.hv');
     if (hvEl) hvWatchPlaying(ch.ch, hvEl);
@@ -448,11 +450,21 @@ function buildNodes(chs) {
     el.dataset.ch = ch.ch;
     el.innerHTML = nodeInner();
     nodes[ch.ch] = el;
-    (canvases[ch.ch] = canvases[ch.ch] || []).push(el.querySelector('canvas'));
+    // v1.2.3 — innerHTML을 다시 쓰면 캔버스가 새 DOM으로 교체된다. 옛 캔버스·컨텍스트 캐시를 버린다.
+    delete DGV.cv[ch.ch];
+    delete DGV.ctx[ch.ch];
+    const nodeCv = el.querySelector('canvas');
+    (canvases[ch.ch] = canvases[ch.ch] || []).push(nodeCv);
+    dgWatchCanvas(nodeCv);
     if (!el._wired) { el._wired = true; wireNode(el, ch.ch); }
   }
   for (const key of Object.keys(nodes)) {
-    if (!keep.has(Number(key))) { nodes[key].remove(); delete nodes[key]; }
+    if (!keep.has(Number(key))) {
+      nodes[key].remove();
+      delete nodes[key];
+      delete DGV.cv[key];
+      delete DGV.ctx[key];
+    }
   }
   const aux = $('#lane-aux');
   if (aux) aux.hidden = chs.length <= BASE_COUNT;   // 보조 소스가 있을 때만 입력 띠 배경
@@ -467,6 +479,8 @@ function ensureBoards(chs) {
   chanSig = sig;
   for (const k of Object.keys(canvases)) delete canvases[k];
   for (const k of Object.keys(DGV.cv)) delete DGV.cv[k];
+  for (const k of Object.keys(DGV.ctx)) delete DGV.ctx[k];
+  dgVisReset();
   buildCells(chs);
   buildNodes(chs);
   drawLinks._sig = '';
@@ -1483,8 +1497,8 @@ function dgUp() {
    브라우저가 GPU에 올려 둔 영상 프레임을 캔버스로 복사하는 것이라 CPU 부하는
    작다. v1.2.0 — 화면 주사율(60fps)마다 8채널을 복사하면 GPU·메모리 대역폭을
    두 배로 쓰게 되어, 방송 프레임에 맞춰 **33ms(30fps) 간격으로만** 복사한다. */
-const DGV = { raf: 0, drew: 0, cv: {}, ctx: {}, last: 0, gap: 33, cost: 0,
-              split: 1, cursor: 0, calm: 0 };
+const DGV = { raf: 0, drew: 0, cv: {}, ctx: {}, last: 0, gap: 33, cost: 0, ema: 0,
+              split: 1, cursor: 0, calm: 0, hold: 0 };
 const DGV_MIN_MS = 33;                                   // v1.2.0 — 30fps 상한(가장 빠른 경우)
 // v1.2.2 — 화면이 버벅이던 진짜 원인: 복사 한 바퀴(8채널)에 640×360 원본은 30ms,
 //   1080p 원본은 60~100ms가 걸리는데 33ms 고정 간격으로 돌려 메인 스레드가 쉬지
@@ -1492,13 +1506,67 @@ const DGV_MIN_MS = 33;                                   // v1.2.0 — 30fps 상
 //   이제 ① 한 바퀴에 걸린 시간의 2배를 다음 간격으로 잡아 점유율을 50% 아래로 두고,
 //   ② 한 바퀴가 45ms를 넘으면 채널을 절반씩 나눠 돌며(라운드로빈) 한 번에 50ms를
 //   넘기지 않게 한다. 빠른 PC에서는 예전처럼 33ms(30fps)로 돌아간다.
+// v1.2.3 — 순간 비용 튐으로 분할/통합이 진동하지 않게 이동평균(EMA)·히스테리시스·쿨다운을 둔다.
 const DGV_BUDGET_MS = 45;                                // 한 번에 메인 스레드를 잡는 상한
+const DGV_SPLIT_OFF_MS = 30;                             // 분할 해제 기준(한 바퀴 추정 비용) — 진입(45)과 분리
+const DGV_COOLDOWN_PASSES = 8;                           // 분할/통합 뒤 최소 유지 횟수
+const DGV_EMA_ALPHA = 0.25;                              // 비용 이동평균 가중치
 const DGV_MAX_MS = 1000;                                 // 아무리 무거워도 이보다 자주는 돌린다
+/* v1.2.3 — 화면 밖 캔버스는 그리지 않는다(스크롤로 뷰포트 밖·숨은 화면).
+   IntersectionObserver가 있으면 관찰 결과를 캐시하고, 없으면 사각형으로 가볍게 확인한다. */
+let dgVisObserver = null;
+let dgVisMap = new WeakMap();
+function dgWatchCanvas(cv) {
+  if (!cv || typeof IntersectionObserver === 'undefined') return;
+  if (dgVisMap.has(cv)) return;
+  if (!dgVisObserver) {
+    dgVisObserver = new IntersectionObserver(entries => {
+      for (const e of entries) dgVisMap.set(e.target, !!e.isIntersecting);
+    });
+  }
+  dgVisMap.set(cv, true);                                // 첫 관찰 결과 전에는 그린다(깜빡임 방지)
+  try { dgVisObserver.observe(cv); } catch (e) { }
+}
+function dgVisReset() {
+  if (dgVisObserver) { try { dgVisObserver.disconnect(); } catch (e) { } }
+  dgVisObserver = null;
+  dgVisMap = new WeakMap();
+}
+function dgCanvasVisible(cv) {
+  if (!cv) return false;
+  if (typeof IntersectionObserver !== 'undefined') {
+    if (!dgVisMap.has(cv)) dgWatchCanvas(cv);
+    return dgVisMap.has(cv) ? dgVisMap.get(cv) : true;
+  }
+  if (typeof cv.getBoundingClientRect !== 'function') return true;
+  const r = cv.getBoundingClientRect();
+  if (!r || (!r.width && !r.height)) return true;       // 측정 불가·숨김은 기존 offsetParent 검사에 맡긴다
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (!vw || !vh) return true;
+  return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+}
+function dgHasVisibleCanvas(ch) {
+  for (const cv of canvases[ch] || []) {
+    if (cv && cv.offsetParent !== null && dgCanvasVisible(cv)) return true;
+  }
+  return false;
+}
 function dgNodeCanvas(ch) {
   const el = nodes[ch];
   const cv = el ? el.querySelector('canvas.node-canvas') : null;
-  if (cv) DGV.cv[ch] = cv;
+  if (cv && DGV.cv[ch] !== cv) {
+    DGV.cv[ch] = cv;
+    delete DGV.ctx[ch];                                  // v1.2.3 — 캔버스가 바뀌면 옛 컨텍스트 캐시도 버린다
+  }
   return cv || null;
+}
+function dgCtx(ch, cv) {
+  const entry = DGV.ctx[ch];
+  if (entry && entry.canvas === cv && entry.ctx) return entry.ctx;
+  const ctx = cv.getContext('2d');
+  DGV.ctx[ch] = { canvas: cv, ctx };                     // v1.2.3 — 캔버스와 컨텍스트를 한 쌍으로 캐시
+  return ctx;
 }
 /* 노드 캔버스의 실제 크기에 맞춰 그리기 판(백킹 스토어)을 맞춘다.
    기본 배치의 네모칸은 폭 250px 안팎인데 640×360에 복사하면 4배 픽셀을 버린다.
@@ -1523,13 +1591,14 @@ function dgVideoDraw(now) {
     return;
   }
   DGV.last = t;
-  // 그릴 수 있는 채널만 모은다(화면 밖·크기 0인 네모칸은 건너뛴다)
+  // 그릴 수 있는 채널만 모은다(화면 밖·크기 0·뷰포트 밖 네모칸은 건너뛴다)
   const chans = [];
   for (const key of Object.keys(nodes)) {
     const ch = Number(key);
     if (!hvDrawing(ch)) continue;
-    const cv = DGV.cv[ch] || dgNodeCanvas(ch);
+    const cv = dgNodeCanvas(ch);
     if (!cv || !cv.clientWidth) continue;
+    if (!dgCanvasVisible(cv)) continue;                // v1.2.3 — 스크롤로 화면 밖이면 그리지 않는다
     chans.push(ch);
   }
   const n = chans.length;
@@ -1540,10 +1609,10 @@ function dgVideoDraw(now) {
     const ch = chans[(DGV.cursor + k) % n];
     try {
       const v = HV.el[ch];
-      const cv = DGV.cv[ch] || dgNodeCanvas(ch);
-      if (!v || !cv) continue;
-      const ctx = DGV.ctx[ch] || (DGV.ctx[ch] = cv.getContext('2d'));
+      const cv = dgNodeCanvas(ch);
+      if (!v || !cv || !dgCanvasVisible(cv)) continue;
       dgFitCanvas(cv);
+      const ctx = dgCtx(ch, cv);
       ctx.drawImage(v, 0, 0, cv.width, cv.height);
       drew++;
     } catch (e) { /* 한 프레임을 놓쳐도 다음 프레임에 다시 그린다 */ }
@@ -1551,17 +1620,30 @@ function dgVideoDraw(now) {
   if (n) DGV.cursor = (DGV.cursor + perPass) % n;
   DGV.drew = drew;
   DGV.cost = Math.max(0.1, Math.round((performance.now() - t) * 10) / 10);
-  // 한 번에 잡는 시간이 상한을 넘으면 나눠 돌리고, 여유가 이어지면 다시 합친다.
-  if (DGV.cost > DGV_BUDGET_MS && DGV.split < 4) {
-    DGV.split *= 2;
-    DGV.calm = 0;
-  } else if (DGV.cost < DGV_BUDGET_MS * 0.45 && DGV.split > 1) {
-    if (++DGV.calm >= 6) { DGV.split = Math.max(1, DGV.split / 2); DGV.calm = 0; }
-  } else {
-    DGV.calm = 0;
+  // v1.2.3 — 순간 비용 튐에 흔들리지 않게 이동평균(EMA)으로 판단하고,
+  //   분할 진입(45ms)과 해제(30ms) 기준을 나눈 히스테리시스 + 최소 유지 쿨다운을 둔다.
+  DGV.ema = DGV.ema > 0 ? DGV.ema * (1 - DGV_EMA_ALPHA) + DGV.cost * DGV_EMA_ALPHA : DGV.cost;
+  if (DGV.hold > 0) DGV.hold--;
+  const fullCost = DGV.ema * DGV.split;                // 분할 전 한 바퀴 추정 비용
+  if (DGV.hold === 0) {
+    if (fullCost > DGV_BUDGET_MS && DGV.split < 4) {
+      DGV.split *= 2;
+      DGV.hold = DGV_COOLDOWN_PASSES;
+      DGV.calm = 0;
+      DGV.ema = 0;                                     // 분할 뒤 1바퀴 비용 척도가 달라져 다시 잰다
+    } else if (DGV.split > 1 && fullCost < DGV_SPLIT_OFF_MS) {
+      if (++DGV.calm >= 6) {
+        DGV.split = Math.max(1, DGV.split / 2);
+        DGV.hold = DGV_COOLDOWN_PASSES;
+        DGV.calm = 0;
+        DGV.ema = 0;
+      }
+    } else {
+      DGV.calm = 0;
+    }
   }
-  // 다음 간격 — 점유율이 50%를 넘지 않게 한다(그래야 누른 버튼이 바로 처리된다).
-  DGV.gap = Math.max(DGV_MIN_MS, Math.min(DGV_MAX_MS, Math.round(DGV.cost * 2)));
+  // 다음 간격 — 현재 1바퀴(pass) 비용의 2배로 점유율 50% 이하, 최소 33ms.
+  DGV.gap = Math.max(DGV_MIN_MS, Math.min(DGV_MAX_MS, Math.round(DGV.ema * 2)));
   DGV.raf = requestAnimationFrame(dgVideoDraw);
 }
 function dgVideoKick() {
@@ -1576,6 +1658,8 @@ function dgVideoStop() {
   DGV.last = 0;
   DGV.gap = DGV_MIN_MS;          // 다시 열었을 때는 가벼운 상태로 시작한다(v1.2.2)
   DGV.cost = 0;
+  DGV.ema = 0;
+  DGV.hold = 0;
   // DGV.split은 그대로 둔다 — 이 PC의 속도를 이미 배웠으므로 다시 열 때 첫 프레임부터 나눠 그린다.
   DGV.cursor = 0;
   DGV.calm = 0;
@@ -1587,7 +1671,9 @@ function drawFrame(ch, bmp) {
   for (const cv of canvases[ch] || []) {
     // v1.2.2 — 지금 보이지 않는 화면(멀티뷰어 ↔ 계통도)의 캔버스에는 그리지 않는다.
     //   전에는 멀티뷰어에서도 숨은 계통도 노드 캔버스까지 매 프레임 덮어썼다(8채널 × 15fps).
+    // v1.2.3 — 스크롤로 뷰포트 밖에 있는 캔버스에도 그리지 않는다.
     if (!cv || cv.offsetParent === null) continue;
+    if (!dgCanvasVisible(cv)) continue;
     const ctx = cv.getContext('2d');
     ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
   }
@@ -1603,6 +1689,8 @@ async function paintLatest(ch) {
     q.next = null;
     // <video>가 실제로 그리고 있는 채널만 JPEG 디코딩도 건너뛴다(브라우저 CPU 절약).
     if (hvDrawing(ch)) continue;
+    // v1.2.3 — 보이는 캔버스가 하나도 없으면(스크롤 밖·숨은 화면) 디코딩도 건너뛴다.
+    if (!dgHasVisibleCanvas(ch)) continue;
     try {
       const bmp = await createImageBitmap(blob);
       drawFrame(ch, bmp);
@@ -2634,8 +2722,13 @@ function renderHistory() {
   // 제목의 약속대로 최근 30건만 DOM으로 만든다. 전체가 수천 건이어도 화면이 얼지 않는다.
   const shown = incs.slice(0, 30);
   // v1.2.2 — 내용이 그대로면 다시 그리지 않는다(1초 주기 갱신에 innerHTML 재생성 낭비).
-  const sig = incs.length + '|' + shown.map(i => (i && (i.id || '')) + ':'
-    + (i && i.status) + ':' + (i && i.duration_sec) + ':' + (i && i.verdict && i.verdict.cause)).join(',');
+  // v1.2.3 — 카드에 실제로 그리는 필드를 모두 서명에 넣는다(note·action·클립/스냅샷/그래프 링크 등).
+  const views = shown.map(incidentView);
+  const sig = incs.length + '|' + views.map(i => [
+    i.id, i.grade, i.grade_text, i.started_time, i.test ? 1 : 0, i.badge, i.title, i.label_display,
+    i.status, i.duration_sec, i.verdict.cause, i.verdict.note, i.verdict.action,
+    i.media.clip, i.media.snapshot, i.media.graph,
+  ].join('\u001f')).join('\u001e');
   if (p.dataset.sig === sig) return;
   p.dataset.sig = sig;
   const countText = incs.length > shown.length
@@ -2646,7 +2739,7 @@ function renderHistory() {
   if (body) body.scrollTop = scrollTop;
   $$('#panel-history [data-clip]').forEach(a => a.onclick = e => {
     e.preventDefault();
-    const inc = shown.map(incidentView).find(i => i.id === a.dataset.clip);
+    const inc = views.find(i => i.id === a.dataset.clip);
     if (inc) safeRun('클립 열기', () => openClip(inc));
   });
 }
@@ -4137,12 +4230,17 @@ const Z = {
 function addCanvas(ch, cv) {
   const list = canvases[ch] = canvases[ch] || [];
   if (cv && !list.includes(cv)) list.push(cv);
+  if (typeof dgWatchCanvas === 'function') dgWatchCanvas(cv);
 }
 function removeCanvas(ch, cv) {
   const list = canvases[ch];
   if (!list) return;
   const i = list.indexOf(cv);
   if (i >= 0) list.splice(i, 1);
+  if (typeof dgVisObserver !== 'undefined' && dgVisObserver) {
+    try { dgVisObserver.unobserve(cv); } catch (e) { }
+  }
+  if (typeof dgVisMap !== 'undefined') dgVisMap.delete(cv);
 }
 function setAudioState(text, cls) {
   const el = $('#audio-state');
